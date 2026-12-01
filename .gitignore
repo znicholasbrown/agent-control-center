@@ -14,3 +14,6 @@ projects/*/code/
 # Sync machinery
 .sync.lock/
 .sync.log
+
+# Per-machine runtime state: session registry (bin/adapters/claude-session.sh)
+.state/

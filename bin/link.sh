@@ -106,7 +106,8 @@ if command -v jq >/dev/null 2>&1; then
   cp "$SETTINGS" "$SETTINGS.bak"
   ROOTS_JSON="$(for f in "$CFG/centers"/*; do [ -f "$f" ] && cat "$f"; done | jq -R . | jq -s 'unique')"
   jq --argjson roots "$ROOTS_JSON" '
-    def ours: tojson | test("bin/adapters/claude-pretooluse\\.sh|bin/sync\\.sh");
+    def ours: tojson | test("bin/adapters/claude-pretooluse\\.sh|bin/adapters/claude-session\\.sh|bin/sync\\.sh");
+    def session_hook: {hooks: [{type: "command", command: (. + "/bin/adapters/claude-session.sh")}]};
     .hooks //= {} |
     .hooks.PreToolUse = ((.hooks.PreToolUse // []) | map(select(ours | not))) + [$roots[] | {
       matcher: "Read|Grep|Glob|Edit|Write|MultiEdit|NotebookEdit|Bash",
@@ -114,10 +115,14 @@ if command -v jq >/dev/null 2>&1; then
     }] |
     .hooks.SessionStart = ((.hooks.SessionStart // []) | map(select(ours | not))) + [$roots[] | {
       hooks: [{type: "command", command: (. + "/bin/sync.sh pull")}]
-    }] |
-    .hooks.SessionEnd = ((.hooks.SessionEnd // []) | map(select(ours | not))) + [$roots[] | {
+    }] + [$roots[] | session_hook] |
+    .hooks.SessionEnd = ((.hooks.SessionEnd // []) | map(select(ours | not))) + [$roots[] | session_hook] + [$roots[] | {
       hooks: [{type: "command", command: (. + "/bin/sync.sh push")}]
     }] |
+    # Session registry: the hook records each session in .state/sessions/
+    # of the center that contains it; bin/status and bin/dashboard read it.
+    reduce ("UserPromptSubmit", "PostToolUse", "Stop", "Notification", "PreCompact") as $ev (.;
+      .hooks[$ev] = ((.hooks[$ev] // []) | map(select(ours | not))) + [$roots[] | session_hook]) |
     # Routine helper commands run promptless. Mutating forms
     # (wt-prune --apply, sync.sh push) stay behind the prompt.
     # `unique` makes the merge idempotent; it also sorts the list.
@@ -130,9 +135,15 @@ if command -v jq >/dev/null 2>&1; then
       "Bash(" + . + "/bin/wt-ls *)",
       "Bash(" + . + "/bin/wt-new *)",
       "Bash(" + . + "/bin/wt-prune)",
+      "Bash(" + . + "/bin/status)",
+      "Bash(" + . + "/bin/status *)",
       "Bash(" + . + "/bin/sync.sh pull)"
     ] | unique)
-  ' "$SETTINGS.bak" >"$SETTINGS"
+  ' "$SETTINGS.bak" >"$SETTINGS.tmp" && mv "$SETTINGS.tmp" "$SETTINGS" || {
+    rm -f "$SETTINGS.tmp"
+    echo "error: could not merge hooks into $SETTINGS; it is unchanged" >&2
+    exit 1
+  }
   say "hooks + allow rules registered for all centers (backup: settings.json.bak)"
 else
   say "SKIPPED hooks — jq not installed (brew install jq, then re-run)"
