@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# status — one view of every task, worktree, session, and release.
+#
+# Usage: status [--project <slug>] [--json] [--no-network] [--archived]
+#   Classifies every task as in flight, paused, dangling, or archived,
+#   and every worktree by how far its work has gone (local, pushed, PR
+#   open, merged, released). --no-network skips git fetch and GitHub, so
+#   PR and release states show as unknown. Read-only.
+#   For the same data in a browser, run bin/dashboard.
+set -euo pipefail
+CC_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+NODE="$(command -v node || true)"
+[ -n "$NODE" ] || { echo "error: Node.js 22.18 or newer is required (node is not installed)" >&2; exit 1; }
+NODE_V="$("$NODE" -p 'process.versions.node' 2>/dev/null || echo 0.0.0)"
+IFS=. read -r NODE_MAJ NODE_MIN _ <<<"$NODE_V"
+if [ "${NODE_MAJ:-0}" -lt 22 ] || { [ "$NODE_MAJ" -eq 22 ] && [ "${NODE_MIN:-0}" -lt 18 ]; }; then
+  echo "error: Node.js 22.18 or newer is required (found $NODE_V at $NODE)" >&2; exit 1
+fi
+exec "$NODE" "$CC_ROOT/dashboard/server/cli.ts" --root "$CC_ROOT" "$@"

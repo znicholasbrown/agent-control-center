@@ -1,0 +1,1000 @@
+// One snapshot of everything in a control center.
+//
+// Reads the durable record (PROJECT.md, handoffs), the machine state (git
+// worktrees under code/), the session registry (.state/sessions/, written
+// by bin/adapters/claude-session.sh), and optionally the network (git
+// fetch, GitHub PRs and releases through `gh`). It classifies every task
+// as active, paused, needing cleanup, or finished, and every worktree by how
+// far its work has travelled: local, pushed, PR open, merged, released.
+//
+// Rule: a failed read is not an observation. When a source cannot be read,
+// the field is null and the error is listed; nothing is reported as "no
+// change" or "not merged" because a command failed.
+import fs from "node:fs";
+import path from "node:path";
+import type { Obj } from "./util.ts";
+import {
+  cmpStr, escapeRe, exists, firstLine, firstParagraph, get, gh, git, githubSlug, globSuffix, isDir, iso, listDir, mtime,
+  netLimit, normalizeStatus, now, or, parseFrontmatter, parseTime, pmap, pyInt, pyLstrip, pySlice,
+  pySplitLines, pySplitWs, pyStr, pyStrip, readText, realpath, run, runRaw, section, sortedStrs, stem,
+  subdirs, truthy, zipObj, gitLimit,
+} from "./util.ts";
+
+export const STALE_DAYS = 14;          // an active task untouched this long needs cleanup
+export const SESSION_KEEP_DAYS = 14;   // sessions older than this are dropped from views
+export const ENDED_KEEP_DAYS = 3;      // ended sessions stay visible this long
+
+export const ARCHIVED = new Set(["done", "abandoned", "closed", "merged", "superseded", "cancelled", "canceled", "finished"]);
+export const PAUSED = new Set(["paused", "planned", "blocked", "parked", "on-hold", "hold", "waiting", "queued", "backlog"]);
+export const INFLIGHT = new Set(["active", "in-review", "ready-for-review", "in-progress", "review", "wip", "open"]);
+
+const DAY = 86400;
+const PR_FIELDS = "number,title,state,headRefName,baseRefName,url,isDraft,mergedAt," +
+  "createdAt,updatedAt,mergeCommit,headRefOid,reviewDecision";
+const BRANCH_FMT = "%(refname:lstrip=2)%1f%(objectname)%1f%(committerdate:iso-strict)%1f%(subject)%1f" +
+  "%(ahead-behind:{trunk})%1f%(upstream:short)%1f%(upstream:track)";
+const BUCKETS = ["inflight", "paused", "dangling", "archived"];
+
+/** Bound the squash-merge check to branches of a reasonable size. */
+export function okToCompareFiles(trunk: Obj | null): boolean {
+  return truthy(trunk) && (trunk!.behind || 0) <= 3000 && (trunk!.ahead || 0) <= 200;
+}
+
+export class NetState {
+  prs: Record<string, Obj[]> = {};                 // slug -> PRs
+  releases: Record<string, Obj | null> = {};       // slug -> latest GitHub release
+  fetched: Record<string, string> = {};            // clone path -> iso time of last good fetch
+  fetchFailed: Record<string, string> = {};        // clone path -> iso time of last failed fetch
+  du: Record<string, number> = {};                 // code/<repo> path -> size in KB
+  errors: string[] = [];
+  at: number | null = null;
+  running = false;
+  ghOk: boolean | null = null;
+}
+
+export interface GitScan {
+  projects: Obj[];
+  repos: Obj[];
+  worktrees: Obj[];
+  errors: string[];
+  at: string | null;
+  seconds: number;
+}
+
+type Reason = { code: string; text: string };
+
+export class Center {
+  root: string;
+  net = new NetState();
+  private memo = new Map<string, Promise<any>>();
+  private squash = new Map<string, Promise<boolean | null>>(); // never stale: keyed by both shas
+
+  constructor(root: string) {
+    this.root = realpath(root);
+  }
+
+  // ---- discovery ----------------------------------------------------------
+  name(): string {
+    try {
+      for (const ln of pySplitLines(readText(path.join(this.root, ".control-center")))) {
+        if (ln.startsWith("name=")) return pyStrip(ln.slice(5));
+      }
+    } catch {
+      // fall through
+    }
+    return path.basename(this.root);
+  }
+
+  projects(): Obj[] {
+    const out: Obj[] = [];
+    const pdir = path.join(this.root, "projects");
+    const slugs = listDir(pdir).filter((n) => exists(path.join(pdir, n, "PROJECT.md"))).sort(cmpStr);
+    for (const slug of slugs) {
+      const dir = path.join(pdir, slug);
+      let text: string;
+      try {
+        text = readText(path.join(dir, "PROJECT.md"));
+      } catch {
+        continue;
+      }
+      const fm = parseFrontmatter(text);
+      const repos: Obj[] = [];
+      const list = or(get(fm, "repos"), []);
+      for (const r of Array.isArray(list) ? list : []) {
+        if (r && typeof r === "object" && !Array.isArray(r) && truthy(r.name)) repos.push(r);
+      }
+      out.push({
+        slug,
+        name: or(get(fm, "name"), slug),
+        status: normalizeStatus(or(get(fm, "status"), "active")),
+        extends: get(fm, "extends"),
+        tracker: get(fm, "tracker"),
+        repos,
+        dir,
+        goal: firstParagraph(section(text, "Goal")),
+        has_outcome: truthy(section(text, "Outcome")),
+        code_exists: isDir(path.join(dir, "code")),
+      });
+    }
+    return out;
+  }
+
+  /** Every code/<repo>/main clone, with its manifest entry. */
+  clones(projects: Obj[]): Obj[] {
+    const out: Obj[] = [];
+    for (const pr of projects) {
+      const code = path.join(pr.dir, "code");
+      const manifest = new Map<string, Obj>();
+      for (const r of pr.repos) manifest.set(r.name, r);
+      const names = new Set<string>(manifest.keys());
+      if (isDir(code)) for (const d of subdirs(code)) names.add(d);
+      for (const name of sortedStrs([...names])) {
+        const main = path.join(code, name, "main");
+        const entry = manifest.get(name) ?? {};
+        out.push({
+          project: pr.slug, repo: name, main,
+          cloned: exists(path.join(main, ".git")),
+          remote: get(entry, "remote"),
+          default_branch: get(entry, "default_branch"),
+          role: get(entry, "role"),
+          release: get(entry, "release"),
+          release_tag_match: get(entry, "release_tag_match"),
+        });
+      }
+    }
+    return out;
+  }
+
+  // ---- memoized git ------------------------------------------------------
+  private m<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    let p = this.memo.get(key);
+    if (!p) {
+      p = fn();
+      this.memo.set(key, p);
+    }
+    return p;
+  }
+
+  isAncestor(repo: string, a: string, b: string): Promise<boolean | null> {
+    return this.m(JSON.stringify(["anc", repo, a, b]), async () => {
+      const r = await runRaw(["git", "-C", repo, "merge-base", "--is-ancestor", a, b], { timeout: 20, limit: gitLimit });
+      if (r.error !== null) return null;
+      return r.code === 0 ? true : r.code === 1 ? false : null;
+    });
+  }
+
+  // ---- network -------------------------------------------------------------
+  async networkRefresh(projects?: Obj[] | null, workers = 6): Promise<void> {
+    if (this.net.running) return;
+    this.net.running = true;
+    const errors: string[] = [];
+    try {
+      projects = truthy(projects) ? projects! : this.projects();
+      const clones = this.clones(projects).filter((c) => c.cloned);
+
+      await pmap(clones, workers, async (c) => {
+        // --force: the remote owns tags. Without it, a tag moved upstream makes
+        // fetch exit 1 ("would clobber existing tag") although every other ref updated.
+        const [ok, out] = await run(["git", "-C", c.main, "fetch", "--prune", "--tags", "--force", "origin"],
+          { timeout: 180, limit: netLimit });
+        if (ok) {
+          this.net.fetched[c.main] = iso(now())!;
+          delete this.net.fetchFailed[c.main];
+        } else {
+          const lines = pySplitLines(out);
+          const bad = lines.filter((ln) => /^(!|error|fatal)/.test(pyLstrip(ln))).map(pyStrip);
+          errors.push(`fetch ${c.project}/${c.repo}: ${bad.slice(0, 3).join("; ") || lines[lines.length - 1]}`);
+          this.net.fetchFailed[c.main] = iso(now())!;
+        }
+      });
+
+      const dirs: string[] = [];
+      for (const pr of projects) {
+        const code = path.join(pr.dir, "code");
+        if (isDir(code)) for (const r of subdirs(code)) dirs.push(path.join(code, r));
+      }
+      await pmap(dirs, workers, async (d) => {
+        const [ok, out] = await run(["du", "-sk", d], { timeout: 180, limit: netLimit });
+        if (ok && out) this.net.du[d] = pyInt(pySplitWs(out)[0]);
+      });
+
+      const [authOk] = await run(["gh", "auth", "status"], { timeout: 20 });
+      this.net.ghOk = authOk;
+      if (!authOk) {
+        errors.push("gh is not signed in; PR and release data unavailable");
+        return;
+      }
+
+      const slugOf = await Promise.all(clones.map((c) => this.remoteSlug(c)));
+      const slugs = sortedStrs([...new Set(slugOf.filter((s): s is string => !!s))]);
+      const branches = new Map<string, Set<string>>();
+      const lists = await Promise.all(clones.map((c, i) =>
+        slugOf[i] ? git(c.main, ["worktree", "list", "--porcelain"]) : Promise.resolve(null)));
+      clones.forEach((_c, i) => {
+        const s = slugOf[i];
+        const res = lists[i];
+        if (!s || !res) return;
+        const [ok, out] = res;
+        for (const ln of ok ? pySplitLines(out) : []) {
+          if (ln.startsWith("branch refs/heads/")) {
+            if (!branches.has(s)) branches.set(s, new Set());
+            branches.get(s)!.add(ln.slice("branch refs/heads/".length));
+          }
+        }
+      });
+
+      const prsFor = async (slug: string) => {
+        const found = new Map<number, Obj>();
+        const errs: string[] = [];
+        for (const extra of [["--author", "@me", "--limit", "400"], ["--limit", "150"]]) {
+          const [ok, out] = await gh(["pr", "list", "-R", slug, "--state", "all", ...extra, "--json", PR_FIELDS], 90);
+          if (ok) for (const p of JSON.parse(out || "[]")) found.set(p.number, p);
+          else errs.push(`gh pr list ${slug}: ${pySlice(out, 160)}`);
+        }
+        const heads = new Set([...found.values()].map((p) => p.headRefName));
+        const missing = sortedStrs([...(branches.get(slug) ?? [])].filter((b) => !heads.has(b))).slice(0, 40);
+        for (const b of missing) {
+          const [ok, out] = await gh(["pr", "list", "-R", slug, "--state", "all", "--head", b,
+            "--limit", "3", "--json", PR_FIELDS], 60);
+          if (ok) for (const p of JSON.parse(out || "[]")) found.set(p.number, p);
+        }
+        let rel: Obj | null = null;
+        const [ok, out] = await gh(["release", "list", "-R", slug, "--limit", "1", "--exclude-drafts",
+          "--exclude-pre-releases", "--json", "tagName,name,publishedAt,isLatest"], 60);
+        if (ok) {
+          const lst = JSON.parse(out || "[]");
+          rel = lst.length ? lst[0] : {};
+        } else {
+          errs.push(`gh release list ${slug}: ${pySlice(out, 160)}`);
+        }
+        return { slug, prs: [...found.values()], rel, errs };
+      };
+
+      for (const r of await pmap(slugs, workers, prsFor)) {
+        this.net.prs[r.slug] = r.prs;
+        this.net.releases[r.slug] = r.rel;
+        errors.push(...r.errs);
+      }
+    } finally {
+      this.net.errors = errors;
+      this.net.at = now();
+      this.net.running = false;
+      this.memo.clear();
+    }
+  }
+
+  async remoteSlug(c: Obj): Promise<string | null> {
+    const s = githubSlug(c.remote);
+    if (s) return s;
+    const [ok, out] = await git(c.main, ["remote", "get-url", "origin"]);
+    return ok ? githubSlug(out) : null;
+  }
+
+  // ---- worktrees -----------------------------------------------------------
+  async trunkRef(c: Obj): Promise<string> {
+    if (truthy(c.default_branch)) return `origin/${pyStr(c.default_branch)}`;
+    const [ok, out] = await git(c.main, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
+    return ok && out ? out : "origin/main";
+  }
+
+  /** One call per clone: head, trunk distance, and upstream state of every local branch. */
+  async branchTable(main: string, trunk: string): Promise<Map<string, Obj>> {
+    const [ok, out] = await git(main, ["for-each-ref", "--format=" + BRANCH_FMT.replace("{trunk}", trunk), "refs/heads"]);
+    const table = new Map<string, Obj>();
+    if (!ok) return table;
+    for (const ln of pySplitLines(out)) {
+      const f = [...ln.split("\x1f"), "", "", "", "", "", "", ""].slice(0, 7); // a stripped line loses trailing \x1f
+      const [name, sha, when, subj, ab, up, track] = f;
+      let ahead: number | null = null;
+      let behind: number | null = null;
+      if (pyStrip(ab)) {
+        const [a, b] = pySplitWs(ab);
+        ahead = pyInt(a);
+        behind = pyInt(b);
+      }
+      const ua = /ahead (\d+)/.exec(track);
+      const ub = /behind (\d+)/.exec(track);
+      table.set(name, {
+        head: { sha, subject: subj, date: when },
+        trunk: ahead !== null ? { ref: trunk, ahead, behind } : null,
+        upstream: up || null, upstream_gone: track.includes("gone"),
+        upstream_ahead: ua ? pyInt(ua[1]) : 0,
+        upstream_behind: ub ? pyInt(ub[1]) : 0,
+      });
+    }
+    return table;
+  }
+
+  async scanWorktree(c: Obj, wt: Obj, trunk: string, remoteBranches: Set<string>, branches: Map<string, Obj>): Promise<Obj> {
+    const p: string = wt.path;
+    const rec: Obj = {
+      id: `${c.project}/${c.repo}/${path.basename(p)}`,
+      project: c.project, repo: c.repo, name: path.basename(p),
+      path: p, is_main: realpath(p) === realpath(c.main),
+      branch: get(wt, "branch"), missing: !exists(p),
+      prunable: get(wt, "prunable"), locked: get(wt, "locked"),
+      errors: [],
+    };
+    const base = realpath(path.join(this.root, "projects", c.project));
+    const rel = path.relative(base, realpath(p));
+    rec.rel = rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel) ? p : rel || ".";
+    if (rec.missing) {
+      if (truthy(rec.branch)) {
+        const [ok, out] = await git(c.main, ["rev-list", "--count", `refs/heads/${rec.branch}`, "--not", "--remotes=origin"]);
+        rec.local_only = ok ? pyInt(out) : null;
+      }
+      return rec;
+    }
+    const b = branches.get(or(rec.branch, ""));
+    if (b) {
+      Object.assign(rec, structuredClone(b));
+    } else { // detached HEAD, or the batch read failed: ask this worktree directly
+      let [ok, out] = await git(p, ["log", "-1", "--format=%H%x1f%s%x1f%cI"]);
+      if (ok && out) rec.head = zipObj(["sha", "subject", "date"], out.split("\x1f"));
+      [ok, out] = await git(p, ["rev-list", "--left-right", "--count", `${trunk}...HEAD`]);
+      if (ok) {
+        const [behind, ahead] = pySplitWs(out);
+        rec.trunk = { ref: trunk, ahead: pyInt(ahead), behind: pyInt(behind) };
+      } else {
+        rec.trunk = null;
+        rec.errors.push(`cannot compare with ${trunk}`);
+      }
+    }
+    if (rec.is_main) { // read-only reference checkout: skip the slow status walk
+      rec.dirty = null;
+      rec.untracked = null;
+    } else {
+      const [ok, out] = await git(p, ["--no-optional-locks", "status", "--porcelain=v1"]);
+      if (ok) {
+        const lines = pySplitLines(out);
+        rec.dirty = lines.filter((ln) => !ln.startsWith("??")).length;
+        rec.untracked = lines.filter((ln) => ln.startsWith("??")).length;
+      } else {
+        rec.dirty = null;
+        rec.untracked = null;
+        rec.errors.push("git status failed");
+      }
+    }
+    // commits that exist on no origin ref; skip the walk when the answer is known
+    const tr = rec.trunk || {};
+    if (tr.ahead === 0 || (String(or(rec.upstream, "")).startsWith("origin/") && !rec.upstream_gone
+      && rec.upstream_ahead === 0)) {
+      rec.local_only = 0;
+    } else {
+      const [ok, out] = await git(p, ["rev-list", "--count", "HEAD", "--not", "--remotes=origin"]);
+      rec.local_only = ok ? pyInt(out) : null;
+    }
+    rec.remote_branch = truthy(rec.branch) ? remoteBranches.has(rec.branch) : false;
+    const gd = path.join(p, ".git");
+    let idx: string | null = null;
+    try {
+      const st = fs.statSync(gd);
+      if (st.isFile()) {
+        const m = /^gitdir:\s*(.+)/.exec(pyStrip(readText(gd)));
+        if (m) idx = path.join(m[1], "index");
+      } else if (st.isDirectory()) {
+        idx = path.join(gd, "index");
+      }
+    } catch {
+      // no .git
+    }
+    const times = [idx ? mtime(idx) : null, parseTime(get(rec.head, "date"))].filter((t): t is number => t !== null);
+    rec.last_activity = times.length ? iso(Math.max(...times)) : null;
+    return rec;
+  }
+
+  // ---- release info per repo ------------------------------------------------
+  async releaseInfo(c: Obj, slug: string | null, trunk: string): Promise<Obj> {
+    const mode = pyStr(or(c.release, "auto")).toLowerCase();
+    const info: Obj = { mode, tag: null };
+    if (mode === "none") return info;
+    const ghRel = slug ? get(this.net.releases, slug) : null;
+    let tag: string | null = null;
+    if ((mode === "auto" || mode === "github") && truthy(ghRel)) {
+      tag = get(ghRel, "tagName");
+      Object.assign(info, {
+        source: "github", name: or(get(ghRel, "name"), tag), date: get(ghRel, "publishedAt"),
+        url: `https://github.com/${slug}/releases/tag/${pyStr(tag)}`,
+      });
+    }
+    if (!truthy(tag) && (mode === "auto" || mode === "tags")) {
+      const args = ["describe", "--tags", "--abbrev=0"];
+      if (truthy(c.release_tag_match)) args.push("--match", pyStr(c.release_tag_match));
+      else args.push("--match", "v[0-9]*", "--match", "[0-9]*", "--match", "*-[0-9]*.[0-9]*");
+      const [ok, out] = await git(c.main, [...args, trunk]);
+      if (ok && out) {
+        tag = out;
+        const [ok2, when] = await git(c.main, ["log", "-1", "--format=%cI", tag]);
+        Object.assign(info, {
+          source: "tag", name: tag, date: ok2 ? when : null,
+          url: slug ? `https://github.com/${slug}/releases/tag/${tag}` : null,
+        });
+      }
+    }
+    info.tag = tag;
+    if (truthy(tag)) {
+      let [ok, out] = await git(c.main, ["rev-list", "--count", "--first-parent", `${tag}..${trunk}`]);
+      info.unreleased_count = ok ? pyInt(out) : null;
+      [ok, out] = await git(c.main, ["log", "--first-parent", "-n", "40", "--format=%H%x1f%s%x1f%cI%x1f%an", `${tag}..${trunk}`]);
+      info.unreleased = ok
+        ? pySplitLines(out).map((ln) => zipObj(["sha", "subject", "date", "author"], ln.split("\x1f")))
+        : null;
+    }
+    return info;
+  }
+
+  // ---- full scan -------------------------------------------------------------
+  async scan(project: string | null = null, workers = 8): Promise<Obj> {
+    return this.assemble(await this.scanGit(project, workers), project);
+  }
+
+  /** The slow pass: every clone and worktree. Cache this; assemble() is cheap. */
+  async scanGit(project: string | null = null, workers = 8): Promise<GitScan> {
+    const t0 = Date.now();
+    let projects = this.projects();
+    if (project) projects = projects.filter((p) => p.slug === project);
+    const clones = this.clones(projects);
+    const errors: string[] = [];
+    const repos = new Map<string, Obj>();
+    type Job = [Obj, Obj, string, Set<string>, Map<string, Obj>];
+    const jobs: Job[] = [];
+
+    const discovered = await pmap(clones, workers, async (c) => {
+      if (!c.cloned) return null;
+      const [trunk, slug] = await Promise.all([this.trunkRef(c), this.remoteSlug(c)]);
+      c.trunk = trunk;
+      c.slug = slug;
+      const [[okR, outR], [okW, outW], branches] = await Promise.all([
+        git(c.main, ["for-each-ref", "--format=%(refname:strip=3)", "refs/remotes/origin"]),
+        git(c.main, ["worktree", "list", "--porcelain"]),
+        this.branchTable(c.main, trunk),
+      ]);
+      return { trunk, slug, remote: okR ? new Set(pySplitLines(outR)) : new Set<string>(), okW, outW, branches };
+    });
+
+    clones.forEach((c, i) => {
+      const d = discovered[i];
+      if (!d) return;
+      if (!d.okW) {
+        errors.push(`${c.project}/${c.repo}: git worktree list failed`);
+        return;
+      }
+      let cur: Obj = {};
+      const entries: Obj[] = [];
+      for (const ln of [...pySplitLines(d.outW), ""]) {
+        if (!ln) {
+          if (truthy(cur)) entries.push(cur);
+          cur = {};
+        } else if (ln.startsWith("worktree ")) cur.path = ln.slice(9);
+        else if (ln.startsWith("branch refs/heads/")) cur.branch = ln.slice("branch refs/heads/".length);
+        else if (ln.startsWith("prunable")) cur.prunable = ln.slice(9) || true;
+        else if (ln.startsWith("locked")) cur.locked = ln.slice(7) || true;
+        else if (ln === "detached") cur.detached = true;
+      }
+      for (const e of entries) jobs.push([c, e, d.trunk, d.remote, d.branches]);
+      const key = d.slug || c.main;
+      if (!repos.has(key)) {
+        repos.set(key, { key, slug: d.slug, name: c.repo, remote: c.remote, projects: [], clone: c, trunk: d.trunk });
+      }
+      repos.get(key)!.projects.push(c.project);
+    });
+
+    const worktrees = await pmap(jobs, workers, (j) => this.scanWorktree(...j));
+
+    await pmap([...repos.values()], workers, async (r) => {
+      const c = r.clone;
+      delete r.clone;
+      const [[ok, out], release, [okB, outB]] = await Promise.all([
+        git(c.main, ["log", "-1", "--format=%H%x1f%s%x1f%cI", r.trunk]),
+        this.releaseInfo(c, r.slug, r.trunk),
+        git(c.main, ["rev-list", "--count", `HEAD..${r.trunk}`]),
+      ]);
+      r.trunk_head = ok && out ? zipObj(["sha", "subject", "date"], out.split("\x1f")) : null;
+      r.default_branch = afterSlash(r.trunk);
+      r.release = release;
+      r.fetched_at = get(this.net.fetched, c.main);
+      r.main = c.main;
+      r.main_behind = okB ? pyInt(outB) : null;
+    });
+
+    const repoByClone = new Map<string, Obj | undefined>();
+    for (const c of clones) if (truthy(c.trunk)) repoByClone.set(c.main, repos.get(c.slug || c.main));
+    const cloneByKey = new Map<string, Obj>();
+    for (const c of clones) cloneByKey.set(JSON.stringify([c.project, c.repo]), c);
+
+    await pmap(worktrees, workers, async (w) => {
+      const c = cloneByKey.get(JSON.stringify([w.project, w.repo]))!;
+      await this.deriveWorktree(w, c, repoByClone.get(c.main) ?? null);
+    });
+
+    return {
+      projects, repos: [...repos.values()].sort((a, b) => cmpStr(a.name, b.name)),
+      worktrees, errors, at: iso(now()),
+      seconds: Math.round((Date.now() - t0) / 10) / 100,
+    };
+  }
+
+  /** The fast pass: re-read handoffs and sessions, classify, count. */
+  async assemble(g: GitScan, project: string | null = null): Promise<Obj> {
+    let projects = this.projects();
+    if (project) projects = projects.filter((p) => p.slug === project);
+    const worktrees: Obj[] = structuredClone(g.worktrees);
+    const sessions = await this.sessions(worktrees, projects);
+    const tasks = this.tasks(projects, worktrees, sessions);
+    this.attachTasks(worktrees, tasks);
+
+    const projectReports = this.projectReports(projects, worktrees, tasks);
+    const counts: Obj = {};
+    for (const b of BUCKETS) counts[b] = tasks.filter((t) => t.bucket === b).length;
+    counts.clone_cleanup = projectReports.reduce((n, p) => n + p.clones.filter((c: Obj) => truthy(c.flags)).length, 0);
+    counts.waiting_sessions = sessions.filter((s) => ["waiting", "needs-you"].includes(s.state)).length;
+    counts.live_sessions = sessions.filter((s) => ["working", "waiting", "needs-you", "idle"].includes(s.state)).length;
+    counts.removable = worktrees.filter((w) => truthy(get(w.cleanup, "suggested"))).length;
+    const wkey = (w: Obj) => [w.project, w.repo, !w.is_main, w.name];
+    return {
+      center: { name: this.name(), root: this.root },
+      scanned_at: g.at,
+      assembled_at: iso(now()),
+      scan_seconds: g.seconds,
+      network: { at: iso(this.net.at), running: this.net.running, gh_ok: this.net.ghOk, errors: this.net.errors },
+      errors: g.errors,
+      stale_days: STALE_DAYS,
+      projects: projectReports,
+      repos: g.repos,
+      worktrees: worktrees.sort((a, b) => cmpTuple(wkey(a), wkey(b))),
+      tasks,
+      sessions,
+      counts,
+    };
+  }
+
+  // ---- merge, release, cleanup for one worktree ---------------------------
+  async deriveWorktree(w: Obj, c: Obj, repo: Obj | null): Promise<void> {
+    const slug: string | null = get(c, "slug");
+    const trunk: string = c.trunk;
+    const dflt = afterSlash(trunk);
+    const haveNet = truthy(this.net.ghOk) && slug !== null && slug in this.net.prs;
+    let pr: Obj | null = null;
+    if (truthy(w.branch) && haveNet) {
+      const cands = this.net.prs[slug!].filter((p) => p.headRefName === w.branch);
+      const key = (p: Obj) => [p.state === "OPEN", or(get(p, "createdAt"), "")];
+      cands.sort((a, b) => cmpTuple(key(b), key(a)));
+      pr = cands.length ? cands[0] : null;
+    }
+    if (pr) {
+      w.pr = {};
+      for (const k of ["number", "title", "state", "baseRefName", "url", "isDraft", "mergedAt", "reviewDecision", "headRefOid"]) {
+        w.pr[k] = get(pr, k);
+      }
+      w.pr.mergeCommit = get(or(get(pr, "mergeCommit"), {}), "oid");
+    }
+    if (w.missing) {
+      w.merge = { state: "missing", label: "Folder is missing" };
+      const lo = get(w, "local_only");
+      if (lo === 0 || !truthy(w.branch)) {
+        w.cleanup = { safe: true, suggested: true, reason: "Only the git record is left; prune it" };
+      } else {
+        w.cleanup = {
+          safe: false, suggested: false,
+          reason: truthy(lo) ? "Folder is missing and its branch has commits that are not pushed"
+            : "Folder is missing; cannot tell whether its branch is pushed",
+        };
+      }
+      return;
+    }
+    if (w.is_main) {
+      w.merge = { state: "trunk", label: `Reference checkout of ${dflt}` };
+      w.cleanup = { safe: false, suggested: false, reason: "Reference checkout" };
+      return;
+    }
+
+    const tr: Obj = w.trunk || {};
+    const ahead = get(tr, "ahead");
+    const head = get(w.head, "sha");
+    let localOnly = get(w, "local_only");
+    const mergeOid = (p: Obj) => get(or(get(p, "mergeCommit"), {}), "oid");
+    // A merged PR describes this worktree only if it holds the current head. A branch
+    // name reused after an old PR merged must not read as merged.
+    if (pr && pr.state === "MERGED" && truthy(head) && ahead !== 0) {
+      const ph = get(pr, "headRefOid");
+      const mc = mergeOid(pr);
+      const holds = head === ph
+        || (truthy(ph) && truthy(await this.isAncestor(c.main, head, ph)))
+        || (truthy(mc) && truthy(await this.isAncestor(c.main, head, mc)));
+      if (!holds) {
+        w.pr.stale = true;
+        w.pr_note = `PR #${pyStr(pr.number)} merged an earlier version of this branch`;
+        pr = null;
+      }
+    }
+    if (pr && pr.state === "MERGED" && truthy(head) && head === get(pr, "headRefOid")) {
+      localOnly = 0; // squash-merged and branch deleted: the PR holds these commits
+    }
+    w.local_only_effective = localOnly;
+
+    let m: Obj;
+    let mergedCommit: string | null = null;
+    if (pr && pr.state === "MERGED") {
+      const base = get(pr, "baseRefName");
+      const mc = mergeOid(pr);
+      if (base === dflt) {
+        m = { state: "merged", into: dflt, via: "pr", label: `Merged into ${dflt}` };
+        mergedCommit = mc;
+      } else {
+        const inTrunk = truthy(mc) ? await this.isAncestor(c.main, mc, trunk) : null;
+        if (inTrunk) {
+          m = { state: "merged", into: dflt, via: `base ${pyStr(base)}`, label: `Merged into ${pyStr(base)}, which reached ${dflt}` };
+          mergedCommit = mc;
+        } else {
+          // the base may have been squash-merged into trunk after this PR landed in it
+          const bpr = (this.net.prs[slug!] ?? []).find((x) => x.headRefName === base
+            && x.state === "MERGED" && get(x, "baseRefName") === dflt
+            && or(get(x, "mergedAt"), "") >= or(get(pr!, "mergedAt"), ""));
+          if (bpr) {
+            m = {
+              state: "merged", into: dflt, via: `base ${pyStr(base)}`,
+              label: `Merged into ${pyStr(base)}, which merged into ${dflt} (PR #${pyStr(bpr.number)})`,
+            };
+            mergedCommit = mergeOid(bpr);
+          } else {
+            m = { state: "merged-elsewhere", into: base, via: "pr", label: `Merged into ${pyStr(base)}, not yet in ${dflt}` };
+          }
+        }
+      }
+    } else if (ahead === 0 && truthy(head)) {
+      if (pr && pr.state === "OPEN") {
+        m = { state: "open", into: get(pr, "baseRefName"), label: "PR open, no commits yet" };
+      } else if (truthy(w.remote_branch) || pr !== null) {
+        m = { state: "merged", into: dflt, via: "ancestry", label: `Contained in ${dflt}` };
+        mergedCommit = head;
+      } else if (haveNet) {
+        m = { state: "fresh", label: "No commits yet" };
+      } else {
+        m = { state: "fresh", label: "No commits of its own (new, or merged)" };
+      }
+    } else if (pr && pr.state === "OPEN") {
+      m = {
+        state: "open", into: get(pr, "baseRefName"),
+        label: `PR #${pyStr(pr.number)} ${truthy(pr.isDraft) ? "draft" : "open"}`
+          + (get(pr, "baseRefName") !== dflt ? ` into ${pyStr(pr.baseRefName)}` : ""),
+      };
+    } else if (pr && pr.state === "CLOSED") {
+      m = { state: "closed", label: `PR #${pyStr(pr.number)} closed without merging` };
+    } else if (ahead === null) {
+      m = { state: "unknown", label: "Unknown: cannot compare with trunk" };
+    } else {
+      const key = JSON.stringify([c.main, head, or(get(get(repo, "trunk_head"), "sha"), trunk)]);
+      if (!this.squash.has(key)) {
+        this.squash.set(key, okToCompareFiles(tr) ? Center.changesInTrunk(w.path, trunk) : Promise.resolve(null));
+      }
+      if (truthy(await this.squash.get(key))) {
+        m = { state: "merged", into: dflt, via: "patch", label: `Changes are in ${dflt}` };
+      } else if (truthy(w.remote_branch)) {
+        m = { state: "pushed", label: haveNet ? "Pushed, no PR" : "Pushed (PR state unknown)" };
+        if (truthy(localOnly)) m.label += `; ${localOnly} more commit${localOnly !== 1 ? "s" : ""} not pushed`;
+      } else if (truthy(w.upstream_gone)) {
+        m = { state: "gone", label: "Remote branch deleted; work not in trunk" };
+      } else {
+        m = { state: "local", label: "Local only" };
+      }
+    }
+    w.merge = m;
+    if (m.state === "merged" && m.via === "patch" && !truthy(w.dirty || 0)) {
+      localOnly = 0; // every changed file already matches trunk: nothing is lost
+      w.local_only_effective = 0;
+    }
+
+    const rel: Obj = or(get(repo, "release"), {});
+    if (m.state === "merged" && truthy(mergedCommit) && truthy(get(rel, "tag"))) {
+      const r = await this.isAncestor(c.main, mergedCommit!, rel.tag);
+      w.released = { state: r ? "released" : r === false ? "unreleased" : "unknown", tag: r ? rel.tag : null };
+    } else if (m.state === "merged" && get(rel, "mode") !== "none" && !truthy(get(rel, "tag"))) {
+      w.released = { state: "no-releases" };
+    }
+
+    const dirty = w.dirty || 0;
+    if (truthy(dirty) || truthy(w.untracked || 0)) {
+      w.cleanup = { safe: false, suggested: false, reason: `${dirty} changed, ${w.untracked || 0} untracked files` };
+    } else if (localOnly === null) {
+      w.cleanup = { safe: false, suggested: false, reason: "Cannot tell whether commits are pushed" };
+    } else if (localOnly > 0) {
+      w.cleanup = {
+        safe: false, suggested: false,
+        reason: `${localOnly} commit${localOnly !== 1 ? "s exist" : " exists"} only here`,
+      };
+    } else {
+      const finished = m.state === "merged" || m.state === "closed";
+      w.cleanup = {
+        safe: true, suggested: finished,
+        reason: m.state === "merged" ? "Work is merged; nothing is lost" : "Everything is pushed; nothing is lost",
+      };
+    }
+  }
+
+  /**
+   * True when every file this branch changed has the same content in trunk.
+   *
+   * This catches squash merges without GitHub. It is conservative: if trunk
+   * changed those files again later, the answer is false, never a false true.
+   */
+  static async changesInTrunk(p: string, trunk: string): Promise<boolean | null> {
+    const [ok, mb] = await git(p, ["merge-base", trunk, "HEAD"]);
+    if (!ok) return null;
+    const d = await runRaw(["git", "-C", p, "diff", "--name-only", "-z", "--no-renames", mb, "HEAD"],
+      { timeout: 20, limit: gitLimit });
+    if (d.error !== null || d.code !== 0 || !d.stdout.some((b) => b !== 0)) return null;
+    // NUL-separated, literal pathspecs: quoted or magic names must not match nothing
+    const q = await runRaw(["git", "-C", p, "diff", "--quiet", "--no-renames", trunk, "HEAD",
+      "--pathspec-from-file=-", "--pathspec-file-nul"],
+    { timeout: 20, input: d.stdout, env: { ...process.env, GIT_LITERAL_PATHSPECS: "1" }, limit: gitLimit });
+    if (q.error !== null) return null;
+    return q.code === 0 ? true : q.code === 1 ? false : null;
+  }
+
+  // ---- sessions --------------------------------------------------------------
+  async sessions(worktrees: Obj[], _projects: Obj[]): Promise<Obj[]> {
+    const sdir = path.join(this.root, ".state", "sessions");
+    if (!isDir(sdir)) return [];
+    const wtPaths: [string, Obj][] = worktrees.filter((w) => !w.missing).map((w) => [realpath(w.path), w]);
+    wtPaths.sort((a, b) => b[0].length - a[0].length);
+    const cutoff = now() - SESSION_KEEP_DAYS * DAY;
+    const projRe = new RegExp("^" + escapeRe(path.join(this.root, "projects")) + "/([^/]+)");
+    const files = listDir(sdir).filter((n) => n.endsWith(".json")).map((n) => path.join(sdir, n));
+    const rows = await Promise.all(files.map(async (f): Promise<Obj | null> => {
+      let s: any;
+      try {
+        s = JSON.parse(readText(f));
+      } catch {
+        return null;
+      }
+      if (!s || typeof s !== "object" || Array.isArray(s)) return null;
+      const last = parseTime(get(s, "last_activity")) ?? mtime(f);
+      if (last !== null && last < cutoff) return null;
+      const ended = parseTime(get(s, "ended_at"));
+      if (ended !== null && ended < now() - ENDED_KEEP_DAYS * DAY) return null;
+      let alive: boolean | null = null;
+      if (truthy(get(s, "pid"))) {
+        let pid: number | null = null;
+        try {
+          pid = pyInt(s.pid);
+        } catch {
+          pid = null;
+        }
+        if (pid !== null) { // ps exits 1 with no output for a dead pid; anything else is unknown
+          const pp = await runRaw(["ps", "-o", "lstart=", "-p", String(pid)], { timeout: 5, env: process.env, limit: gitLimit });
+          const outS = pyStrip(pp.stdout.toString("utf8"));
+          if (pp.error === null && pp.code === 0 && outS) {
+            alive = !truthy(get(s, "pid_started")) || outS === pyStrip(pyStr(s.pid_started));
+          } else if (pp.error === null && pp.code === 1 && !outS) {
+            alive = false;
+          }
+        }
+      }
+      const ev = get(s, "last_event");
+      let state: string;
+      if (ended !== null) state = "ended";
+      else if (alive === false) state = "lost";
+      else if (alive === null && (last === null || last < now() - 12 * 3600)) state = "lost";
+      else if (ev === "Notification") state = "needs-you";
+      else if (ev === "Stop") state = "waiting";
+      else if (ev === "UserPromptSubmit" || ev === "PreCompact" || ev === "PostToolUse") state = "working";
+      else state = "idle";
+      const cwd = realpath(String(or(get(s, "cwd"), "")));
+      const hit = wtPaths.find(([p]) => cwd === p || cwd.startsWith(p + path.sep));
+      const wt = hit ? hit[1] : null;
+      const m = projRe.exec(cwd);
+      const id = or(get(s, "session_id"), stem(f));
+      return {
+        id, agent: "agent" in s ? s.agent : "claude",
+        state, cwd: get(s, "cwd"), project: m ? m[1] : null,
+        worktree_id: wt ? wt.id : null,
+        started_at: get(s, "started_at"), last_activity: iso(last), ended_at: get(s, "ended_at"),
+        end_reason: get(s, "end_reason"), last_event: ev, notification: get(s, "notification"),
+        first_prompt: get(s, "first_prompt"), last_prompt: get(s, "last_prompt"),
+        compactions: get(s, "compactions", 0), turns: get(s, "turns", 0),
+        resume: `cd ${pyStr(get(s, "cwd"))} && claude --resume ${pyStr(id)}`,
+      };
+    }));
+    const out = rows.filter((r): r is Obj => r !== null);
+    const order: Record<string, number> = { "needs-you": 0, waiting: 1, working: 2, idle: 3, lost: 4, ended: 5 };
+    const key = (s: Obj) => [order[s.state] ?? 9, -(parseTime(s.last_activity) ?? now())];
+    out.sort((a, b) => cmpTuple(key(a), key(b)));
+    return out;
+  }
+
+  // ---- tasks -------------------------------------------------------------------
+  tasks(projects: Obj[], worktrees: Obj[], sessions: Obj[]): Obj[] {
+    const byPath = new Map<string, Obj>();
+    for (const w of worktrees) byPath.set(realpath(w.path), w);
+    const byBranch = new Map<string, Obj>();
+    for (const w of worktrees) if (truthy(w.branch)) byBranch.set(JSON.stringify([w.project, w.repo, w.branch]), w);
+    const claimed = new Set<string>();
+    const out: Obj[] = [];
+    for (const pr of projects) {
+      for (const f of globSuffix(path.join(pr.dir, "handoffs"), ".md")) {
+        let text: string;
+        try {
+          text = readText(f);
+        } catch {
+          continue;
+        }
+        const fm = parseFrontmatter(text);
+        const raw = or(get(fm, "status"), "active");
+        const st = normalizeStatus(raw);
+        let wt: Obj | null = null;
+        const wtKey = get(fm, "worktree");
+        if (truthy(wtKey) && wtKey !== "none") {
+          const p = path.isAbsolute(String(wtKey)) ? String(wtKey) : path.join(pr.dir, String(wtKey));
+          wt = byPath.get(realpath(p)) ?? null;
+        }
+        if (!wt && truthy(get(fm, "repo")) && fm.branch !== undefined && fm.branch !== null && fm.branch !== "none") {
+          wt = byBranch.get(JSON.stringify([pr.slug, fm.repo, fm.branch])) ?? null;
+        }
+        if (wt && truthy(wt.is_main)) wt = null;
+        if (wt) claimed.add(wt.id);
+        const tid = `${pr.slug}/${stem(f)}`;
+        const ss = sessions.filter((s) => wt && s.worktree_id === wt.id);
+        const times = [parseTime(get(fm, "updated")), mtime(f)];
+        if (wt) times.push(parseTime(wt.last_activity));
+        for (const s of ss) times.push(parseTime(s.last_activity));
+        const valid = times.filter((t): t is number => t !== null);
+        const last = valid.length ? Math.max(...valid) : null;
+        const t: Obj = {
+          id: tid, project: pr.slug, task: stem(f),
+          title: or(firstParagraph(section(text, "Goal")), stem(f)),
+          next_step: firstParagraph(section(text, "Next steps")),
+          current_state: firstParagraph(section(text, "Current state")),
+          status_raw: pyStr(raw), status: st,
+          repo: get(fm, "repo"), branch: get(fm, "branch"), ticket: get(fm, "ticket"),
+          worktree_key: wtKey, worktree_id: wt ? wt.id : null,
+          updated: get(fm, "updated"), last_activity: iso(last),
+          sessions: ss.map((s) => s.id),
+          handoff_path: f, handoff_rel: `projects/${pr.slug}/handoffs/${path.basename(f)}`,
+        };
+        [t.bucket, t.reasons] = this.classify(t, pr, wt, ss);
+        out.push(t);
+      }
+    }
+    // worktrees that no handoff claims need cleanup, too
+    for (const w of worktrees) {
+      if (truthy(w.is_main) || claimed.has(w.id)) continue;
+      const reasons: Reason[] = [];
+      if (w.missing) reasons.push({ code: "worktree-missing-dir", text: "Git still lists this worktree, but its folder is gone" });
+      else reasons.push({ code: "no-task", text: "No handoff is bound to this worktree" });
+      out.push({
+        id: `${w.project}/~${w.repo}/${w.name}`, project: w.project, task: null,
+        kind: "orphan-worktree", title: `${w.repo}/${w.name}`,
+        status: "none", status_raw: "", bucket: "dangling", reasons,
+        repo: w.repo, branch: get(w, "branch"), worktree_id: w.id,
+        last_activity: get(w, "last_activity"), sessions: [],
+      });
+    }
+    const order: Record<string, number> = { dangling: 0, inflight: 1, paused: 2, archived: 3 };
+    const key = (t: Obj) => [order[t.bucket], -(parseTime(get(t, "last_activity")) ?? 0)];
+    out.sort((a, b) => cmpTuple(key(a), key(b)));
+    return out;
+  }
+
+  classify(t: Obj, project: Obj, wt: Obj | null, ss: Obj[]): [string, Reason[]] {
+    const st: string = t.status;
+    const reasons: Reason[] = [];
+    const r = (code: string, text: string) => reasons.push({ code, text });
+    let base: string;
+    if (ARCHIVED.has(project.status) || ARCHIVED.has(st)) {
+      base = "archived";
+    } else if (PAUSED.has(st)) {
+      base = "paused";
+    } else {
+      base = "inflight";
+      if (!INFLIGHT.has(st)) {
+        r("unknown-status", `Status "${t.status_raw}" is not active, paused, done, or abandoned. Set it in the details panel.`);
+      }
+    }
+    const merge: Obj = or(get(wt, "merge"), {});
+    const pr: Obj = or(get(wt, "pr"), {});
+    if (base === "archived") {
+      if (wt && !wt.missing) {
+        const cl: Obj = or(get(wt, "cleanup"), {});
+        if (truthy(get(cl, "safe"))) r("done-worktree", "Finished, but its worktree is still on disk");
+        else r("done-unsaved", `Finished, but its worktree has work that is not pushed (${pyStr(get(cl, "reason"))})`);
+      }
+      return [base, reasons];
+    }
+    const wk = get(t, "worktree_key");
+    if (truthy(wk) && wk !== "none" && !wt) r("worktree-missing", `Bound worktree ${pyStr(wk)} does not exist`);
+    if (get(merge, "state") === "merged") {
+      r("merged-not-done", `${pyStr(get(merge, "label"))}` + (truthy(pr) ? ` (PR #${pyStr(get(pr, "number"))})` : "") + "; mark the task done");
+    } else if (get(merge, "state") === "closed") {
+      r("pr-closed", `PR #${pyStr(get(pr, "number"))} was closed without merging`);
+    }
+    for (const s of ss) {
+      if (s.state === "lost") r("session-lost", `A session on this task ended without saving its state (${pySlice(pyStr(s.id), 8)})`);
+    }
+    const last = parseTime(get(t, "last_activity"));
+    if (base === "inflight" && last !== null && last < now() - STALE_DAYS * DAY) {
+      const days = Math.floor((now() - last) / DAY);
+      r("stale", `No activity for ${days} days`);
+    }
+    if (reasons.some((x) => x.code !== "unknown-status")) return ["dangling", reasons];
+    return [base, reasons];
+  }
+
+  /** Per project: its clones on disk, their size, and what looks unused. */
+  projectReports(projects: Obj[], worktrees: Obj[], tasks: Obj[]): Obj[] {
+    const out: Obj[] = [];
+    for (const pr of projects) {
+      const code = path.join(pr.dir, "code");
+      const manifest = new Set<string>(pr.repos.map((r: Obj) => r.name));
+      const reference = new Set<string>(pr.repos.filter((r: Obj) => pyStr(or(get(r, "role"), "")).toLowerCase() === "reference")
+        .map((r: Obj) => r.name));
+      const names = isDir(code) ? sortedStrs(subdirs(code)) : [];
+      const finished = ARCHIVED.has(pr.status);
+      const clones: Obj[] = [];
+      for (const name of names) {
+        const d = path.join(code, name);
+        const wts = worktrees.filter((w) => w.project === pr.slug && w.repo === name && !w.is_main);
+        const openTasks = tasks.filter((t) => t.project === pr.slug && get(t, "repo") === name
+          && truthy(get(t, "task")) && !ARCHIVED.has(t.status)).map((t) => t.id);
+        const acts = [...wts.map((w) => parseTime(get(w, "last_activity"))), mtime(path.join(d, "main", ".git", "index"))]
+          .filter((t): t is number => t !== null);
+        const last = acts.length ? Math.max(...acts) : null;
+        const flags: Reason[] = [];
+        if (finished) flags.push({ code: "finished-project", text: "The project is done; its code is still on disk" });
+        else if (!manifest.has(name)) flags.push({ code: "not-in-manifest", text: "Not listed in PROJECT.md" });
+        else if (!wts.length && !openTasks.length && !reference.has(name)) { // role: reference is kept on purpose
+          flags.push({ code: "unused", text: "No worktrees and no open task uses this repo" });
+        }
+        clones.push({
+          repo: name, in_manifest: manifest.has(name), cloned: exists(path.join(d, "main", ".git")),
+          worktrees: wts.length, open_tasks: openTasks.length, size_kb: get(this.net.du, d),
+          last_activity: iso(last), flags,
+        });
+      }
+      const sizes = clones.map((c) => c.size_kb);
+      const pflags: Reason[] = [];
+      if (finished && clones.length) pflags.push({ code: "code-on-finished", text: "Done, but code/ is still on disk" });
+      if (finished && !pr.has_outcome) pflags.push({ code: "no-outcome", text: "Done, but the Outcome section is empty" });
+      const { dir: _dir, ...rest } = pr;
+      const taskCounts: Obj = {};
+      for (const b of BUCKETS) taskCounts[b] = tasks.filter((t) => t.project === pr.slug && t.bucket === b).length;
+      out.push({
+        ...rest, clones, flags: pflags,
+        size_kb: sizes.length && !sizes.includes(null) ? sizes.reduce((a, b) => a + b, 0) : null,
+        tasks: taskCounts,
+      });
+    }
+    return out;
+  }
+
+  attachTasks(worktrees: Obj[], tasks: Obj[]): void {
+    const byWt = new Map<string, Obj>();
+    for (const t of tasks) if (truthy(get(t, "worktree_id")) && truthy(get(t, "task"))) byWt.set(t.worktree_id, t);
+    for (const w of worktrees) {
+      const t = byWt.get(w.id);
+      w.task_id = t ? t.id : null;
+      w.task_status = t ? t.status : null;
+      if (t && t.bucket === "archived" && truthy(get(w.cleanup, "safe"))) {
+        w.cleanup.suggested = true;
+        w.cleanup.reason = "Task is finished; nothing is lost";
+      }
+    }
+  }
+}
+
+function afterSlash(ref: string): string {
+  const i = ref.indexOf("/");
+  return i >= 0 ? ref.slice(i + 1) : ref;
+}
+
+/** Compare tuples the way Python compares them: element by element. */
+export function cmpTuple(a: unknown[], b: unknown[]): number {
+  for (let i = 0; i < Math.min(a.length, b.length); i++) {
+    const x = a[i];
+    const y = b[i];
+    if (x === y) continue;
+    if (typeof x === "boolean" || typeof y === "boolean") return Number(x) - Number(y);
+    if (typeof x === "number" && typeof y === "number") return x < y ? -1 : 1;
+    return cmpStr(String(x), String(y));
+  }
+  return a.length - b.length;
+}

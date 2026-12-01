@@ -13,7 +13,8 @@ agent-control-center/
 ├── skills/              ← lifecycle skills (/start-project, /resume-project, /finish-project)
 ├── memory/              ← global memory (committed, syncs via git)
 ├── templates/           ← PROJECT.md, handoff, and notes templates
-├── bin/                 ← wt-new, wt-ls, wt-prune, guard-path.sh, sync.sh, bootstrap.sh
+├── bin/                 ← wt-new, wt-ls, wt-prune, status, dashboard, guard-path.sh, sync.sh, bootstrap.sh
+├── dashboard/           ← status scanner and the local status page (bin/status, bin/dashboard)
 └── projects/            ← one directory per project
     ├── INDEX.md         ← registry of all projects
     └── <slug>/
@@ -81,6 +82,11 @@ Rules:
 ## Handoff discipline
 
 - Read your task's handoff file before starting work.
+- Keep `status:` to one of `active`, `paused`, `done`, or `abandoned`,
+  with no text after it. `bin/status` and the status page classify
+  tasks by this value; put the reason in the body.
+- To see work that needs cleanup across projects (merged but still active,
+  finished but worktree on disk, lost sessions), run `bin/status`.
 - Update it before your session ends: current state, decisions made,
   dead ends, and concrete next steps. The next session (possibly on
   another machine, possibly another agent CLI) starts from that file.
