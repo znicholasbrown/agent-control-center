@@ -145,10 +145,82 @@ To start work on a repository, create a worktree for the task:
 bin/wt-new <repo> <task-slug>
 ```
 
+### See the state of all work
+
+The status page answers four questions across every project: which tasks
+are active, which are paused, which need cleanup, and which
+worktrees you can remove.
+
+```sh
+bin/dashboard           # starts the page in the background and opens it
+bin/dashboard stop      # stops it; `status` and `logs` also work
+bin/status              # the same summary in the terminal
+```
+
+The page is at http://127.0.0.1:7480/ and only this machine can open
+it. Running `bin/dashboard` again opens the running page. While a
+browser has the page open, the server checks worktrees every minute
+and GitHub every 10 minutes, and pushes changes to the page as they
+happen; when no page is open, it does nothing.
+
+Click any row to open its details and actions. Press `⌘K` to jump to a
+view, project, task, or worktree, and `?` for the keyboard shortcuts.
+
+| View | What it shows |
+|---|---|
+| Needs attention | Tasks that need cleanup, grouped by cause, with a fix for each. Also, sessions that wait on you. |
+| Active, Paused, Needs cleanup, Finished | Tasks by handoff `status:` and project status. |
+| Worktrees | Each worktree's progress from local commit to release. Removes worktrees that hold finished work. |
+| Releases | Each repository's latest release, and which of your merged changes it does not include yet. |
+| Sessions | Agent sessions that are working, waiting on you, or lost (ended without saving). |
+| Projects | A card per project: status, disk use, and clones that no worktree or open task uses. Finished projects have their own tab. |
+
+A task **needs cleanup** when its record and the repository disagree, or
+when nobody touched it for 14 days. Examples: the PR merged but the
+handoff is still active; the task is done but its worktree is still on
+disk; the handoff points at a worktree that does not exist; a session
+on it ended without a session-end event.
+
+Each worktree has a five-step track: committed here, pushed, PR open,
+merged into the trunk, released. "Merged" uses GitHub PR state first,
+then git ancestry, then a file comparison that detects squash merges.
+"Released" means the latest GitHub release or version tag contains the
+merge commit. For a repository with other tag names, set
+`release_tag_match: "<glob>"` on its entry in `PROJECT.md`; set
+`release: none` if it does not release.
+
+The page can change these things, and nothing else:
+
+- **Remove a worktree.** Only when it has no uncommitted files and no
+  commits that exist only on this machine.
+- **Remove a clone** that has no worktrees and nothing unpushed. A clone
+  can be cloned again at any time.
+- **Finish a project.** This does the file work of `/finish-project`:
+  the same safety check, then it removes the project's worktrees and
+  `code/`, marks open handoffs done, and sets the project to done. Run
+  `/finish-project` in an agent session to write the Outcome, save
+  learnings, and update the tracker.
+- **Set a task's or a project's status.** This edits frontmatter (and
+  the project's row in `projects/INDEX.md`); the next sync pushes it.
+
+Before each deletion, the server checks the state again. It refuses if
+a session is open in the folder. If git-ignored files such as `.env`
+would be deleted, the page lists them and asks again.
+
+Sessions come from a hook that `bin/link.sh` installs. It writes one
+file per session to `.state/sessions/` (not committed). It records
+where the session works and its last event; it does not record the
+conversation, except the first and last prompt, cut to 200 characters.
+
+The page is a Vue app in `dashboard/web-src`, committed prebuilt to
+`dashboard/web`; the server and `bin/status` are in `dashboard/server`.
+To change the page, see `dashboard/web-src/README.md`.
+
 ## Set up
 
 You need `git` and `jq`. The `gh` CLI is optional; with it, branch
-checks use pull request state.
+checks use pull request state. The status page and `bin/status` need
+Node.js 22.18 or newer (no packages).
 
 **First machine.**
 
