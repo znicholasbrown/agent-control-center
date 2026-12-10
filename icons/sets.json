@@ -1,0 +1,8 @@
+{
+ "sets": [
+  { "id": "general", "label": "General", "icon": "shapes", "sources": [] },
+  { "id": "brands", "label": "Brands", "icon": "badge-check", "sources": [] },
+  { "id": "status", "label": "Status", "icon": "activity", "sources": [] },
+  { "id": "languages", "label": "Languages", "icon": "code", "sources": [] }
+ ]
+}

@@ -3,6 +3,8 @@ name: {{PROJECT_NAME}}
 slug: {{PROJECT_SLUG}}
 status: active
 created: {{DATE}}
+icon: {{PROJECT_ICON}}     # a Lucide icon name (lucide.dev/icons), such as rocket, or <category>/<name> from icons/
+color: {{PROJECT_COLOR}}   # gray, red, orange, amber, lime, green, teal, cyan, blue, indigo, violet, or pink
 extends: null
 # Replace the block with `tracker: none` if the user declines tracking.
 tracker:

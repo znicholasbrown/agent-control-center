@@ -10,11 +10,12 @@ Layout:
 agent-control-center/
 ├── AGENTS.md            ← this file: global rules for every agent
 ├── guidelines/          ← writing and coding guidelines
-├── skills/              ← lifecycle skills (/start-project, /resume-project, /finish-project)
+├── skills/              ← lifecycle skills (/start-project, /resume-project, /finish-project), /add-icons
 ├── memory/              ← global memory (committed, syncs via git)
 ├── templates/           ← PROJECT.md, handoff, and notes templates
-├── bin/                 ← wt-new, wt-ls, wt-prune, status, dashboard, guard-path.sh, sync.sh, bootstrap.sh
+├── bin/                 ← wt-new, wt-ls, wt-prune, status, dashboard, icons, guard-path.sh, sync.sh, bootstrap.sh
 ├── dashboard/           ← status scanner and the local status page (bin/status, bin/dashboard)
+├── icons/               ← custom project icons copied from repos (bin/icons sync; optional)
 └── projects/            ← one directory per project
     ├── INDEX.md         ← registry of all projects
     └── <slug>/
