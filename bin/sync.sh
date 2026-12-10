@@ -11,6 +11,9 @@
 # are logged to .sync.log and printed to stderr.
 set -u
 
+# A summarizer run from the status page is not a working session: skip it.
+[ -n "${ACC_SUMMARIZER:-}" ] && exit 0
+
 CC_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MODE="${1:-}"
 LOCK="$CC_ROOT/.sync.lock"

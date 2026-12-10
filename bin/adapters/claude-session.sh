@@ -14,6 +14,10 @@
 # exits 0 with no output.
 set -u
 
+# The status page runs a summarizer command (often an agent CLI) on a
+# session's recent messages. That run is not a session to record.
+[ -n "${ACC_SUMMARIZER:-}" ] && exit 0
+
 CC_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 command -v jq >/dev/null 2>&1 || exit 0
 
@@ -47,6 +51,51 @@ if [ ! -f "$file" ] || [ "$event" = "SessionStart" ]; then
   done
 fi
 
+# When the agent stops (or asks for something), save its recent messages for
+# the status page: .state/session-context/<id>.txt holds the last prompt, a
+# few messages around it, and the agent's latest reply, as plain text. The
+# server feeds that file to the configured summarizer, so the server never
+# reads a Claude Code transcript itself. Read only the end of the transcript:
+# it can be hundreds of megabytes.
+last_message=""; agent_title=""
+if [ "$event" = "Stop" ] || [ "$event" = "Notification" ]; then
+  tpath="$(jq -r '.transcript_path // ""' <<<"$input" 2>/dev/null)"
+  if [ -n "$tpath" ] && [ -f "$tpath" ]; then
+    size="$(wc -c <"$tpath" 2>/dev/null | tr -d ' ')"
+    out="$(tail -c 3000000 "$tpath" 2>/dev/null \
+      | { if [ "${size:-0}" -gt 3000000 ]; then sed 1d; else cat; fi; } \
+      | jq -Rnc '
+        def text: .message.content
+          | if type == "string" then . elif type == "array" then ([.[] | select(.type == "text") | .text] | join("\n")) else "" end;
+        [inputs | fromjson? // empty] as $all
+        # Claude Code names each session itself; keep its latest name as the title.
+        | ([$all[] | select(.type == "ai-title") | .aiTitle | strings] | last // "") as $title
+        | [$all[]
+          | select(.isSidechain != true and (.type == "user" or .type == "assistant"))
+          | {who: (if .type == "user" then "User" else "Agent" end), text: text}
+          # Messages that start with "<" are injected, not typed or written.
+          | select(.text != "" and (.text | test("^\\s*<") | not))]
+        | (map(.who) | rindex("User")) as $u
+        | (if $u == null then .[-8:] else .[:$u][-3:] + [.[$u]] + .[$u + 1:][-6:] end) as $m
+        | ($m | length) as $n
+        | {title: ($title | .[0:120]), last: ([$m[] | select(.who == "Agent")] | last | .text // "" | gsub("\\s+"; " ") | .[0:600]),
+           context: ([$m | to_entries[] | .key as $k | .value.who + ": " + (.value.text | .[0:(if $k == $n - 1 then 4000 else 1200 end)])] | join("\n\n"))}
+      ' 2>/dev/null)"
+    if [ -n "$out" ]; then
+      last_message="$(jq -r '.last' <<<"$out" 2>/dev/null)"
+      agent_title="$(jq -r '.title' <<<"$out" 2>/dev/null)"
+      cdir="$CC_ROOT/.state/session-context"
+      mkdir -p "$cdir" 2>/dev/null
+      ctmp="$cdir/$sid.txt.$$.tmp"
+      if jq -r '.context' <<<"$out" >"$ctmp" 2>/dev/null && [ -s "$ctmp" ] \
+        && ! cmp -s "$ctmp" "$cdir/$sid.txt"; then
+        mv -f "$ctmp" "$cdir/$sid.txt" 2>/dev/null
+      fi
+      rm -f "$ctmp" 2>/dev/null
+    fi
+  fi
+fi
+
 # Serialize writers for this session: tool events can overlap with Stop or
 # SessionEnd. Wait up to ~1 s; break a lock older than 10 s (a crashed hook).
 lock="$file.lock"
@@ -65,7 +114,8 @@ jq -e 'type == "object"' >/dev/null 2>&1 <<<"$prev" || prev='{}'
 # the tool output and can exceed the argument size limit.
 tmp="$file.$$.tmp"
 jq --argjson prev "$prev" \
-  --arg now "$now" --arg event "$event" --arg pid "$pid" --arg started "$started" '
+  --arg now "$now" --arg event "$event" --arg pid "$pid" --arg started "$started" \
+  --arg last_message "$last_message" --arg agent_title "$agent_title" '
   def clip(n): if type == "string" then (gsub("\\s+"; " ") | .[0:n]) else . end;
   . as $in
   | $prev
@@ -88,6 +138,8 @@ jq --argjson prev "$prev" \
       .ended_at = null | .end_reason = null | .start_source = ($in.source // "startup")
     elif $event == "UserPromptSubmit" then
       .turns = ((.turns // 0) + 1)
+      # When this turn started: the status page shows how long it runs.
+      | .turn_started = $now
       | .notification = null
       # Messages that start with "<" are injected (subagent reports, task
       # notifications), not typed by the user: they make poor titles.
@@ -97,10 +149,14 @@ jq --argjson prev "$prev" \
         end
     elif $event == "Notification" then
       (if $idle then . else .notification = ($in.message | clip(200)) end)
+      | (if $last_message != "" then .last_message = $last_message else . end)
+      | (if $agent_title != "" then .title = $agent_title else . end)
     elif $event == "PostToolUse" then
       .notification = null
     elif $event == "Stop" then
       .notification = null
+      | (if $last_message != "" then .last_message = $last_message else . end)
+      | (if $agent_title != "" then .title = $agent_title else . end)
     elif $event == "PreCompact" then
       .compactions = ((.compactions // 0) + 1)
     elif $event == "SessionEnd" then
@@ -113,5 +169,7 @@ rm -f "$tmp" 2>/dev/null
 # Housekeeping at session start: drop records older than 30 days.
 if [ "$event" = "SessionStart" ]; then
   find "$dir" -name '*.json' -mtime +30 -delete 2>/dev/null
+  find "$CC_ROOT/.state/session-context" "$CC_ROOT/.state/session-summaries" \
+    -type f -mtime +30 -delete 2>/dev/null
 fi
 exit 0
