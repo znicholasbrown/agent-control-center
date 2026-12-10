@@ -1,0 +1,377 @@
+// Unit tests for the pure functions of dashboard/server.
+// Run: tests/server-unit.test.sh (node --test tests/server-unit.test.ts)
+import assert from "node:assert/strict";
+import path from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { Center } from "../dashboard/server/scan.ts";
+import {
+  firstLine, iso, normalizeStatus, parseFrontmatter, parseTime, pySplitLines, pyStrip, section,
+} from "../dashboard/server/util.ts";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const DAY = 86400;
+
+test("parseFrontmatter reads scalars, lists of maps, and nested maps", () => {
+  const fm = parseFrontmatter([
+    "---",
+    'name: "Demo"  # a comment',
+    "status: active # set by hand",
+    "# a commented line",
+    "repos:",
+    "  - name: repo",
+    "    remote: git@github.com:a/b.git",
+    "  - plain",
+    "tracker:",
+    "  type: linear",
+    "empty:",
+    "list: []",
+    "nothing: ~",
+    "---",
+    "body: not frontmatter",
+  ].join("\n"));
+  assert.deepEqual(fm, {
+    name: "Demo", status: "active",
+    repos: [{ name: "repo", remote: "git@github.com:a/b.git" }, "plain"],
+    tracker: { type: "linear" }, empty: null, list: [], nothing: null,
+  });
+  assert.equal(JSON.stringify(Object.keys(fm)), JSON.stringify(["name", "status", "repos", "tracker", "empty", "list", "nothing"]));
+});
+
+test("parseFrontmatter needs an opening --- line", () => {
+  assert.deepEqual(parseFrontmatter("name: x\n"), {});
+  assert.deepEqual(parseFrontmatter(""), {});
+});
+
+test("normalizeStatus keeps the leading word", () => {
+  assert.equal(normalizeStatus("Active (waiting on review)"), "active");
+  assert.equal(normalizeStatus("in-review"), "in-review");
+  assert.equal(normalizeStatus(""), "unknown");
+  assert.equal(normalizeStatus(null), "unknown");
+  assert.equal(normalizeStatus("42"), "unknown");
+  assert.equal(normalizeStatus([]), "unknown");
+});
+
+test("section extracts a body without HTML comments, case-insensitively", () => {
+  const text = "# T\n\n## Goal\n\n<!-- hint -->\n1. Ship it.\n\n## next steps\n- a\n";
+  assert.equal(section(text, "Goal"), "1. Ship it.");
+  assert.equal(section(text, "Next steps"), "- a");
+  assert.equal(section(text, "Outcome"), "");
+  assert.equal(firstLine(section(text, "Goal")), "Ship it.");
+  assert.equal(firstLine("\n\n- item\n"), "item");
+});
+
+test("parseTime handles dates, offsets, and junk like the original scanner", () => {
+  const cases: [string, string | null][] = [
+    ["2026-12-01", "2026-12-01T00:00:00+00:00"],
+    ["2026-12-01T10:00:00Z", "2026-12-01T10:00:00+00:00"],
+    ["2026-12-01T10:00:00+02:00", "2026-12-01T08:00:00+00:00"],
+    ["2026-12-01 10:00", "2026-12-01T10:00:00+00:00"],
+    ["2026-12-01T10:00:00.999999Z", "2026-12-01T10:00:00+00:00"],
+    ["20261201T100000Z", "2026-12-01T10:00:00+00:00"],
+    ["2026-12-01junk", "2026-12-01T00:00:00+00:00"],
+    ["junk", null],
+    ["", null],
+  ];
+  for (const [s, want] of cases) assert.equal(iso(parseTime(s)), want, s);
+  assert.equal(parseTime(null), null);
+});
+
+test("Python string helpers", () => {
+  assert.equal(pyStrip("\x1fa b\x1f\n"), "a b");
+  assert.deepEqual(pySplitLines("a\r\nb\n\nc\n"), ["a", "b", "", "c"]);
+  assert.deepEqual(pySplitLines("a\nb", true), ["a\n", "b"]);
+  assert.deepEqual(pySplitLines(""), []);
+});
+
+test("classify a synthetic task", () => {
+  const center = new Center(ROOT);
+  const project = { slug: "p", status: "active" };
+  const recent = iso(Date.now() / 1000 - DAY);
+  const task = (over: object) => ({ status: "active", status_raw: "active", worktree_key: null, last_activity: recent, ...over });
+  const wt = (merge: object, extra: object = {}) => ({ id: "p/r/w", missing: false, merge, cleanup: { safe: true }, ...extra });
+
+  assert.deepEqual(center.classify(task({}), project, null, []), ["inflight", []]);
+  assert.deepEqual(center.classify(task({ status: "paused" }), project, null, []), ["paused", []]);
+
+  const [b1, r1] = center.classify(task({}), project, wt({ state: "merged", label: "Merged into main" }, { pr: { number: 7 } }), []);
+  assert.equal(b1, "dangling");
+  assert.deepEqual(r1, [{ code: "merged-not-done", text: "Merged into main (PR #7)" }]);
+
+  const [b2, r2] = center.classify(task({ status: "done" }), project, wt({ state: "merged" }), []);
+  assert.equal(b2, "archived");
+  assert.equal(r2[0].code, "done-worktree");
+
+  const [b3, r3] = center.classify(task({ status: "weird", status_raw: "weird" }), project, null, []);
+  assert.equal(b3, "inflight");
+  assert.equal(r3[0].code, "unknown-status");
+
+  const old = iso(Date.now() / 1000 - 20 * DAY);
+  const [b4, r4] = center.classify(task({ last_activity: old }), project, null, []);
+  assert.equal(b4, "dangling");
+  assert.deepEqual(r4, [{ code: "stale", text: "No activity for 20 days" }]);
+
+  const [b5, r5] = center.classify(task({ worktree_key: "code/r/gone" }), project, null, [{ state: "lost", id: "abcdef0123" }]);
+  assert.equal(b5, "dangling");
+  assert.deepEqual(r5.map((r) => r.code), ["worktree-missing", "session-lost"]);
+  const [, r6] = center.classify(task({}), project, wt({}), [{ state: "lost", id: "abcdef0123" }]);
+  assert.deepEqual(r6, [{ code: "session-lost", text: "Session abcdef01 stopped without saving" }]);
+
+  assert.equal(center.classify(task({}), { slug: "p", status: "done" }, null, [])[0], "archived");
+});
+
+test("firstParagraph joins wrapped lines and stops at the next item", async () => {
+  const { firstParagraph } = await import("../dashboard/server/util.ts");
+  assert.equal(firstParagraph("Give the template a view\nof all work.\n\nSecond paragraph."), "Give the template a view of all work.");
+  assert.equal(firstParagraph("1. Rebuild per the plan\n   (decided in an interview).\n2. Next item."), "Rebuild per the plan (decided in an interview).");
+  assert.equal(firstParagraph("- one\n- two"), "one");
+  assert.equal(firstParagraph(""), "");
+});
+
+test("icon sanitize refuses script, entities, and outside links; adds a viewBox", async () => {
+  const { sanitize } = await import("../dashboard/server/icons.ts");
+  const ok = (s: string) => { const r = sanitize(s); assert.ok("svg" in r, JSON.stringify(r)); return (r as { svg: string }).svg };
+  const skip = (s: string) => { const r = sanitize(s); assert.ok("skip" in r, `expected skip: ${s}`); return (r as { skip: string }).skip };
+  assert.match(ok('<svg width="16" height="16"><path d="M0 0"/></svg>'), /^<svg xmlns="http:\/\/www.w3.org\/2000\/svg" viewBox="0 0 16 16"/);
+  assert.doesNotMatch(ok('<svg viewBox="0 0 1 1" onload="alert(1)"><path onclick=\'x()\' d="M0"/></svg>'), /on(load|click)/);
+  skip('<svg><script>alert(1)</script></svg>');
+  skip('<svg><foreignObject><div/></foreignObject></svg>');
+  skip('<!DOCTYPE svg [<!ENTITY x "y">]><svg>&x;</svg>');
+  skip('<svg><image href="https://example.com/a.png"/></svg>');
+  skip('<svg><a href="javascript:alert(1)"><path/></a></svg>');
+  skip('<svg><rect style="fill:url(https://x/y)"/></svg>');
+  ok('<?xml version="1.0"?><svg viewBox="0 0 1 1"><use href="#a"/><path id="a"/></svg>');
+  skip("<html></html>");
+});
+
+test("icon isMono: neutral one-color shapes take the project color, brand colors stay", async () => {
+  const { isMono, iconName } = await import("../dashboard/server/icons.ts");
+  assert.equal(isMono('<svg><path fill="currentColor"/></svg>'), true);
+  assert.equal(isMono('<svg fill="none"><path fill="#030615"/></svg>'), true);   // near black
+  assert.equal(isMono('<svg><path/></svg>'), true);                               // no color: black
+  assert.equal(isMono('<svg><path fill="#FF6A00"/></svg>'), false);               // one brand color
+  assert.equal(isMono('<svg><path fill="#000"/><path fill="#2AC769"/></svg>'), false);
+  assert.equal(isMono('<svg><linearGradient/><path/></svg>'), false);
+  assert.equal(iconName("Tool-AWS_color.svg"), "tool-aws-color");
+  assert.equal(iconName("c++.svg"), "cplusplus");
+});
+
+test("icon sync copies sets from main clones, skips unsafe files, and validates refs", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const { syncIcons, readIndex, iconExists, iconFile } = await import("../dashboard/server/icons.ts");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cc-icons-"));
+  try {
+    const src = path.join(root, "projects", "p", "code", "ui", "main");
+    fs.mkdirSync(path.join(src, "icons"), { recursive: true });
+    fs.mkdirSync(path.join(src, ".git"));
+    fs.writeFileSync(path.join(src, "icons", "Logo.svg"), '<svg viewBox="0 0 1 1"><path fill="#f60"/><path fill="#06f"/></svg>');
+    fs.writeFileSync(path.join(src, "icons", "flow.svg"), '<svg viewBox="0 0 1 1"><path fill="currentColor"/></svg>');
+    fs.writeFileSync(path.join(src, "icons", "copy.svg"), '<svg viewBox="0 0 1 1"><path fill="currentColor"/></svg>'); // same bytes as flow; the first name wins
+    fs.writeFileSync(path.join(src, "icons", "bad.svg"), "<svg><script/></svg>");
+    fs.writeFileSync(path.join(src, "icons", "banner-bg.svg"), '<svg viewBox="0 0 1 1"/>');
+    fs.mkdirSync(path.join(root, "icons"));
+    fs.writeFileSync(path.join(root, "icons", "sets.json"), JSON.stringify({ sets: [
+      { id: "brand", label: "Brand", sources: [{ repo: "ui", path: "icons", exclude: ["*-bg.svg"] }, { repo: "gone", path: "x" }] },
+    ] }));
+    const r = syncIcons(root);
+    assert.deepEqual(r.sets, [{ id: "brand", count: 2 }]);
+    assert.deepEqual(r.missing, ["brand: gone/x"]);
+    assert.equal(r.skipped.length, 1);
+    assert.deepEqual(readIndex(root).sets[0].icons.map((i) => [i.name, i.mono]).sort(), [["copy", true], ["logo", false]].sort());
+    assert.equal(iconExists(root, "brand/logo"), true);
+    assert.equal(iconExists(root, "brand/../sets"), false);
+    assert.equal(iconFile(root, "brand", "..%2Fsets.svg"), null);
+    assert.equal(iconFile(root, "..", "sets.json"), null);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("icon sources: include, strip, prefix, name, center folders, and first name wins", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const { syncIcons, readIndex, stripPart } = await import("../dashboard/server/icons.ts");
+  assert.equal(stripPart("toolbox", "tool-"), "toolbox");
+  assert.equal(stripPart("tool-airflow-color", "-color"), "tool-airflow");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cc-icons-"));
+  const svg = (fill: string) => `<svg viewBox="0 0 1 1"><path fill="${fill}"/></svg>`;
+  try {
+    const clone = path.join(root, "projects", "p", "code", "ui", "main");
+    fs.mkdirSync(path.join(clone, "kinds"), { recursive: true });
+    fs.mkdirSync(path.join(clone, ".git"));
+    fs.writeFileSync(path.join(clone, "kinds", "tool-airflow-color.svg"), svg("#017cee"));
+    fs.writeFileSync(path.join(clone, "kinds", "tool-github-color.svg"), svg("#181717"));
+    fs.writeFileSync(path.join(clone, "kinds", "table.svg"), svg("#000"));
+    fs.writeFileSync(path.join(clone, "kinds", "logo-mark__dark.svg"), svg("#123456"));
+    fs.writeFileSync(path.join(clone, "favicon.svg"), svg("#654321"));
+    fs.mkdirSync(path.join(root, "icons", "added", "brands"), { recursive: true });
+    fs.writeFileSync(path.join(root, "icons", "added", "brands", "airflow.svg"), svg("#ff0000"));
+    fs.writeFileSync(path.join(root, "icons", "sets.json"), JSON.stringify({ sets: [
+      { id: "general", label: "General", icon: "shapes", sources: [{ repo: "ui", path: "kinds", exclude: ["tool-*", "logo-*"] }] },
+      { id: "brands", label: "Brands", sources: [
+        { path: "icons/added/brands" },
+        { repo: "ui", path: "kinds", include: ["tool-*"], strip: ["tool-", "-color"] },
+        { repo: "ui", path: "kinds", include: ["logo-*"], strip: ["logo"], prefix: "acme" },
+        { repo: "ui", path: "favicon.svg", name: "acme" },
+        { path: "../outside" },
+      ] },
+    ] }));
+    const r = syncIcons(root);
+    const names = Object.fromEntries(readIndex(root).sets.map((s) => [s.id, s.icons.map((i) => i.name)]));
+    assert.deepEqual(names, { general: ["table"], brands: ["acme", "acme-mark-dark", "airflow", "github"] });
+    assert.deepEqual(r.duplicates, ["brands/airflow: kept the first, left out tool-airflow-color.svg"]);
+    assert.deepEqual(r.missing, ["brands: ../outside"]);
+    assert.equal(readIndex(root).sets[0].icon, "shapes");     // the category's button icon reaches the page
+    assert.equal(fs.readFileSync(path.join(root, "icons", "brands", "airflow.svg"), "utf8").includes("#ff0000"), true);
+    assert.equal(r.skipped.length, 0);   // icons/added/ is not reported as an unknown category
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("ticketLink places URLs, bare ids, and GitHub numbers by the project's tracker", async () => {
+  const { ticketLink, ticketLinks } = await import("../dashboard/server/tickets.ts");
+  const linear = { type: "linear", project: "https://linear.app/acme/project/x-123" };
+  const github = { type: "github", project: "https://github.com/acme/tool/issues" };
+  const jira = { type: "jira", project: "https://acme.atlassian.net/jira/software/projects/OPS" };
+  assert.equal(ticketLink("none", linear), null);
+  assert.equal(ticketLink(undefined, linear), null);
+  assert.deepEqual(ticketLink("https://linear.app/acme/issue/ENG-7/some-title", "none"), { url: "https://linear.app/acme/issue/ENG-7/some-title", label: "ENG-7", kind: "linear" });
+  assert.deepEqual(ticketLink("ENG-7", linear), { url: "https://linear.app/acme/issue/ENG-7", label: "ENG-7", kind: "linear" });
+  assert.deepEqual(ticketLink("ENG-7", undefined, "acme"), { url: "https://linear.app/acme/issue/ENG-7", label: "ENG-7", kind: "linear" });
+  assert.deepEqual(ticketLink("ENG-7", undefined), { url: null, label: "ENG-7", kind: null });
+  assert.deepEqual(ticketLink("OPS-3", jira), { url: "https://acme.atlassian.net/browse/OPS-3", label: "OPS-3", kind: "jira" });
+  assert.deepEqual(ticketLink("#42", github), { url: "https://github.com/acme/tool/issues/42", label: "tool#42", kind: "github" });
+  assert.deepEqual(ticketLink("acme/other#5", linear), { url: "https://github.com/acme/other/issues/5", label: "acme/other#5", kind: "github" });
+  assert.deepEqual(ticketLink("https://github.com/acme/tool/pull/9", "none"), { url: "https://github.com/acme/tool/pull/9", label: "tool#9", kind: "github" });
+  assert.deepEqual(ticketLink("http://example.com/x", "none"), { url: null, label: "http://example.com/x", kind: null });
+  assert.deepEqual(ticketLinks("ENG-1, ENG-2", linear).map((l) => l.url), ["https://linear.app/acme/issue/ENG-1", "https://linear.app/acme/issue/ENG-2"]);
+  assert.deepEqual(ticketLinks("none", linear), []);
+});
+
+test("parseSummary reads the two lines, whatever the model wraps them in", async () => {
+  const { parseSummary } = await import("../dashboard/server/summarizer.ts");
+  assert.deepEqual(parseSummary("Doing: Fix the login test\nNeeds you: Approve the PR"),
+    { doing: "Fix the login test", needs_you: "Approve the PR" });
+  assert.deepEqual(parseSummary("Sure!\n\n**Doing:** \"Fix the login test.\"\n- Needs You: Choose a branch name.\n"),
+    { doing: "Fix the login test", needs_you: "Choose a branch name" });
+  assert.deepEqual(parseSummary("no format here"), { doing: null, needs_you: null });
+});
+
+test("resolveCommand: a setting wins, enabled false turns summaries off", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const { resolveCommand, setSummarizer } = await import("../dashboard/server/summarizer.ts");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "acc-sum-"));
+  const PATH = process.env.PATH;
+  try {
+    process.env.PATH = "";
+    assert.deepEqual(resolveCommand(root), { command: null, source: "none" });
+    setSummarizer(root, { command: "  my-cli --fast " });
+    assert.deepEqual(resolveCommand(root), { command: "my-cli --fast", source: "settings" });
+    setSummarizer(root, { enabled: false });
+    assert.deepEqual(resolveCommand(root), { command: null, source: "off" });
+    setSummarizer(root, { enabled: true });
+    assert.deepEqual(resolveCommand(root), { command: "my-cli --fast", source: "settings" });
+    setSummarizer(root, { command: null });
+    assert.deepEqual(resolveCommand(root), { command: null, source: "none" });
+  } finally {
+    process.env.PATH = PATH;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("runSummarizer feeds the prompt on stdin and parses the reply", async () => {
+  const { runSummarizer } = await import("../dashboard/server/summarizer.ts");
+  const ok = await runSummarizer(`grep -q "Messages:" && printf 'Doing: A\\nNeeds you: B\\n'`, "User: hi");
+  assert.equal(ok.ok, true);
+  assert.equal(ok.doing, "A");
+  assert.equal(ok.needs_you, "B");
+  const bad = await runSummarizer("echo nope; exit 3", "x");
+  assert.equal(bad.ok, false);
+  assert.match(bad.error ?? "", /^exit 3/);
+});
+
+test("removeSession deletes the record and its summary files only", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const { removeSession } = await import("../dashboard/server/actions.ts");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "acc-rm-"));
+  try {
+    const st = path.join(root, ".state");
+    for (const [d, f] of [["sessions", "abc-1.json"], ["session-context", "abc-1.txt"], ["session-summaries", "abc-1.json"], ["sessions", "other.json"]]) {
+      fs.mkdirSync(path.join(st, d), { recursive: true });
+      fs.writeFileSync(path.join(st, d, f), "{}");
+    }
+    const center = { root } as any;
+    assert.throws(() => removeSession(center, "../x"), /bad session id/);
+    assert.throws(() => removeSession(center, "nope"), /no such session/);
+    removeSession(center, "abc-1");
+    assert.deepEqual(fs.readdirSync(path.join(st, "sessions")), ["other.json"]);
+    assert.deepEqual(fs.readdirSync(path.join(st, "session-context")), []);
+    assert.deepEqual(fs.readdirSync(path.join(st, "session-summaries")), []);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("createProject writes the docs, clones each repo, and pushes", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const cp = await import("node:child_process");
+  const { createProject, validate } = await import("../dashboard/server/new-project.ts");
+  const { parseFrontmatter } = await import("../dashboard/server/util.ts");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "acc-new-"));
+  try {
+    fs.mkdirSync(path.join(root, "projects"));
+    fs.writeFileSync(path.join(root, "projects", "INDEX.md"), "| Slug | Status | Repos | Updated |\n|---|---|---|---|\n");
+    fs.cpSync(path.resolve("templates"), path.join(root, "templates"), { recursive: true });
+    fs.mkdirSync(path.join(root, "bin"));
+    fs.writeFileSync(path.join(root, "bin", "sync.sh"), "#!/bin/sh\necho pushed\n", { mode: 0o755 });
+    // A local repo whose default branch is "trunk".
+    const src = path.join(root, "src-repo");
+    cp.execFileSync("git", ["init", "-q", "-b", "trunk", src]);
+    cp.execFileSync("git", ["-C", src, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"]);
+    const center = { root } as any;
+
+    assert.throws(() => validate(center, { name: "", slug: "x" }), /project name/);
+    assert.throws(() => validate(center, { name: "X", slug: "Bad Slug" }), /slug/);
+    assert.throws(() => validate(center, { name: "X", slug: "x", repos: [{ remote: "--upload-pack=evil" }] }), /Not a git remote/);
+
+    const steps: string[] = [];
+    const r = await createProject(center, {
+      name: "New thing", slug: "new-thing", goal: "Ship it.", tracker: "https://linear.app/acme/project/abc",
+      repos: [{ remote: `file://${src}` }, { name: "gone", remote: `file://${root}/missing` }],
+    }, (step, st) => steps.push(`${step}:${st}`));
+    assert.deepEqual(r.cloned, ["src-repo"]);
+    assert.equal(r.failed[0].repo, "gone");
+    assert.equal(r.pushed, true);
+    assert.deepEqual(steps, ["write:running", "write:done", "clone:src-repo:running", "clone:src-repo:done",
+      "clone:gone:running", "clone:gone:blocked", "push:running", "push:done"]);
+
+    const dir = path.join(root, "projects", "new-thing");
+    const fm = parseFrontmatter(fs.readFileSync(path.join(dir, "PROJECT.md"), "utf8"));
+    assert.equal(fm.name, "New thing");
+    assert.equal(fm.tracker.type, "linear");
+    assert.deepEqual(fm.repos.map((x: any) => [x.name, x.default_branch]), [["src-repo", "trunk"], ["gone", "main"]]);
+    assert.ok(fs.existsSync(path.join(dir, "code", "src-repo", "main", ".git")));
+    assert.match(fs.readFileSync(path.join(dir, "handoffs", "project-setup.md"), "utf8"), /Ship it\./);
+    assert.match(fs.readFileSync(path.join(root, "projects", "INDEX.md"), "utf8"), /\| \[new-thing\]\(new-thing\/PROJECT\.md\) \| active \| src-repo, gone \|/);
+    assert.throws(() => validate(center, { name: "X", slug: "new-thing" }), /exists/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("parseContext splits saved messages by speaker and keeps blank lines inside a message", async () => {
+  const { parseContext } = await import("../dashboard/server/summarizer.ts");
+  const text = "User: Fix the login test.\n\nAgent: Done.\n\nThe fixture changed.\n\nUser: Open a PR?\n\nAgent: Which branch?";
+  assert.deepEqual(parseContext(text), [
+    { who: "user", text: "Fix the login test." },
+    { who: "agent", text: "Done.\n\nThe fixture changed." },
+    { who: "user", text: "Open a PR?" },
+    { who: "agent", text: "Which branch?" },
+  ]);
+  assert.deepEqual(parseContext(""), []);
+});

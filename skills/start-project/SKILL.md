@@ -46,7 +46,15 @@ control-center checkout and start again.
      today's date, `extends`, the `tracker` block (or `tracker: none`
      if declined; drop optional keys not given), and one `repos` entry
      per repository (name, remote, default branch). Mirror any tracker
-     URLs into the Links section for humans.
+     URLs into the Links section for humans. Choose `icon` and `color`
+     yourself; do not ask. Pick a Lucide icon whose name fits the
+     project's subject (check that it exists at lucide.dev/icons), or a
+     custom icon (`<category>/<name>`, such as `brands/<product>`, listed
+     in `$CC/icons/index.json`) when one shows the project's product or
+     brand better, and a
+     color from the list in the template that differs from the other
+     active projects where you can. They make the project easy to spot on
+     the status page, where the user can change both.
    - `notes/INDEX.md` from `$CC/templates/notes-index.md`.
 4. **Clone.** For each repo:
    `git clone --filter=blob:none <remote> $CC/projects/<slug>/code/<name>/main`

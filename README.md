@@ -145,10 +145,139 @@ To start work on a repository, create a worktree for the task:
 bin/wt-new <repo> <task-slug>
 ```
 
+### See the state of all work
+
+The status page answers four questions across every project: which tasks
+are active, which are paused, which need cleanup, and which
+worktrees you can remove.
+
+```sh
+bin/dashboard           # starts the page in the background and opens it
+bin/dashboard stop      # stops it; `status` and `logs` also work
+bin/status              # the same summary in the terminal
+```
+
+The page is at http://127.0.0.1:7480/ and only this machine can open
+it. Running `bin/dashboard` again opens the running page. While a
+browser has the page open, the server checks worktrees every minute
+and GitHub every 10 minutes, and pushes changes to the page as they
+happen; when no page is open, it does nothing.
+
+Click any row to open its details and actions. Names of other things on
+a row or in the details (a project, task, worktree, session, repo,
+branch, commit, or PR) are links to them. Every page and every open
+details panel has its own URL, so Back, Forward, reload, and copied
+links work. Press `⌘K` to jump to a view, project, task, worktree,
+session, or repo, and `?` for the keyboard shortcuts.
+
+| View | What it shows |
+|---|---|
+| Needs attention | Tasks that need cleanup, grouped by cause, with a fix for each. Also, sessions that wait on you. |
+| Active, Paused, Needs cleanup, Finished | Tasks by handoff `status:` and project status. |
+| Worktrees | Each worktree's progress from local commit to release. Removes worktrees that hold finished work. |
+| Releases | Each repository's latest release, and which of your merged changes it does not include yet. |
+| Sessions | Agent sessions that are working, waiting on you, or lost (ended without saving). |
+| Projects | A card per project: status, disk use, and clones that no worktree or open task uses. Finished projects have their own tab. |
+| A project | One project's page, from the sidebar: goal, what needs attention, tasks, worktrees, sessions, and clones. |
+
+To filter a page, press `/` and type. Plain words match names, branches,
+and prompts. Qualifiers narrow the page further; the field shows each
+one as a chip that you can click to edit or remove:
+
+| Qualifier | Example | Matches |
+|---|---|---|
+| `project:` | `project:billing` | rows of one project |
+| `repo:` | `repo:web-app` | rows of one repository |
+| `is:` | `is:local`, `is:ready`, `is:working` | a state; the menu lists the states each page knows |
+| `has:` and `no:` | `has:pr`, `no:task` | rows with or without a link |
+| `updated:` | `updated:<7d`, `updated:>30d` | last activity, in hours (`h`), days (`d`), or weeks (`w`) |
+
+A leading `-` excludes (`-is:merged`). Repeat `project:`, `repo:`, or
+`is:` to match any of the values. The query is in the URL (`?q=`), so a
+copied link keeps it. A qualifier that a page cannot use shows as a
+dashed chip and does not filter.
+
+A task **needs cleanup** when its record and the repository disagree, or
+when nobody touched it for 14 days. Examples: the PR merged but the
+handoff is still active; the task is done but its worktree is still on
+disk; the handoff points at a worktree that does not exist; a session
+on it ended without a session-end event.
+
+Each worktree has a five-step track: committed here, pushed, PR open,
+merged into the trunk, released. "Merged" uses GitHub PR state first,
+then git ancestry, then a file comparison that detects squash merges.
+"Released" means the latest GitHub release or version tag contains the
+merge commit. For a repository with other tag names, set
+`release_tag_match: "<glob>"` on its entry in `PROJECT.md`; set
+`release: none` if it does not release.
+
+The page can change these things, and nothing else:
+
+- **Remove a worktree.** Only when it has no uncommitted files and no
+  commits that exist only on this machine.
+- **Remove a clone** that has no worktrees and nothing unpushed. A clone
+  can be cloned again at any time.
+- **Finish a project.** This does the file work of `/finish-project`:
+  the same safety check, then it removes the project's worktrees and
+  `code/`, marks open handoffs done, and sets the project to done. Run
+  `/finish-project` in an agent session to write the Outcome, save
+  learnings, and update the tracker.
+- **Set a task's or a project's status.** This edits frontmatter (and
+  the project's row in `projects/INDEX.md`); the next sync pushes it.
+
+Before each deletion, the server checks the state again. It refuses if
+a session is open in the folder. If git-ignored files such as `.env`
+would be deleted, the page lists them and asks again.
+
+Sessions come from a hook that `bin/link.sh` installs. It writes one
+file per session to `.state/sessions/` (not committed). It records
+where the session works and its last event; it does not record the
+conversation, except the first and last prompt, cut to 200 characters.
+
+#### Project icons
+
+Each project has an icon and a color, set in `PROJECT.md` (`icon:` and
+`color:`). `/start-project` picks both; click the icon on a project
+page or card to change them. An icon is a [Lucide](https://lucide.dev/icons)
+name, such as `rocket`, or a custom icon, `<category>/<name>`.
+
+Custom icons are SVG files copied from the repositories you work on, or
+from any folder. They go in four categories: **General** (shown after
+Lucide's icons), **Brands** (logos of products, companies, and tools),
+**Status** (states such as running or failed), and **Languages**
+(programming languages and file types). A one-color icon takes the
+project color; a multi-color icon, such as a brand logo, keeps its
+colors.
+
+To add icons, run `/add-icons <repo or folder>` in an agent session.
+The skill finds the SVG files, sorts them into the categories, and
+records each source in `icons/sets.json`:
+
+```json
+{ "sets": [
+  { "id": "general", "label": "General", "icon": "shapes", "sources": [
+    { "repo": "acme-ui", "path": "src/icons", "exclude": ["acme-*.svg"] } ] },
+  { "id": "brands", "label": "Brands", "icon": "badge-check", "sources": [
+    { "repo": "acme-ui", "path": "src/icons", "include": ["acme-*.svg"] },
+    { "path": "icons/added/brands" } ] } ] }
+```
+
+A source is a folder (its `.svg` files) or one `.svg` file: in a repo's
+`main` clone under any project, or, without `repo`, in the center.
+`bin/icons sync` copies the files to `icons/<category>/`, skips files
+that contain script or load other files, and writes `icons/index.json`.
+Commit `icons/`, so other machines get the same icons. The skill lists
+the other source options.
+
+The page is a Vue app in `dashboard/web-src`, committed prebuilt to
+`dashboard/web`; the server and `bin/status` are in `dashboard/server`.
+To change the page, see `dashboard/web-src/README.md`.
+
 ## Set up
 
 You need `git` and `jq`. The `gh` CLI is optional; with it, branch
-checks use pull request state.
+checks use pull request state. The status page and `bin/status` need
+Node.js 22.18 or newer (no packages).
 
 **First machine.**
 

@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# icons — custom project icons, copied from the repos this center works on.
+#
+# Usage: icons sync | list
+#   sync reads icons/sets.json, copies each category's SVG files from its
+#   sources (repo main clones or center folders) into icons/<category>/,
+#   skips unsafe files, and writes icons/index.json. A PROJECT.md uses one
+#   as `icon: <category>/<name>`. The /add-icons skill edits sets.json.
+#   list prints the categories and their icon counts.
+set -euo pipefail
+CC_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+NODE="$(command -v node || true)"
+[ -n "$NODE" ] || { echo "error: Node.js 22.18 or newer is required (node is not installed)" >&2; exit 1; }
+exec "$NODE" "$CC_ROOT/dashboard/server/icons-cli.ts" --root "$CC_ROOT" "$@"

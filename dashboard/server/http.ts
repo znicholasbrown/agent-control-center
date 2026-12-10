@@ -1,0 +1,599 @@
+// Control-center dashboard: a loopback web page over the scanner.
+//
+// One process. A background loop keeps two caches warm:
+//   - the git pass (worktrees, merge state), every --local-every seconds
+//   - the network pass (git fetch, GitHub PRs and releases), every --network-every
+// Every page request re-reads handoffs and sessions, which is cheap, so a
+// status change or a new session shows within a few seconds.
+//
+// Security: binds 127.0.0.1 only; rejects requests whose Host or Origin is
+// not this server; every POST needs the per-process token that is written
+// into the page. No sign-in, because only this machine can connect.
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Obj } from "./util.ts";
+import type { GitScan } from "./scan.ts";
+import { Center } from "./scan.ts";
+import * as actions from "./actions.ts";
+import { iconFile, readIndex } from "./icons.ts";
+import * as summarizer from "./summarizer.ts";
+import * as newProject from "./new-project.ts";
+import { ValueError, asciiJson, isFile, iso, now, pyStr, realpath, truthy } from "./util.ts";
+
+const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "web");
+const TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png",
+  ".woff2": "font/woff2", ".json": "application/json; charset=utf-8", ".map": "application/json; charset=utf-8",
+};
+const CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:;"
+  + " frame-ancestors 'none'";
+// Icon files come from other repos. Served alone, an SVG is a document at this
+// origin, so it gets no script and no outside loads even if the import check missed one.
+const ICON_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox";
+const TASK_ID = /^([a-z0-9][a-z0-9._-]*)\/([A-Za-z0-9][A-Za-z0-9._-]*)$/;
+const PING_MS = 20_000;
+const CHANGE_CHECK_MS = 2_000;
+
+export class State {
+  center: Center;
+  localEvery: number;
+  networkEvery: number;
+  network: boolean;
+  git: GitScan | null = null;
+  gitRunning = false;
+  wantNetwork: boolean;
+  wantRefresh = false;
+  assembled: { at: number; snap: Obj } | null = null;
+  log: Obj[] = [];           // recent actions, newest first
+  lastView = 0;              // last /api/state request or events stream close
+  idleAfter = 900;           // stop background passes when no page has looked for this long
+  gitPasses = 0;
+  streams = new Set<ServerResponse>();
+  version = 0;               // bumps when the snapshot changes; sent on /api/events
+  summarizer: summarizer.Summarizer;
+  port = 0;
+  startedAt = now();
+  private lastHash: string | null = null;
+  private checking = false;
+  private wakeSet = false;
+  private wakeResolve: (() => void) | null = null;
+
+  constructor(root: string, localEvery: number, networkEvery: number, network: boolean) {
+    this.center = new Center(root);
+    this.localEvery = localEvery;
+    this.networkEvery = networkEvery;
+    this.network = network;
+    this.wantNetwork = network;
+    // A new summary changes the page: rebuild the snapshot and tell viewers.
+    this.summarizer = new summarizer.Summarizer(this.center.root, () => {
+      this.assembled = null;
+      void this.checkChanged();
+    });
+  }
+
+  wake(): void {
+    this.wakeSet = true;
+    this.wakeResolve?.();
+  }
+
+  private async waitWake(seconds: number): Promise<void> {
+    if (!this.wakeSet) {
+      await new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, seconds * 1000);
+        this.wakeResolve = () => {
+          clearTimeout(t);
+          resolve();
+        };
+      });
+    }
+    this.wakeResolve = null;
+    this.wakeSet = false;
+  }
+
+  /** A page looked. After an idle stretch, refresh right away instead of on the timer. */
+  viewed(): void {
+    if (now() - this.lastView > this.idleAfter && !this.streams.size) {
+      this.wantRefresh = true;
+      this.wake();
+    }
+    this.lastView = now();
+  }
+
+  /** An open events stream counts as a viewer. */
+  watched(): boolean {
+    return this.streams.size > 0 || now() - this.lastView < this.idleAfter;
+  }
+
+  async loop(): Promise<never> {
+    let lastGit = 0;
+    let lastNet = 0;
+    for (;;) {
+      try {
+        const t = now();
+        if (this.git !== null && !this.watched() && !this.wantNetwork) {
+          // nobody is looking: no fetches, no disk walks; viewed() wakes us
+          await this.waitWake(30);
+          continue;
+        }
+        if (this.wantRefresh) {
+          this.wantRefresh = false;
+          lastGit = 0;
+          if (t - lastNet > this.networkEvery) this.wantNetwork = this.network;
+        }
+        if (this.wantNetwork || (this.network && t - lastNet > this.networkEvery)) {
+          this.wantNetwork = false;
+          lastNet = t;
+          await this.refreshGit(); // fast first paint before the slow network pass
+          try {
+            await this.center.networkRefresh();
+          } catch (e) { // keep serving the last good data
+            this.center.net.errors = [`network refresh failed: ${errText(e)}`];
+          }
+          await this.refreshGit();
+          lastGit = now();
+        } else if (t - lastGit > this.localEvery) {
+          await this.refreshGit();
+          lastGit = now();
+        }
+      } catch (e) {
+        console.error(`dashboard: background pass failed: ${errText(e)}`);
+      }
+      await this.waitWake(2);
+    }
+  }
+
+  async refreshGit(): Promise<void> {
+    this.gitRunning = true;
+    try {
+      const g = await this.center.scanGit();
+      this.git = g;
+      this.gitPasses++;
+      this.assembled = null;
+    } finally {
+      this.gitRunning = false;
+    }
+    void this.checkChanged();
+  }
+
+  async snapshot(): Promise<Obj | null> {
+    if (this.git === null) return null;
+    if (this.assembled && now() - this.assembled.at < 2) return this.assembled.snap;
+    const snap = await this.center.assemble(this.git);
+    snap.scanning = this.gitRunning;
+    snap.git_passes = this.gitPasses;
+    snap.actions = this.log.slice(0, 20);
+    this.assembled = { at: now(), snap };
+    this.summarizer.consider(snap.sessions ?? []);
+    return snap;
+  }
+
+  /** Bump the version and tell every events stream when the snapshot changed. */
+  async checkChanged(): Promise<void> {
+    if (this.checking || !this.streams.size) return;
+    this.checking = true;
+    try {
+      const snap = await this.snapshot();
+      if (!snap) return;
+      const { assembled_at: _a, ...rest } = snap;
+      const hash = crypto.createHash("sha256").update(JSON.stringify(rest)).digest("hex");
+      if (hash !== this.lastHash) {
+        this.lastHash = hash;
+        this.version++;
+        for (const res of this.streams) sendEvent(res, this.version);
+      }
+    } catch (e) {
+      console.error(`dashboard: snapshot failed: ${errText(e)}`);
+    } finally {
+      this.checking = false;
+    }
+  }
+
+  record(kind: string, target: string, ok: boolean, message: string): void {
+    this.log.unshift({ at: iso(now()), kind, target, ok, message });
+    this.log.length = Math.min(this.log.length, 50);
+  }
+}
+
+/** What the Settings page shows: the summary command and how to run this server. */
+function settingsView(state: State): Obj {
+  const root = state.center.root;
+  const sum = summarizer.readSettings(root).summarizer ?? {};
+  const eff = summarizer.resolveCommand(root);
+  const auto = summarizer.detected().find((k) => k.auto && k.found);
+  const bin = path.join(root, "bin", "dashboard");
+  const portArg = state.port && state.port !== 7480 ? ` --port ${state.port}` : "";
+  return {
+    summarizer: {
+      enabled: sum.enabled !== false, source: eff.source,
+      // The command to show: the saved one, else the default.
+      command: typeof sum.command === "string" && sum.command.trim() ? sum.command.trim() : auto?.command ?? null,
+      known: summarizer.detected(),
+      last: state.summarizer.last,
+    },
+    server: {
+      root, port: state.port, pid: process.pid, started_at: iso(state.startedAt),
+      url: `http://127.0.0.1:${state.port}/`,
+      commands: [
+        { label: "Start the server and open the page", command: `${bin} start${portArg}` },
+        { label: "Stop the server", command: `${bin} stop` },
+        { label: "Show whether it runs", command: `${bin} status` },
+        { label: "Show the server log", command: `${bin} logs` },
+        { label: "Print task and session status in the terminal", command: path.join(root, "bin", "status") },
+      ],
+    },
+  };
+}
+
+function errText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+function sendEvent(res: ServerResponse, version: number): void {
+  res.write(`event: state\ndata: {"version": ${version}}\n\n`);
+}
+
+/** urllib.parse.unquote: percent-decoding that leaves bad sequences alone. */
+function unquote(s: string): string {
+  return s.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => Buffer.from(run.replace(/%/g, ""), "hex").toString("utf8"));
+}
+
+function securityHeaders(res: ServerResponse): void {
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Content-Security-Policy", CSP);
+}
+
+function send(res: ServerResponse, code: number, body: unknown, ctype = "application/json; charset=utf-8"): void {
+  const data = Buffer.isBuffer(body) ? body
+    : Buffer.from(typeof body === "string" ? body : asciiJson(JSON.stringify(body)));
+  res.statusCode = code;
+  res.setHeader("Content-Type", ctype);
+  res.setHeader("Content-Length", String(data.length));
+  securityHeaders(res);
+  res.end(data);
+}
+
+function readBody(req: IncomingMessage, limit: number): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on("data", (c: Buffer) => {
+      size += c.length;
+      if (size <= limit) chunks.push(c);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks).subarray(0, limit)));
+    req.on("error", reject);
+    // a client that aborts mid-body never sends "end"; settle instead of waiting forever
+    req.on("close", () => { if (!req.complete) reject(new Error("request aborted")); });
+  });
+}
+
+export function makeServer(state: State, port: number, token: string): http.Server {
+  const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
+  const origins = new Set([...hosts].map((h) => `http://${h}`));
+  const tokenBuf = Buffer.from(token);
+
+  const guard = (req: IncomingMessage, res: ServerResponse): boolean => {
+    if (!hosts.has(req.headers.host ?? "")) {
+      send(res, 403, { error: "unexpected Host header" });
+      return false;
+    }
+    const origin = req.headers.origin;
+    if (origin && !origins.has(origin)) {
+      send(res, 403, { error: "unexpected Origin" });
+      return false;
+    }
+    return true;
+  };
+
+  const index = (res: ServerResponse) => {
+    let html: string;
+    try {
+      html = fs.readFileSync(path.join(WEB, "index.html"), "utf8");
+    } catch {
+      return send(res, 404, { error: "not found" });
+    }
+    send(res, 200, html.replaceAll("__CC_TOKEN__", token), TYPES[".html"]);
+  };
+
+  const events = (req: IncomingMessage, res: ServerResponse) => {
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": CSP,
+      Connection: "keep-alive",
+    });
+    state.viewed();
+    state.streams.add(res);
+    sendEvent(res, state.version);
+    const close = () => {
+      if (state.streams.delete(res)) state.lastView = now();
+    };
+    req.on("close", close);
+    res.on("error", close);
+    void state.checkChanged();
+  };
+
+  const staticFile = (res: ServerResponse, urlPath: string) => {
+    let rel: string;
+    try {
+      rel = decodeURIComponent(urlPath).replace(/^\/+/, "");
+    } catch {
+      return send(res, 404, { error: "not found" });
+    }
+    const root = realpath(WEB);
+    const f = realpath(path.join(root, rel));
+    if (rel.includes("\0") || (f !== root && !f.startsWith(root + path.sep))) return send(res, 404, { error: "not found" });
+    if (!isFile(f)) return index(res); // single-page app routes
+    if (f === path.join(root, "index.html")) return index(res);
+    send(res, 200, fs.readFileSync(f), TYPES[path.extname(f).toLowerCase()] ?? "application/octet-stream");
+  };
+
+  const doGet = async (req: IncomingMessage, res: ServerResponse) => {
+    const url = req.url ?? "/";
+    const p = url.split("?")[0];
+    const query = url.includes("?") ? url.slice(url.indexOf("?") + 1) : "";
+    if (p === "/" || p.startsWith("/view/")) return index(res);
+    if (p === "/api/state") {
+      state.viewed();
+      const snap = await state.snapshot();
+      if (snap === null) return send(res, 200, { loading: true, center: { name: state.center.name() } });
+      return send(res, 200, snap);
+    }
+    if (p === "/api/events") return events(req, res);
+    if (p === "/api/icons") return send(res, 200, readIndex(state.center.root));
+    const icon = /^\/icons\/([^/]+)\/([^/]+)$/.exec(p);
+    if (icon) {
+      const f = iconFile(state.center.root, icon[1], icon[2]);
+      if (!f) return send(res, 404, { error: "not found" });
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "image/svg+xml");
+      res.setHeader("Cache-Control", "max-age=300");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Content-Security-Policy", ICON_CSP);
+      return res.end(fs.readFileSync(f));
+    }
+    if (p === "/api/project/check" || p === "/api/clone/check") {
+      const qs = new URLSearchParams(query);
+      // ?stream=1: one JSON object per line as each step starts and ends,
+      // {"step", "state", "detail"?}, then {"result"} or {"error"}. The page
+      // shows the steps in its confirm dialog. Without it, one JSON answer.
+      if (qs.get("stream") === "1") {
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+        const line = (o: unknown) => { res.write(asciiJson(JSON.stringify(o)) + "\n"); };
+        const progress: actions.Progress = (step, st, detail) => line(detail ? { step, state: st, detail } : { step, state: st });
+        try {
+          const chk: Obj = p === "/api/project/check"
+            ? await actions.projectCheck(state.center, qs.get("slug") ?? "", progress)
+            : await actions.cloneCheck(state.center, qs.get("project") ?? "", qs.get("repo") ?? "", null, progress);
+          delete chk._snap;
+          line({ result: chk });
+        } catch (e) {
+          line({ error: (e as Error).message });
+        }
+        return res.end();
+      }
+      try {
+        let chk: Obj;
+        if (p === "/api/project/check") {
+          chk = await actions.projectCheck(state.center, qs.get("slug") ?? "");
+          delete chk._snap;
+        } else {
+          chk = await actions.cloneCheck(state.center, qs.get("project") ?? "", qs.get("repo") ?? "");
+        }
+        return send(res, 200, chk);
+      } catch (e) {
+        if (e instanceof ValueError) return send(res, 400, { error: e.message });
+        throw e;
+      }
+    }
+    if (p === "/api/settings") return send(res, 200, settingsView(state));
+    if (p === "/api/project/new") return send(res, 200, newProject.formInfo(state.center));
+    if (p === "/api/session/context") {
+      // The recent messages the session hook saved (for summaries), for the session panel.
+      const id = new URLSearchParams(query).get("id") ?? "";
+      if (!/^[A-Za-z0-9-]+$/.test(id)) return send(res, 400, { error: "bad session id" });
+      const f = summarizer.contextFile(state.center.root, id);
+      if (!isFile(f)) return send(res, 404, { error: "no messages saved for this session" });
+      return send(res, 200, { messages: summarizer.parseContext(fs.readFileSync(f, "utf8")), at: iso(fs.statSync(f).mtimeMs / 1000) });
+    }
+    if (p === "/api/handoff") {
+      const q: Record<string, string> = {};
+      for (const part of query.split("&")) {
+        const i = part.indexOf("=");
+        if (i >= 0) q[part.slice(0, i)] = part.slice(i + 1);
+      }
+      const tid = unquote(q.id ?? "");
+      const m = TASK_ID.exec(tid);
+      if (!m) return send(res, 400, { error: "bad task id" });
+      const f = path.join(state.center.root, "projects", m[1], "handoffs", `${m[2]}.md`);
+      if (!isFile(f)) return send(res, 404, { error: "no such handoff" });
+      return send(res, 200, { id: tid, text: fs.readFileSync(f, "utf8") });
+    }
+    if (p.startsWith("/api/")) return send(res, 404, { error: "not found" });
+    return staticFile(res, p);
+  };
+
+  const doPost = async (req: IncomingMessage, res: ServerResponse) => {
+    const given = Buffer.from(String(req.headers["x-cc-token"] ?? ""));
+    if (given.length !== tokenBuf.length || !crypto.timingSafeEqual(given, tokenBuf)) {
+      return send(res, 403, { error: "missing or wrong token; reload the page" });
+    }
+    let body: any;
+    const cl = req.headers["content-length"];
+    if (cl !== undefined && !/^\s*[+-]?\d+\s*$/.test(cl)) return send(res, 400, { error: "body is not JSON" });
+    const n = cl === undefined ? 0 : parseInt(cl, 10);
+    if (!(n >= 0 && n < 65536)) return send(res, 400, { error: "bad Content-Length" });
+    try {
+      const raw = n ? await readBody(req, n) : Buffer.alloc(0);
+      body = JSON.parse(raw.length ? new TextDecoder("utf-8", { fatal: true }).decode(raw) : "{}");
+    } catch {
+      return send(res, 400, { error: "body is not JSON" });
+    }
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return send(res, 400, { error: "body must be a JSON object" });
+    }
+    const p = req.url ?? "";
+    const str = (k: string) => (k in body ? pyStr(body[k]) : "");
+    if (p === "/api/refresh") {
+      state.wantNetwork = state.network || truthy(body.network);
+      state.wake();
+      return send(res, 202, { ok: true });
+    }
+    if (p === "/api/settings/summarizer") {
+      // {command: string} sets it, {command: null} returns to the default, {enabled} turns summaries on or off.
+      const change: { command?: string | null; enabled?: boolean } = {};
+      if ("command" in body) {
+        if (body.command !== null && typeof body.command !== "string") return send(res, 400, { error: "command must be a string or null" });
+        if (typeof body.command === "string" && body.command.length > 2000) return send(res, 400, { error: "command is too long" });
+        change.command = body.command;
+      }
+      if ("enabled" in body) {
+        if (typeof body.enabled !== "boolean") return send(res, 400, { error: "enabled must be true or false" });
+        change.enabled = body.enabled;
+      }
+      if (!Object.keys(change).length) return send(res, 400, { error: "nothing to change" });
+      summarizer.setSummarizer(state.center.root, change);
+      state.record("settings", "summarizer", true, "changed the session summary settings");
+      state.assembled = null;
+      void state.checkChanged();
+      return send(res, 200, { ok: true, settings: settingsView(state) });
+    }
+    if (p === "/api/settings/summarizer/test") {
+      // Run a command (the given one, or the one in effect) on sample messages.
+      const cmd = typeof body.command === "string" && body.command.trim() ? body.command.trim()
+        : summarizer.resolveCommand(state.center.root).command;
+      if (!cmd) return send(res, 400, { error: "no summary command is set" });
+      const r = await summarizer.runSummarizer(cmd, summarizer.SAMPLE_CONTEXT);
+      return send(res, 200, { ...r, command: cmd, output: r.output.slice(0, 4000) });
+    }
+    const act = async (kind: string, target: string, fn: () => Promise<string> | string, dropWt: string | null = null) => {
+      let msg: string;
+      try {
+        msg = await fn();
+      } catch (e: any) {
+        state.record(kind, target, false, errText(e));
+        if (e instanceof actions.Refused) {
+          return send(res, 409, { error: e.message, blockers: e.blockers, ignored: e.ignored });
+        }
+        return send(res, e instanceof ValueError ? 409 : 500, { error: errText(e) });
+      }
+      state.record(kind, target, true, msg);
+      if (state.git && dropWt) state.git = { ...state.git, worktrees: state.git.worktrees.filter((w) => w.id !== dropWt) };
+      state.assembled = null;
+      state.wake();
+      void state.checkChanged();
+      return send(res, 200, { ok: true, message: msg });
+    };
+
+    const ign: string[] | null = Array.isArray(body.ignored) ? body.ignored : null;
+    if (p === "/api/worktree/remove") {
+      const wid = str("id");
+      return act("remove", wid, () => actions.removeWorktree(state.center, wid, ign), wid);
+    }
+    if (p === "/api/clone/remove") {
+      const pj = str("project");
+      const rp = str("repo");
+      return act("remove-clone", `${pj}/${rp}`, () => actions.removeClone(state.center, pj, rp, ign));
+    }
+    if (p === "/api/project/archive") {
+      const pj = str("slug");
+      return act("archive", pj, () => actions.archiveProject(state.center, pj, ign));
+    }
+    if (p === "/api/project/create") {
+      // Check the form first and answer 400 with a message for it. Then one
+      // JSON object per line, as for the checks: each step, then {"result"}.
+      try {
+        newProject.validate(state.center, body);
+      } catch (e) {
+        if (e instanceof ValueError) return send(res, 400, { error: e.message });
+        throw e;
+      }
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+      const line = (o: unknown) => { res.write(asciiJson(JSON.stringify(o)) + "\n"); };
+      try {
+        const r = await newProject.createProject(state.center, body,
+          (step, st, detail) => line(detail ? { step, state: st, detail } : { step, state: st }));
+        state.record("create-project", r.slug, true, `created project ${r.slug}`);
+        line({ result: r });
+      } catch (e) {
+        state.record("create-project", String(body.slug ?? ""), false, errText(e));
+        line({ error: errText(e) });
+      }
+      state.assembled = null;
+      state.wake();
+      void state.checkChanged();
+      return res.end();
+    }
+    if (p === "/api/session/remove") {
+      const sid = str("id");
+      return act("remove-session", sid, () => actions.removeSession(state.center, sid));
+    }
+    if (p === "/api/project/appearance") {
+      const pj = str("slug");
+      const icon = str("icon");
+      const color = str("color");
+      return act("project-appearance", pj, () => actions.setProjectAppearance(state.center, pj, icon, color));
+    }
+    if (p === "/api/center/appearance") {
+      const icon = str("icon");
+      const color = str("color");
+      return act("center-appearance", "center", () => actions.setCenterAppearance(state.center, icon, color));
+    }
+    if (p === "/api/project/status") {
+      const pj = str("slug");
+      const st = str("status");
+      return act("project-status", pj, () => actions.setProjectStatus(state.center, pj, st));
+    }
+    if (p === "/api/task/status") {
+      const tid = str("id");
+      const status = str("status");
+      const m = TASK_ID.exec(tid);
+      if (!m) return send(res, 400, { error: "bad task id" });
+      const f = path.join(state.center.root, "projects", m[1], "handoffs", `${m[2]}.md`);
+      if (!isFile(f)) return send(res, 404, { error: "no such handoff" });
+      try {
+        actions.setTaskStatus(f, status, truthy(body.restore));
+      } catch (e) {
+        if (e instanceof ValueError) return send(res, 400, { error: e.message });
+        throw e;
+      }
+      const msg = `set ${tid} to ${status}`;
+      state.record("status", tid, true, msg);
+      state.assembled = null;
+      void state.checkChanged();
+      return send(res, 200, { ok: true, message: msg });
+    }
+    return send(res, 404, { error: "not found" });
+  };
+
+  const server = http.createServer((req, res) => {
+    const handle = async () => {
+      if (req.method !== "GET" && req.method !== "POST") {
+        return send(res, 501, { error: "unsupported method" });
+      }
+      if (!guard(req, res)) return;
+      return req.method === "GET" ? doGet(req, res) : doPost(req, res);
+    };
+    handle().catch((e) => {
+      console.error(`dashboard: ${req.method} ${req.url} failed: ${e instanceof Error ? e.stack : String(e)}`);
+      if (!res.headersSent) send(res, 500, { error: errText(e) });
+      else res.end();
+    });
+  });
+
+  setInterval(() => {
+    for (const res of state.streams) res.write(": ping\n\n");
+  }, PING_MS).unref();
+  setInterval(() => void state.checkChanged(), CHANGE_CHECK_MS).unref();
+  return server;
+}
+

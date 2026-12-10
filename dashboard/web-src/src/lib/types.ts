@@ -1,0 +1,178 @@
+// Shapes of GET /api/state (dashboard/server). Fields are optional where the
+// server leaves them out when a read failed: a missing value means unknown.
+
+export type Bucket = "inflight" | "paused" | "dangling" | "archived"
+export type SessionState = "needs-you" | "waiting" | "working" | "idle" | "lost" | "ended"
+export type MergeState =
+  | "local" | "pushed" | "gone" | "open" | "closed" | "merged" | "merged-elsewhere"
+  | "fresh" | "missing" | "unknown" | "trunk"
+
+export interface Reason { code: string; text: string }
+
+export interface Task {
+  id: string
+  project: string
+  task: string | null
+  kind?: "orphan-worktree"
+  title: string
+  next_step?: string
+  current_state?: string
+  status: string
+  status_raw: string
+  bucket: Bucket
+  reasons: Reason[]
+  repo?: string | null
+  branch?: string | null
+  ticket?: string | null
+  /** Each ticket in `ticket`, placed by the project's tracker (server tickets.ts); empty for none. */
+  ticket_links?: { url: string | null; label: string; kind: "linear" | "github" | "jira" | "link" | null }[]
+  worktree_id: string | null
+  updated?: string | null
+  last_activity: string | null
+  sessions: string[]
+  handoff_rel?: string
+}
+
+export interface PullRequest {
+  number: number
+  title: string
+  state: "OPEN" | "CLOSED" | "MERGED"
+  baseRefName: string
+  url: string
+  isDraft: boolean
+  mergedAt: string | null
+  reviewDecision: string | null
+  headRefOid: string
+  mergeCommit: string | null
+  stale?: boolean
+}
+
+export interface Worktree {
+  id: string
+  project: string
+  repo: string
+  name: string
+  path: string
+  rel: string
+  is_main: boolean
+  branch: string | null
+  missing: boolean
+  head?: { sha: string; subject: string; date: string }
+  trunk?: { ref: string; ahead: number; behind: number } | null
+  dirty?: number | null
+  untracked?: number | null
+  local_only?: number | null
+  local_only_effective?: number | null
+  remote_branch?: boolean
+  pr?: PullRequest
+  pr_note?: string
+  merge?: { state: MergeState; label: string; into?: string; via?: string }
+  released?: { state: "released" | "unreleased" | "unknown" | "no-releases"; tag?: string | null }
+  cleanup?: { safe: boolean; suggested: boolean; reason: string }
+  task_id: string | null
+  task_status: string | null
+  last_activity: string | null
+}
+
+export interface Commit { sha: string; subject: string; date: string; author: string }
+
+export interface Repo {
+  key: string
+  slug: string | null
+  name: string
+  projects: string[]
+  default_branch: string
+  trunk_head: { sha: string; subject: string; date: string } | null
+  main_behind: number | null
+  release: {
+    mode: string
+    tag: string | null
+    source?: "github" | "tag"
+    name?: string
+    date?: string | null
+    url?: string | null
+    unreleased_count?: number | null
+    unreleased?: Commit[] | null
+  }
+}
+
+export interface Session {
+  id: string
+  agent: string
+  state: SessionState
+  cwd: string
+  project: string | null
+  worktree_id: string | null
+  started_at: string | null
+  last_activity: string | null
+  ended_at: string | null
+  end_reason: string | null
+  notification: string | null
+  first_prompt: string | null
+  last_prompt: string | null
+  /** The agent's own name for the session, when it keeps one (Claude Code does). */
+  title?: string | null
+  /** The agent's last reply before it stopped, shortened. */
+  last_message?: string | null
+  /** Written by the configured summarizer command while the session waits; see Settings. */
+  summary?: { doing: string | null; needs_you: string | null; at: string | null; error: string | null } | null
+  compactions: number
+  turns: number
+  /** When the current turn started (the last prompt you sent); missing in records from before. */
+  turn_started?: string | null
+  resume: string
+}
+
+export interface Clone {
+  repo: string
+  in_manifest: boolean
+  cloned: boolean
+  worktrees: number
+  open_tasks: number
+  size_kb: number | null
+  last_activity: string | null
+  flags: Reason[]
+}
+
+export interface Project {
+  slug: string
+  name: string
+  status: string
+  goal: string
+  has_outcome: boolean
+  code_exists: boolean
+  icon: string | null
+  color: string | null
+  clones: Clone[]
+  flags: Reason[]
+  size_kb: number | null
+  tasks: Record<Bucket, number>
+}
+
+export interface Snapshot {
+  loading?: boolean
+  center: { name: string; root?: string; icon?: string | null; color?: string | null }
+  scanned_at: string
+  assembled_at: string
+  scan_seconds: number
+  scanning?: boolean
+  git_passes?: number
+  network: { at: string | null; running: boolean; gh_ok: boolean | null; errors: string[] }
+  errors: string[]
+  stale_days: number
+  projects: Project[]
+  repos: Repo[]
+  worktrees: Worktree[]
+  tasks: Task[]
+  sessions: Session[]
+  counts: Record<string, number>
+}
+
+export interface CheckResult {
+  blockers: string[]
+  ignored: string[]
+  worktrees?: string[]
+  clones?: string[]
+  open_tasks?: string[]
+  outcome_missing?: boolean
+}

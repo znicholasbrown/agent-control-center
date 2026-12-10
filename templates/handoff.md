@@ -1,7 +1,7 @@
 ---
 task: {{TASK_SLUG}}
 project: {{PROJECT_SLUG}}
-status: active
+status: active   # active | paused | done | abandoned
 updated: {{DATE}}
 ---
 

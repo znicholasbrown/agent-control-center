@@ -77,6 +77,22 @@ else
   fail=1
 fi
 
+# --- session registry hook: one entry per event, after a second run -------
+want "Bash($CENTER/bin/status)"
+for ev in SessionStart UserPromptSubmit PostToolUse Stop Notification PreCompact SessionEnd; do
+  n="$(jq --arg ev "$ev" --arg c "$CENTER/bin/adapters/claude-session.sh" \
+    '[.hooks[$ev][]?.hooks[]? | select(.command == $c)] | length' "$S")"
+  if [ "$n" = 1 ]; then echo "  ok      session hook on $ev"
+  else echo "  FAIL    session hook on $ev (found $n)"; fail=1; fi
+done
+# at session end the registry write runs before the slower sync push
+first="$(jq -r '.hooks.SessionEnd[0].hooks[0].command' "$S")"
+if [ "$first" = "$CENTER/bin/adapters/claude-session.sh" ]; then
+  echo "  ok      session hook runs before sync push"
+else
+  echo "  FAIL    session hook runs before sync push (first: $first)"; fail=1
+fi
+
 
 # --- opencode lists each writing guideline once ---------------------------
 OC="$HOMEDIR/.config/opencode/opencode.json"

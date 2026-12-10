@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# dashboard — the control-center status page on this machine.
+#
+# Usage: dashboard [start] [--port <n>] [--no-open]
+#        dashboard stop | status | logs
+#        dashboard run [--port <n>]       (foreground, for debugging)
+#
+#   start (the default) runs the page server in the background, waits
+#   until it answers, and opens http://127.0.0.1:<port>/ (default 7480).
+#   If it is already running, start only opens the page. The server binds
+#   to this machine only. It refreshes git state every minute and GitHub
+#   every 10 minutes, but only while a browser has the page open.
+#   State lives in .state/: dashboard.pid, dashboard.port, dashboard.log.
+set -euo pipefail
+
+CC_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+STATE="$CC_ROOT/.state"
+PIDF="$STATE/dashboard.pid"
+PORTF="$STATE/dashboard.port"
+LOG="$STATE/dashboard.log"
+NODE="$(command -v node || true)"
+[ -n "$NODE" ] || { echo "error: Node.js 22.18 or newer is required (node is not installed)" >&2; exit 1; }
+NODE_V="$("$NODE" -p 'process.versions.node' 2>/dev/null || echo 0.0.0)"
+IFS=. read -r NODE_MAJ NODE_MIN _ <<<"$NODE_V"
+if [ "${NODE_MAJ:-0}" -lt 22 ] || { [ "$NODE_MAJ" -eq 22 ] && [ "${NODE_MIN:-0}" -lt 18 ]; }; then
+  echo "error: Node.js 22.18 or newer is required (found $NODE_V at $NODE)" >&2; exit 1
+fi
+
+cmd="start"
+case "${1:-}" in start|stop|status|logs|run) cmd="$1"; shift ;; esac
+PORT="${CC_DASHBOARD_PORT:-}"
+OPEN=1
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --port) PORT="${2:-}"; shift 2 ;;
+    --no-open) OPEN=0; shift ;;
+    *) echo "usage: dashboard [start|stop|status|logs|run] [--port <n>] [--no-open]" >&2; exit 2 ;;
+  esac
+done
+[ -n "$PORT" ] || PORT="$(cat "$PORTF" 2>/dev/null || echo 7480)"
+URL="http://127.0.0.1:$PORT/"
+
+# Our server, and only ours: the pid file's process must be this center's main.ts.
+running_pid() {
+  local pid
+  pid="$(cat "$PIDF" 2>/dev/null || true)"
+  [ -n "$pid" ] || return 1
+  ps -o command= -p "$pid" 2>/dev/null | grep -q "$CC_ROOT/dashboard/server/main.ts" || return 1
+  echo "$pid"
+}
+answers() { curl -s -o /dev/null -m 2 "$URL/api/state" 2>/dev/null; }
+open_page() {
+  [ "$OPEN" = 1 ] || return 0
+  if command -v open >/dev/null 2>&1; then open "$URL"
+  elif command -v xdg-open >/dev/null 2>&1; then xdg-open "$URL" >/dev/null 2>&1 &
+  fi
+}
+
+case "$cmd" in
+  run)
+    exec "$NODE" "$CC_ROOT/dashboard/server/main.ts" --root "$CC_ROOT" --port "$PORT"
+    ;;
+  status)
+    if pid="$(running_pid)"; then echo "running at $URL (pid $pid)"; else echo "not running"; exit 1; fi
+    ;;
+  logs)
+    tail -n 40 "$LOG" 2>/dev/null || echo "no log yet"
+    ;;
+  stop)
+    if pid="$(running_pid)"; then
+      kill "$pid" && rm -f "$PIDF" && echo "stopped (pid $pid)"
+    else
+      rm -f "$PIDF"; echo "not running"
+    fi
+    ;;
+  start)
+    if pid="$(running_pid)"; then
+      PORT="$(cat "$PORTF" 2>/dev/null || echo "$PORT")"; URL="http://127.0.0.1:$PORT/"
+      echo "already running at $URL (pid $pid)"
+      open_page
+      exit 0
+    fi
+    if answers; then
+      echo "error: something else already answers on port $PORT; use --port <n>" >&2
+      exit 1
+    fi
+    mkdir -p "$STATE"
+    nohup "$NODE" "$CC_ROOT/dashboard/server/main.ts" --root "$CC_ROOT" --port "$PORT" >>"$LOG" 2>&1 </dev/null &
+    echo $! >"$PIDF"
+    echo "$PORT" >"$PORTF"
+    for _ in $(seq 1 50); do
+      answers && break
+      if ! running_pid >/dev/null; then
+        echo "error: the server exited; last log lines:" >&2; tail -n 5 "$LOG" >&2; exit 1
+      fi
+      sleep 0.2
+    done
+    echo "running at $URL (pid $(cat "$PIDF")); stop it with bin/dashboard stop"
+    open_page
+    ;;
+esac
