@@ -1,60 +1,217 @@
-// Page-level UI state: the current view (kept in the URL hash), the project
-// filter, the text filter, the selected item, and the confirm dialog.
-import { reactive, ref, watch } from "vue"
+// Page-level UI state: the current view, the filter query, and the open
+// details panel (all in the URL), plus the confirm dialog.
+import { computed, defineComponent, reactive, ref, watch } from "vue"
+import { createRouter, createWebHistory } from "vue-router"
+import { parse, setProject } from "./query"
 
-export type View =
-  | "attention" | "active" | "paused" | "cleanup" | "finished"
-  | "worktrees" | "releases" | "sessions" | "projects"
-export const VIEWS: View[] = ["attention", "active", "paused", "cleanup", "finished", "worktrees", "releases", "sessions", "projects"]
+const Empty = defineComponent({ render: () => null })
+
+export type View = "home" | "tasks" | "worktrees" | "releases" | "sessions" | "projects" | "project" | "task" | "settings"
+export const VIEWS: View[] = ["home", "tasks", "worktrees", "releases", "sessions", "projects", "settings"]
 export const VIEW_TITLE: Record<View, string> = {
-  attention: "Needs attention",
-  active: "Active tasks",
-  paused: "Paused tasks",
-  cleanup: "Tasks that need cleanup",
-  finished: "Finished tasks",
+  project: "Project",
+  home: "Home",
+  tasks: "Tasks",
+  task: "Task",
   worktrees: "Worktrees",
   releases: "Releases",
   sessions: "Sessions",
   projects: "Projects",
+  settings: "Settings",
 }
-export const VIEW_BUCKET = { active: "inflight", paused: "paused", cleanup: "dangling", finished: "archived" } as const
+// The tabs of the Tasks page, in order. Active is the default and has no ?tab.
+export type TaskTab = "active" | "paused" | "cleanup" | "finished"
+export const TASK_TABS: TaskTab[] = ["active", "paused", "cleanup", "finished"]
+export const TAB_BUCKET = { active: "inflight", paused: "paused", cleanup: "dangling", finished: "archived" } as const
+export const TAB_TITLE: Record<TaskTab, string> = { active: "Active", paused: "Paused", cleanup: "Needs cleanup", finished: "Finished" }
 
-function parseHash(): { view: View; project: string | null } {
-  const [v, p] = location.hash.replace(/^#\/?/, "").split("?project=")
-  return { view: (VIEWS as string[]).includes(v) ? (v as View) : "attention", project: p ? decodeURIComponent(p) : null }
+// The URL holds all navigation state, so Back, Forward, reload, and a copied
+// link all work:
+//   /<view>  or  /projects/<slug>       the page
+//   /projects/<slug>/tasks/<task>      one task as a full page (the panel's expand button)
+//   /projects/<slug>/tasks|worktrees|sessions   that page for one project. The
+//                                       path sets the project, so these pages
+//                                       never put a project: chip in the query.
+//   /tasks?tab=paused|cleanup|finished  a tab of the Tasks page (no tab: Active)
+//   ?q=<query>                          the filter query (lib/query.ts), such as
+//                                       project:<slug> repo:<name> -is:merged runs
+//   ?task=<id> | ?worktree=<id> | ?session=<id>   the open details panel
+//   ?repo=<key>                         the expanded repo on Releases
+//   ?tab=finished                       the Finished tab on Projects
+// Opening a page or a panel adds a history entry; typing in the filter
+// replaces the current one.
+// Links from before the Tasks page used /active, /paused, /cleanup, /finished;
+// the routes below redirect them to its tabs.
+// Links from before the query language used ?project=<slug>; the router
+// moves it into ?q (see beforeEach below).
+// Links from before the router used the hash: #/<view>?project=x, #/project/<slug>.
+// Rewrite them before the router reads the URL.
+const legacy = /^#\/([^?]*)(\?.*)?$/.exec(location.hash)
+if (legacy) {
+  const [path, qs = ""] = [legacy[1], legacy[2]]
+  const m = /^project\/(.+)$/.exec(path)
+  const to = m ? `/projects/${m[1]}` : ([...VIEWS, ...TASK_TABS] as string[]).includes(path) && path !== "home" && path !== "attention" ? `/${path}` : "/"
+  history.replaceState(null, "", to + qs)
 }
 
-const initial = parseHash()
+/** The pages a project has its own copy of, under /projects/<slug>/. */
+export const SCOPED_VIEWS = ["tasks", "worktrees", "sessions"] as const
+
+export const router = createRouter({
+  history: createWebHistory(),
+  routes: [
+    { path: "/", name: "home", component: Empty },
+    { path: "/attention", redirect: "/" },
+    ...VIEWS.filter((v) => v !== "home").map((v) => ({ path: `/${v}`, name: v, component: Empty })),
+    { path: "/projects/:slug", name: "project", component: Empty },
+    ...SCOPED_VIEWS.map((v) => ({ path: `/projects/:slug/${v}`, name: `project-${v}`, component: Empty, meta: { view: v } })),
+    { path: "/projects/:slug/tasks/:task", name: "task", component: Empty, meta: { view: "task" } },
+    ...TASK_TABS.map((tab) => ({ path: `/${tab}`, redirect: (to: { query: Record<string, unknown> }) => ({ path: "/tasks", query: { ...to.query, tab: tab === "active" ? undefined : tab } }) })),
+    { path: "/:rest(.*)*", redirect: "/" },
+  ],
+  scrollBehavior: (to, from, saved) => saved ?? (to.path !== from.path ? { top: 0 } : false),
+})
+router.beforeEach((to) => {
+  // A project's own pages are limited by the path; a project: chip there
+  // would repeat it, or contradict it. Other filters carry over.
+  const q = to.query.q
+  if (typeof to.params.slug === "string" && typeof q === "string" && parse(q).some((t) => t.key === "project")) {
+    return { path: to.path, query: { ...to.query, q: setProject(q, null) || undefined }, replace: true }
+  }
+  const slug = to.query.project
+  if (typeof slug !== "string") return true
+  const { project: _, ...rest } = to.query
+  return { path: to.path, query: { ...rest, q: setProject(typeof rest.q === "string" ? rest.q : "", slug || null) || undefined }, replace: true }
+})
+
+const route = router.currentRoute
+const param = (k: string) => {
+  const v = route.value.query[k]
+  return typeof v === "string" && v ? v : null
+}
+type Query = Record<string, string | null | undefined>
+/** The current URL with some query values changed (null removes one). */
+export function withQuery(change: Query, path = route.value.path) {
+  const query: Record<string, string> = {}
+  for (const [k, v] of Object.entries({ ...route.value.query, ...change })) if (typeof v === "string" && v) query[k] = v
+  return { path, query }
+}
+const KINDS = ["task", "worktree", "session"] as const
+export type ItemKind = (typeof KINDS)[number]
+const noPanel = { task: null, worktree: null, session: null }
+// Values that belong to one page; going to another page drops them.
+const pageOnly = { ...noPanel, tab: null, repo: null }
+
+// The filter text follows the URL, but the input owns it while you type, so a
+// navigation that has not finished cannot overwrite a newer keystroke.
+const query = ref(param("q") ?? "")
+watch(() => param("q"), (v) => { if ((v ?? "") !== query.value) query.value = v ?? "" })
+watch(query, (v) => { if ((param("q") ?? "") !== v) void router.replace(withQuery({ q: v || null })) })
+/** The parsed filter query. */
+export const tokens = computed(() => parse(query.value))
+const projectTokens = computed(() => tokens.value.filter((t) => t.key === "project"))
+
 export const ui = reactive({
-  view: initial.view as View,
-  project: initial.project as string | null,
-  query: "",
-  selected: null as null | { kind: "task" | "worktree" | "session"; id: string },
+  get view(): View { return ((route.value.meta.view ?? route.value.name) as View | undefined) ?? "home" },
+  /** the project shown by the project page */
+  get page(): string | null { return route.value.name === "project" ? String(route.value.params.slug) : null },
+  /** the project the path limits this page to: the project page and the project's own pages */
+  get scope(): string | null { return typeof route.value.params.slug === "string" ? route.value.params.slug : null },
+  /** the one project this page is limited to: by its path, or by a query that names exactly one */
+  get project(): string | null {
+    if (typeof route.value.params.slug === "string") return route.value.params.slug
+    const ps = projectTokens.value
+    return ps.length === 1 && !ps[0].neg ? ps[0].value : null
+  },
+  get query(): string { return query.value },
+  set query(v: string) { query.value = v },
+  get selected(): null | { kind: ItemKind; id: string } {
+    for (const kind of KINDS) {
+      const id = param(kind)
+      if (id) return { kind, id }
+    }
+    return null
+  },
+  set selected(v: null | { kind: ItemKind; id: string }) {
+    if (v) {
+      void router.push(withQuery({ ...noPanel, [v.kind]: v.id }))
+      return
+    }
+    // Closing a panel opened on this page goes back, so Forward reopens it.
+    const target = router.resolve(withQuery(noPanel)).fullPath
+    if (window.history.state?.back === target) router.back()
+    else void router.replace(target)
+  },
 })
 
-watch(() => [ui.view, ui.project], () => {
-  const h = `#/${ui.view}${ui.project ? `?project=${encodeURIComponent(ui.project)}` : ""}`
-  if (location.hash !== h) history.replaceState(null, "", h)
+/** Where a page lives; for links (<RouterLink :to>) and go(). Keeps the filters, closes the panel. */
+export const viewTo = (view: View) => withQuery(pageOnly, view === "home" ? "/" : `/${view}`)
+/** A project's own copy of a page. */
+export const scopedTo = (slug: string, view: (typeof SCOPED_VIEWS)[number]) => withQuery(pageOnly, `/projects/${encodeURIComponent(slug)}/${view}`)
+export const projectTo = (slug: string) => withQuery(pageOnly, `/projects/${encodeURIComponent(slug)}`)
+/** One task as a full page. Task ids are <project>/<task>. */
+export const taskTo = (t: { id: string; project: string }) =>
+  withQuery(pageOnly, `/projects/${encodeURIComponent(t.project)}/tasks/${encodeURIComponent(t.id.slice(t.project.length + 1))}`)
+/** The task the task page shows. */
+export const pageTaskId = computed(() => (route.value.name === "task" ? `${route.value.params.slug}/${route.value.params.task}` : null))
+/** The Tasks page on one tab; with a slug, that project's Tasks page. */
+export const tasksTo = (tab: TaskTab = "active", slug: string | null = null) =>
+  withQuery({ ...pageOnly, tab: tab === "active" ? null : tab }, slug ? `/projects/${encodeURIComponent(slug)}/tasks` : "/tasks")
+/** The Tasks page section a link asks for (?tab=); the page opens and scrolls to it. */
+export const taskTab = computed<TaskTab>(() => {
+  const t = param("tab")
+  return (TASK_TABS as string[]).includes(t ?? "") ? (t as TaskTab) : "active"
 })
-window.addEventListener("hashchange", () => Object.assign(ui, parseHash()))
+/** The Releases page with one repo open. */
+export const releaseTo = (repoKey: string) => withQuery({ ...pageOnly, repo: repoKey }, "/releases")
+/** The current page with an item's panel open. */
+export const itemTo = (kind: ItemKind, id: string) => withQuery({ ...noPanel, [kind]: id })
 
+/** One query value as a ref, for state inside a view (an expanded row, a tab). Changes replace the history entry. */
+export function queryParam(name: string) {
+  return computed<string | null>({
+    get: () => param(name),
+    set: (v) => void router.replace(withQuery({ [name]: v })),
+  })
+}
+
+export function openProject(slug: string) {
+  void router.push(projectTo(slug))
+}
 export function go(view: View) {
-  ui.view = view
-  ui.selected = null
-  window.scrollTo({ top: 0 })
+  void router.push(viewTo(view))
 }
-export const inProject = (slug: string | null | undefined) => !ui.project || slug === ui.project
-export function matches(...fields: unknown[]) {
-  if (!ui.query) return true
-  const q = ui.query.toLowerCase()
-  return fields.some((f) => String(f ?? "").toLowerCase().includes(q))
+/** Whether a project passes the query's project: parts. The sidebar counts use this. */
+export function inProject(slug: string | null | undefined) {
+  const s = (slug ?? "").toLowerCase()
+  const ps = projectTokens.value
+  const want = ps.filter((t) => !t.neg)
+  return (!want.length || want.some((t) => t.value.toLowerCase() === s)) && !ps.some((t) => t.neg && t.value.toLowerCase() === s)
 }
-export function open(kind: "task" | "worktree" | "session", id: string) {
+export function open(kind: ItemKind, id: string) {
   ui.selected = { kind, id }
 }
 
 // ---- confirm dialog: one instance, promise based ---------------------------
 export interface ConfirmGroup { title: string; note?: string; items: { id: string; label: string; detail?: string }[] }
+/** One step a dialog shows: a check before an action, or one item of the action. */
+export type StepState = "waiting" | "running" | "done" | "blocked" | "failed" | "review"
+/**
+ * A step that needs the user's say before it can finish (state "review"): the
+ * files to look at, in an expandable list, and the button that goes ahead.
+ * The dialog runs it in place and marks the step done or failed.
+ */
+export interface StepReview { files: string[]; summary: string; action: string; run: () => Promise<void> }
+export interface ConfirmStep { id: string; label: string; state: StepState; detail?: string[]; review?: StepReview }
+/** How a check or a run reports its steps, and learns that the user stopped it. */
+export interface StepControl {
+  /** onlyIfWaiting: leave a step the check already reported alone. */
+  set(id: string, state: StepState, detail?: string[], onlyIfWaiting?: boolean): void
+  /** Ask the user about one step inside the dialog (see StepReview). */
+  review(id: string, detail: string[], review: StepReview): void
+  add(step: ConfirmStep): void
+  signal: AbortSignal
+}
 export interface ConfirmRequest {
   title: string
   paragraphs?: string[]
@@ -63,6 +220,21 @@ export interface ConfirmRequest {
   groups?: ConfirmGroup[]   // checkbox groups; the result lists the checked ids
   ok?: string               // no ok: an information dialog with only Close
   danger?: boolean
+  /** The steps of the check and of the run, each with its state. */
+  steps?: ConfirmStep[]
+  /**
+   * Checks to run with the dialog already open, reported step by step. OK
+   * stays disabled until every step is done; a blocked step removes OK. The
+   * result's fields then replace the request's. (A dialog that opened only
+   * after a slow check once led to a clone being removed by accident.)
+   */
+  check?: (ctl: StepControl) => Promise<Partial<Omit<ConfirmRequest, "check" | "run">>>
+  /**
+   * The action itself, run inside the dialog after OK, one step per item
+   * (the checked ids). The dialog closes when every step is done, and stays
+   * open to show any that failed.
+   */
+  run?: (ids: string[], ctl: StepControl) => Promise<void>
 }
 export const confirmState = ref<(ConfirmRequest & { resolve: (r: { ok: boolean; checked: string[] }) => void }) | null>(null)
 export function confirm(req: ConfirmRequest): Promise<{ ok: boolean; checked: string[] }> {
@@ -71,3 +243,4 @@ export function confirm(req: ConfirmRequest): Promise<{ ok: boolean; checked: st
 
 export const paletteOpen = ref(false)
 export const shortcutsOpen = ref(false)
+export const newProjectOpen = ref(false)

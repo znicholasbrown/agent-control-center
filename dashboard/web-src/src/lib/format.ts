@@ -21,25 +21,26 @@ export const SESSION: Record<SessionState, { label: string; mark: string }> = {
 export const STEPS = ["Committed", "Pushed", "PR open", "Merged", "Released"] as const
 export const STEP_MARK = ["bg-track-committed", "bg-track-pushed", "bg-track-pr", "bg-track-merged", "bg-track-released"]
 export const STEP_HELP = [
-  "Commits exist in this worktree.",
-  "The branch is on the remote.",
-  "A pull request is open.",
-  "The work is in the default branch.",
-  "A release contains the work.",
+  "Has commits on this branch",
+  "Branch is on the remote",
+  "PR is open",
+  "In the default branch",
+  "In a release",
 ]
 
-// Groups on Needs attention, in display order: heading, then what to do.
-export const GROUP: Record<string, [string, string]> = {
-  "merged-not-done": ["Merged, but the task is still open", "Mark these done, then remove their worktrees."],
-  "pr-closed": ["PR closed without merging", "Abandon the task, or open a new PR."],
-  "done-worktree": ["Finished, but the worktree is still on disk", "Remove the worktrees. No work is lost."],
-  "done-unsaved": ["Finished, with work that is not pushed", "Push or discard this work, then remove the worktree."],
-  "worktree-missing": ["The worktree is missing", "The handoff names a folder that does not exist."],
-  "session-lost": ["A session stopped without saving", "Resume the session, or check that the handoff is current."],
-  stale: ["No activity for 14 days or more", "Pause or finish these tasks so that they do not show as active."],
-  "no-task": ["Worktrees without a task", "No handoff names these worktrees."],
-  "worktree-missing-dir": ["Git lists a worktree whose folder is gone", "Remove the record."],
-  "unknown-status": ["Status value is not known", "Set a status: active, paused, done, or abandoned."],
+// Group headings on Needs attention, in display order. The row actions say
+// what to do, so a heading only names the problem.
+export const GROUP: Record<string, string> = {
+  "merged-not-done": "Merged, task still open",
+  "pr-closed": "PR closed without merging",
+  "done-worktree": "Finished, worktree still on disk",
+  "done-unsaved": "Finished, with work not on the remote",
+  "worktree-missing": "Worktree not found",
+  "session-lost": "Session stopped without saving",
+  stale: "No activity for 14 days or more",
+  "no-task": "Worktrees without a task",
+  "worktree-missing-dir": "Worktree folder missing",
+  "unknown-status": "Unknown status",
 }
 
 export function ago(iso: string | null | undefined): string {
@@ -50,6 +51,16 @@ export function ago(iso: string | null | undefined): string {
   if (s < 86400) return `${Math.floor(s / 3600)} h ago`
   const d = Math.floor(s / 86400)
   return d === 1 ? "1 day ago" : `${d} days ago`
+}
+
+/** How long since a time, without "ago": "3 min", "5 h", "2 days". */
+export function since(iso: string | null | undefined): string {
+  if (!iso) return "unknown"
+  const s = (Date.now() - new Date(iso).getTime()) / 1000
+  if (s < 3600) return `${Math.max(1, Math.floor(s / 60))} min`
+  if (s < 86400) return `${Math.floor(s / 3600)} h`
+  const d = Math.floor(s / 86400)
+  return d === 1 ? "1 day" : `${d} days`
 }
 
 // Links from GitHub data: only https URLs become links.
@@ -73,6 +84,8 @@ export const typed = (p: string | null | undefined) => (p && !/^\s*</.test(p) ? 
 
 export const localOnly = (w: Worktree) => w.local_only_effective ?? w.local_only ?? 0
 export const hasLocalWork = (w: Worktree) => !!(w.dirty || w.untracked || localOnly(w) || w.missing)
+/** What a worktree needs next: the Worktrees page groups (lib/icons WORKTREE_ICON). */
+export const worktreeKind = (w: Worktree): "unsaved" | "progress" | "ready" => (hasLocalWork(w) ? "unsaved" : w.cleanup?.suggested ? "ready" : "progress")
 
 export type StepStyle = "on" | "off" | "half" | "draft" | "bad" | "na" | "unknown"
 export interface TrackModel { steps: StepStyle[]; reached: number; label: string; full: string }
@@ -87,13 +100,13 @@ export function trackModel(w: Worktree, repo?: Repo): TrackModel {
   const lo = localOnly(w)
   const fill = (k: number) => { n = k; for (let i = 0; i < k; i++) steps[i] = "on" }
   if (m === "local") { fill(1); label = "Not pushed" }
-  else if (m === "pushed") { fill(2); label = lo ? `Pushed, ${lo} not pushed` : "Pushed, no PR" }
+  else if (m === "pushed") { fill(2); label = lo ? `Pushed, ${plural(lo, "commit")} not pushed` : "Pushed, no PR" }
   else if (m === "gone") { fill(2); steps[1] = "bad"; label = "Remote branch deleted" }
   else if (m === "open") {
     fill(3)
     if (w.pr?.isDraft) { steps[2] = "draft"; label = "Draft PR" } else label = "PR open"
   } else if (m === "closed") { fill(3); steps[2] = "bad"; label = "PR closed" }
-  else if (m === "merged-elsewhere") { fill(4); steps[3] = "half"; label = "Merged into a stacked branch" }
+  else if (m === "merged-elsewhere") { fill(4); steps[3] = "half"; label = "Merged into another branch" }
   else if (m === "merged") {
     if (rel.state === "released") { fill(5); label = `Released ${ago(repo?.release.date)}` }
     else {
@@ -113,5 +126,46 @@ export function trackModel(w: Worktree, repo?: Repo): TrackModel {
 export function removeBlocker(w: Worktree): string {
   if (w.dirty || w.untracked) return "Has changes"
   if (localOnly(w)) return "Not pushed"
-  return "Cannot check"
+  return "Push state unknown"
+}
+
+// The most recent thing that happened to a task, for the one time a row shows:
+// a release, a merge, a commit, session activity, or a handoff update.
+export interface LastEvent { at: string; what: string }
+export function lastEvent(
+  t: { last_activity: string | null; updated?: string | null },
+  w: Worktree | undefined,
+  sessionTimes: (string | null | undefined)[],
+  repo?: Repo,
+): LastEvent | null {
+  const ev: [string | null | undefined, string][] = [
+    [t.last_activity, "Last activity"],
+    [t.updated, "Handoff updated"],
+    [w?.head?.date, "Last commit"],
+    [w?.pr?.mergedAt, "Merged"],
+    [w?.released?.state === "released" ? repo?.release.date : null, "Released"],
+    ...sessionTimes.map((at) => [at, "Session activity"] as [string | null | undefined, string]),
+  ]
+  let best: LastEvent | null = null
+  for (const [at, what] of ev) {
+    if (!at) continue
+    const ms = Date.parse(at)
+    if (!Number.isNaN(ms) && (!best || ms > Date.parse(best.at))) best = { at, what }
+  }
+  return best
+}
+
+// Claude Code's SessionEnd reasons, in words. Unknown codes are left out.
+export const END_REASON: Record<string, string> = {
+  prompt_input_exit: "exited", clear: "cleared", logout: "logged out", other: "",
+}
+export const lowerFirst = (s?: string) => (s ? s.charAt(0).toLowerCase() + s.slice(1) : "")
+// A worktree's local state, only what is there: "Clean" when nothing is uncommitted or unpushed.
+export function localState(w: Worktree) {
+  if (w.dirty == null) return "Not checked"
+  const parts = []
+  if (w.dirty) parts.push(plural(w.dirty, "changed file"))
+  if (w.untracked) parts.push(plural(w.untracked, "untracked file"))
+  if (localOnly(w)) parts.push(plural(localOnly(w), "unpushed commit"))
+  return parts.length ? parts.join(", ") : "Clean"
 }

@@ -27,9 +27,9 @@ const { filterState } = useCommand()
 <template>
   <div
     data-slot="command-input-wrapper"
-    class="p-1 pb-0"
+    class="p-2 pb-1"
   >
-    <InputGroup class="bg-input/30 border-input/30 h-8! rounded-lg! shadow-none! *:data-[slot=input-group-addon]:pl-2!">
+    <InputGroup class="bg-input/30 border-input/30 h-10! rounded-lg! shadow-none! *:data-[slot=input-group-addon]:pl-2!">
       <ListboxFilter
         v-bind="{ ...forwardedProps, ...$attrs }"
         v-model="filterState.search"

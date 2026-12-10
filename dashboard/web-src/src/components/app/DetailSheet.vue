@@ -1,19 +1,28 @@
 <script setup lang="ts">
 // The details panel for a task, worktree, or session. Every action for the
-// item lives here; rows show at most one.
-import { computed, ref, watch } from "vue"
-import { Copy } from "@lucide/vue"
-import { Badge } from "@/components/ui/badge"
+// item lives here. A task's body is TaskDetail, shared with the task page;
+// the button beside Close opens that page (a link, so it can open in a new tab).
+// The header and the close button stay in view. Drag the left edge to resize.
+import RefBadge from "@/components/app/RefBadge.vue"
+import ProjectLink from "@/components/app/ProjectLink.vue"
+import { computed, ref } from "vue"
 import { Button } from "@/components/ui/button"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
-import StateDot from "./StateDot.vue"
-import WorkTrack from "./WorkTrack.vue"
-import { BUCKET, SESSION, ago, localOnly, plain, plural, safeUrl, typed } from "@/lib/format"
-import { getJSON, sessions, taskById, worktreeById } from "@/lib/store"
-import { open, ui } from "@/lib/ui"
-import { copy, removeWorktrees, setTaskStatus } from "@/lib/actions"
-import { renderMarkdown } from "@/lib/markdown"
-import type { Session, Worktree } from "@/lib/types"
+import WorktreeFacts from "./WorktreeFacts.vue"
+import AppLink from "./AppLink.vue"
+import { BUCKET, SESSION, plain } from "@/lib/format"
+import TaskDetail from "./TaskDetail.vue"
+import SessionDetail from "./SessionDetail.vue"
+import WorkingRing from "./WorkingRing.vue"
+import { Maximize2 } from "@lucide/vue"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { RouterLink } from "vue-router"
+import { sessions, taskById, worktreeById } from "@/lib/store"
+import { itemTo, releaseTo, taskTo, ui } from "@/lib/ui"
+import { repoUrl, worktreeRepo } from "@/lib/links"
+import { BUCKET_ICON, SESSION_ICON } from "@/lib/icons"
+import type { Worktree } from "@/lib/types"
+import { isWaiting, sessionTitle } from "@/lib/sessions"
 
 const isOpen = computed({
   get: () => !!ui.selected,
@@ -25,150 +34,103 @@ const worktree = computed<Worktree | undefined>(() => {
   return task.value?.worktree_id ? worktreeById.value.get(task.value.worktree_id) : undefined
 })
 const session = computed(() => (ui.selected?.kind === "session" ? sessions.value.find((s) => s.id === ui.selected!.id) : undefined))
-const taskSessions = computed<Session[]>(() => (task.value ? sessions.value.filter((s) => task.value!.sessions.includes(s.id)) : []))
+const repo = computed(() => (worktree.value ? worktreeRepo(worktree.value) : undefined))
 const linkedTask = computed(() => {
   if (worktree.value?.task_id && ui.selected?.kind === "worktree") return taskById.value.get(worktree.value.task_id)
   if (session.value) return [...taskById.value.values()].find((t) => t.sessions.includes(session.value!.id))
   return undefined
 })
 
-// The handoff file, loaded on demand and reloaded when the task changes.
-const handoff = ref<{ state: "idle" | "loading" | "error" | "ok"; text?: string; error?: string }>({ state: "idle" })
-async function loadHandoff() {
-  if (!task.value?.task) { handoff.value = { state: "idle" }; return }
-  handoff.value = { state: "loading" }
-  try {
-    const j = await getJSON<{ text: string }>(`/api/handoff?id=${encodeURIComponent(task.value.id)}`)
-    handoff.value = { state: "ok", text: j.text }
-  } catch (e) { handoff.value = { state: "error", error: (e as Error).message } }
+// The panel's width: dragged from its left edge, kept across visits.
+const MIN_W = 560
+const maxW = () => Math.round(window.innerWidth * 0.95)
+const stored = Number(localStorage.getItem("acc.panelWidth"))
+const width = ref(stored >= MIN_W ? stored : Math.round(Math.min(1200, Math.max(MIN_W, window.innerWidth * 0.7))))
+function setWidth(px: number) {
+  width.value = Math.round(Math.min(maxW(), Math.max(MIN_W, px)))
+  localStorage.setItem("acc.panelWidth", String(width.value))
 }
-watch(() => [task.value?.id, task.value?.updated, task.value?.status_raw], loadHandoff, { immediate: true })
-const rendered = computed(() => (handoff.value.text ? renderMarkdown(handoff.value.text) : null))
-
-const STATUSES = ["active", "paused", "done", "abandoned"]
+function startResize(e: PointerEvent) {
+  const handle = e.currentTarget as HTMLElement
+  handle.setPointerCapture(e.pointerId)
+  const move = (ev: PointerEvent) => setWidth(window.innerWidth - ev.clientX)
+  const up = () => { handle.removeEventListener("pointermove", move); handle.removeEventListener("pointerup", up) }
+  handle.addEventListener("pointermove", move)
+  handle.addEventListener("pointerup", up)
+}
 </script>
 
 <template>
   <Sheet v-model:open="isOpen">
-    <SheetContent class="w-full gap-0 overflow-y-auto sm:max-w-xl">
-      <!-- Task -->
+    <SheetContent class="gap-0 overflow-hidden data-[side=right]:w-full data-[side=right]:sm:max-w-none"
+      :style="{ width: `min(100vw, ${width}px)` }">
+      <!-- Drag the left edge (or focus it and press the arrow keys) to resize. -->
+      <div role="separator" aria-orientation="vertical" aria-label="Resize the panel" tabindex="0"
+        :aria-valuenow="width" :aria-valuemin="MIN_W" :aria-valuemax="maxW()"
+        class="group/resize absolute inset-y-0 -left-1 z-30 hidden w-2 cursor-col-resize outline-none sm:block"
+        @pointerdown="startResize" @keydown.left.prevent="setWidth(width + 48)" @keydown.right.prevent="setWidth(width - 48)">
+        <span class="absolute inset-y-0 left-[3px] w-0.5 bg-transparent transition-colors group-hover/resize:bg-ring group-focus-visible/resize:bg-ring" aria-hidden="true" />
+      </div>
+      <!-- Task: the header stays; each column scrolls on its own. -->
       <template v-if="task">
-        <SheetHeader class="pr-12">
-          <div class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <StateDot :mark="BUCKET[task.bucket].mark" :label="BUCKET[task.bucket].label" />
-            <span class="font-mono">{{ task.id }}</span>
+        <Tooltip v-if="task.task">
+          <TooltipTrigger as-child>
+            <Button as-child variant="ghost" size="icon-sm" class="absolute top-3 right-12 z-20">
+              <RouterLink :to="taskTo(task)" aria-label="Open as a page"><Maximize2 /></RouterLink>
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>Open as a page</TooltipContent>
+        </Tooltip>
+        <SheetHeader class="border-b px-6 pt-6 pb-4 pr-24">
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+            <span class="inline-flex items-center gap-1.5"><component :is="BUCKET_ICON[task.bucket]" class="size-3.5" aria-hidden="true" />{{ BUCKET[task.bucket].label }}</span>
+            <ProjectLink :slug="task.project" />
+            <RefBadge size="sm">{{ task.task ?? task.id }}</RefBadge>
           </div>
-          <SheetTitle class="text-lg leading-snug">{{ plain(task.title) }}</SheetTitle>
-          <SheetDescription v-if="task.current_state" class="line-clamp-3">{{ plain(task.current_state) }}</SheetDescription>
+          <SheetTitle class="line-clamp-2 text-lg leading-snug" :title="plain(task.title)">{{ plain(task.title) }}</SheetTitle>
+          <SheetDescription class="sr-only">Task details</SheetDescription>
         </SheetHeader>
-        <div class="flex flex-col gap-6 px-4 pb-8">
-          <ul v-if="task.reasons.length" class="flex flex-col gap-1 rounded-lg border border-state-cleanup/40 bg-state-cleanup/5 p-3 text-sm text-state-cleanup-foreground">
-            <li v-for="r in task.reasons" :key="r.code + r.text">{{ r.text }}</li>
-          </ul>
-          <section v-if="task.task">
-            <h3 class="mb-2 text-xs font-medium text-muted-foreground">Task status</h3>
-            <!-- Buttons, not tabs: arrow keys must not write a status to the handoff file. -->
-            <div role="group" aria-label="Task status" class="inline-flex rounded-lg border p-0.5">
-              <Button v-for="s in STATUSES" :key="s" size="sm" class="capitalize"
-                :variant="task.status_raw === s ? 'secondary' : 'ghost'" :aria-pressed="task.status_raw === s"
-                @click="task.status_raw !== s && setTaskStatus(task.id, s)">{{ s }}</Button>
-            </div>
-            <p class="mt-1.5 text-xs text-muted-foreground">Saves to the handoff file. The next sync pushes it.</p>
-          </section>
-          <section v-if="task.next_step">
-            <h3 class="mb-1 text-xs font-medium text-muted-foreground">Next step</h3>
-            <div class="prose-handoff text-sm" v-html="renderMarkdown(task.next_step).html" />
-          </section>
-        </div>
+        <TaskDetail :task="task" />
       </template>
 
+      <!-- Worktree or session: one scrolling column -->
+      <div v-else class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain">
       <!-- Worktree (alone, or as part of a task) -->
       <template v-if="ui.selected?.kind === 'worktree' && worktree">
-        <SheetHeader class="pr-12">
-          <div class="text-xs text-muted-foreground font-mono">{{ worktree.project }}/{{ worktree.repo }}</div>
+        <SheetHeader class="sticky top-0 z-10 border-b bg-popover px-6 pt-6 pb-4 pr-14">
+          <div class="flex flex-wrap gap-x-3 text-xs text-muted-foreground">
+            <ProjectLink :slug="worktree.project" />
+            <RefBadge size="sm" :to="repo?.release.tag ? releaseTo(repo.key) : undefined" :href="repo?.release.tag ? undefined : repoUrl(repo)">{{ worktree.repo }}</RefBadge>
+          </div>
           <SheetTitle class="text-lg">{{ worktree.name }}</SheetTitle>
           <SheetDescription v-if="linkedTask">
-            Task <button class="underline underline-offset-4" @click="open('task', linkedTask.id)">{{ linkedTask.task }}</button>
+            Task <AppLink :to="itemTo('task', linkedTask.id)" class="underline">{{ linkedTask.task }}</AppLink>
           </SheetDescription>
-          <SheetDescription v-else-if="!worktree.is_main" class="text-state-cleanup-foreground">No handoff names this worktree.</SheetDescription>
+          <SheetDescription v-else-if="!worktree.is_main" class="text-state-cleanup-foreground">No task</SheetDescription>
         </SheetHeader>
       </template>
-      <section v-if="worktree && (task || ui.selected?.kind === 'worktree')" class="flex flex-col gap-4 px-4 pb-8">
-        <h3 v-if="task" class="text-xs font-medium text-muted-foreground">Worktree</h3>
-        <WorkTrack :worktree="worktree" size="lg" />
-        <dl class="grid grid-cols-[8rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-sm">
-          <dt class="text-muted-foreground">Folder</dt><dd class="break-all font-mono text-xs">{{ worktree.rel }}</dd>
-          <dt class="text-muted-foreground">Branch</dt><dd class="break-all font-mono text-xs">{{ worktree.branch ?? "detached" }}</dd>
-          <template v-if="worktree.pr">
-            <dt class="text-muted-foreground">Pull request</dt>
-            <dd><a :href="safeUrl(worktree.pr.url)" target="_blank" rel="noopener" class="underline underline-offset-4">#{{ worktree.pr.number }} {{ worktree.pr.title }}</a>
-              <span class="text-muted-foreground"> ({{ worktree.pr.state.toLowerCase() }}{{ worktree.pr.isDraft ? ", draft" : "" }}{{ worktree.pr.reviewDecision ? `, ${worktree.pr.reviewDecision.toLowerCase().replace(/_/g, " ")}` : "" }})</span></dd>
-          </template>
-          <template v-if="worktree.pr_note"><dt class="text-muted-foreground">Note</dt><dd>{{ worktree.pr_note }}</dd></template>
-          <template v-if="worktree.trunk"><dt class="text-muted-foreground">Compared with {{ worktree.trunk.ref }}</dt><dd>{{ worktree.trunk.ahead }} ahead, {{ worktree.trunk.behind }} behind</dd></template>
-          <dt class="text-muted-foreground">Local state</dt>
-          <dd>{{ worktree.dirty == null ? "not checked" : `${plural(worktree.dirty, "changed file")}, ${plural(worktree.untracked ?? 0, "untracked file")}, ${plural(localOnly(worktree), "commit")} only here` }}</dd>
-          <template v-if="worktree.head"><dt class="text-muted-foreground">Last commit</dt><dd>{{ worktree.head.subject }} <span class="text-muted-foreground">{{ ago(worktree.head.date) }}</span></dd></template>
-        </dl>
-        <div class="flex items-center gap-3 rounded-lg border p-3 text-sm" :class="!worktree.cleanup?.safe && 'border-state-cleanup/40'">
-          <span class="flex-1">{{ worktree.cleanup?.safe ? worktree.cleanup.reason : `This worktree cannot be removed: ${worktree.cleanup?.reason}.` }}</span>
-          <Button v-if="worktree.cleanup?.safe && !worktree.is_main" variant="destructive" size="sm" @click="removeWorktrees([worktree])">Remove worktree…</Button>
-        </div>
-        <div>
-          <h3 class="mb-1 text-xs font-medium text-muted-foreground">Open in a terminal</h3>
-          <div class="flex items-start gap-2">
-            <code class="flex-1 break-all rounded-md border bg-muted px-2 py-1.5 font-mono text-xs">cd {{ worktree.path }}</code>
-            <Button variant="outline" size="icon-sm" aria-label="Copy the cd command" @click="copy(`cd ${worktree.path}`)"><Copy /></Button>
-          </div>
-        </div>
-      </section>
+      <WorktreeFacts v-if="worktree && ui.selected?.kind === 'worktree'" :worktree="worktree" show-sessions show-blocker class="px-6 pt-5 pb-8" />
 
-      <!-- Session -->
+      <!-- Session: the state, the project and task, and the work as the title; the body is SessionDetail. -->
       <template v-if="session">
-        <SheetHeader class="pr-12">
-          <div class="text-xs text-muted-foreground font-mono">{{ session.id }}</div>
-          <SheetTitle class="line-clamp-3 text-lg leading-snug">{{ typed(session.last_prompt) ?? typed(session.first_prompt) ?? "Session" }}</SheetTitle>
-          <SheetDescription v-if="linkedTask">
-            Task <button class="underline underline-offset-4" @click="open('task', linkedTask.id)">{{ linkedTask.task }}</button>
-          </SheetDescription>
-        </SheetHeader>
-      </template>
-      <section v-for="s in (session ? [session] : taskSessions)" :key="s.id" class="flex flex-col gap-3 border-t px-4 py-4">
-        <h3 v-if="!session" class="text-xs font-medium text-muted-foreground">Session</h3>
-        <dl class="grid grid-cols-[8rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-sm">
-          <dt class="text-muted-foreground">State</dt><dd><StateDot :mark="SESSION[s.state].mark" :label="SESSION[s.state].label" /><span v-if="s.notification">: {{ s.notification }}</span></dd>
-          <dt class="text-muted-foreground">Started</dt><dd>{{ ago(s.started_at) }}</dd>
-          <dt class="text-muted-foreground">Last activity</dt><dd>{{ ago(s.last_activity) }}</dd>
-          <template v-if="s.ended_at"><dt class="text-muted-foreground">Ended</dt><dd>{{ ago(s.ended_at) }} ({{ s.end_reason }})</dd></template>
-          <dt class="text-muted-foreground">Turns</dt><dd>{{ s.turns || 0 }}<template v-if="s.compactions">, {{ plural(s.compactions, "compaction") }}</template></dd>
-          <template v-if="typed(s.first_prompt)"><dt class="text-muted-foreground">First prompt</dt><dd>{{ s.first_prompt }}</dd></template>
-          <template v-if="typed(s.last_prompt) && s.last_prompt !== s.first_prompt"><dt class="text-muted-foreground">Last prompt</dt><dd>{{ s.last_prompt }}</dd></template>
-        </dl>
-        <div>
-          <h3 class="mb-1 text-xs font-medium text-muted-foreground">Resume in a terminal</h3>
-          <div class="flex items-start gap-2">
-            <code class="flex-1 break-all rounded-md border bg-muted px-2 py-1.5 font-mono text-xs">{{ s.resume }}</code>
-            <Button variant="outline" size="icon-sm" aria-label="Copy the resume command" @click="copy(s.resume)"><Copy /></Button>
+        <SheetHeader class="sticky top-0 z-10 border-b bg-popover px-6 pt-6 pb-4 pr-14">
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+            <span class="inline-flex items-center gap-1.5 font-medium"
+              :class="isWaiting(session) ? 'text-foreground' : session.state === 'working' ? 'text-state-active-foreground' : ''">
+              <WorkingRing v-if="session.state === 'working'" class="size-3.5" />
+              <component :is="SESSION_ICON[session.state]" v-else class="size-3.5" :class="isWaiting(session) && 'text-state-cleanup-foreground'" aria-hidden="true" />
+              {{ SESSION[session.state].label }}
+            </span>
+            <ProjectLink v-if="session.project" :slug="session.project" />
+            <RefBadge v-if="linkedTask" size="sm" :to="itemTo('task', linkedTask.id)">{{ linkedTask.task }}</RefBadge>
           </div>
-        </div>
-      </section>
+          <SheetTitle class="line-clamp-2 text-lg leading-snug">{{ sessionTitle(session) }}</SheetTitle>
+          <SheetDescription class="sr-only">Session details</SheetDescription>
+        </SheetHeader>
+        <SessionDetail :session="session" />
+      </template>
 
-      <!-- Handoff file -->
-      <section v-if="task?.task" class="border-t px-4 py-4">
-        <h3 class="mb-2 flex items-center gap-2 text-xs font-medium text-muted-foreground">
-          Handoff <span class="font-mono font-normal">{{ task.handoff_rel }}</span>
-        </h3>
-        <p v-if="handoff.state === 'loading'" class="text-sm text-muted-foreground">Loading the handoff.</p>
-        <div v-else-if="handoff.state === 'error'" class="flex items-center gap-3 text-sm">
-          <span>Could not load the handoff: {{ handoff.error }}.</span>
-          <Button variant="outline" size="sm" @click="loadHandoff">Try again</Button>
-        </div>
-        <template v-else-if="rendered">
-          <pre v-if="rendered.frontmatter" class="mb-3 whitespace-pre-wrap font-mono text-xs text-muted-foreground">{{ rendered.frontmatter }}</pre>
-          <div class="prose-handoff text-sm" v-html="rendered.html" />
-        </template>
-        <Badge v-if="task.ticket && task.ticket !== 'none'" variant="outline" class="mt-3">Ticket {{ task.ticket }}</Badge>
-      </section>
+      </div>
     </SheetContent>
   </Sheet>
 </template>

@@ -1,100 +1,121 @@
 <script setup lang="ts">
 // App shell: sidebar, a sticky header, one scrolling page, the details panel,
 // and the dialogs. The page body is the only scroll container.
-import { computed, onMounted } from "vue"
-import { Monitor, Moon, RefreshCw, Search, Sun, X } from "@lucide/vue"
+import { computed, onBeforeUnmount, onMounted, ref } from "vue"
+import { ConfigProvider } from "reka-ui"
+import { Plus, Search } from "@lucide/vue"
+import { ACTION_ICON, THEME_ICON } from "@/lib/icons"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group"
 import { Kbd } from "@/components/ui/kbd"
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Toaster } from "@/components/ui/sonner"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import AppSidebar from "@/components/app/AppSidebar.vue"
+import QueryInput from "@/components/app/QueryInput.vue"
 import CommandPalette from "@/components/app/CommandPalette.vue"
 import ConfirmDialog from "@/components/app/ConfirmDialog.vue"
 import DetailSheet from "@/components/app/DetailSheet.vue"
 import ShortcutsDialog from "@/components/app/ShortcutsDialog.vue"
-import AttentionView from "@/views/AttentionView.vue"
-import TaskListView from "@/views/TaskListView.vue"
+import NewProjectDialog from "@/components/app/NewProjectDialog.vue"
+import SelectionBar from "@/components/app/SelectionBar.vue"
+import PageTitle from "@/components/app/PageTitle.vue"
+import CenterFavicon from "@/components/app/CenterFavicon.vue"
+import HomeView from "@/views/HomeView.vue"
+import TasksView from "@/views/TasksView.vue"
+import TaskPage from "@/views/TaskPage.vue"
 import WorktreesView from "@/views/WorktreesView.vue"
 import ReleasesView from "@/views/ReleasesView.vue"
 import SessionsView from "@/views/SessionsView.vue"
 import ProjectsView from "@/views/ProjectsView.vue"
+import ProjectView from "@/views/ProjectView.vue"
+import SettingsView from "@/views/SettingsView.vue"
 import { ago } from "@/lib/format"
-import { connection, lastGood, now, projectName, refreshing, requestRefresh, snapshot, startLive } from "@/lib/store"
-import { VIEW_TITLE, paletteOpen, ui } from "@/lib/ui"
+import { connection, lastGood, now, refreshing, requestRefresh, snapshot, startLive } from "@/lib/store"
+import { newProjectOpen, paletteOpen, ui } from "@/lib/ui"
 import { useShortcuts } from "@/lib/keyboard"
 import { mode } from "@/lib/theme"
 
 onMounted(startLive)
+// The header's height, for things that stick below it (the selection bar).
+const header = ref<HTMLElement | null>(null)
+const headerSize = new ResizeObserver(([e]) => document.documentElement.style.setProperty("--header-h", `${e.borderBoxSize[0].blockSize}px`))
+onMounted(() => header.value && headerSize.observe(header.value))
+onBeforeUnmount(() => headerSize.disconnect())
 useShortcuts(() => (document.getElementById("view-filter") as HTMLInputElement | null)?.focus())
 
 const PLACEHOLDER: Record<string, string> = {
-  worktrees: "Filter by worktree, branch, or task",
-  releases: "Filter by repo or project",
-  sessions: "Filter by prompt or folder",
-  projects: "Filter by project or repo",
+  worktrees: "Filter worktrees, or type repo: or is:",
+  releases: "Filter repos, or type project: or is:",
+  sessions: "Filter sessions, or type is: or repo:",
+  projects: "Filter projects, or type is: or repo:",
+  project: "Filter this project, or type is: or has:",
 }
-const placeholder = computed(() => PLACEHOLDER[ui.view] ?? "Filter tasks by title, branch, or repo")
+const placeholder = computed(() => PLACEHOLDER[ui.view] ?? (ui.scope ? "Filter tasks, or type is: or repo:" : "Filter tasks, or type project: or is:"))
 
 // The minute-by-minute worktree check runs quietly; the button reflects only a
 // GitHub check or one the user asked for.
-const busy = computed(() => refreshing.value || !!snapshot.value?.network.running)
-const freshness = computed(() => {
+const busy = computed(() => refreshing.value || !!snapshot.value?.network?.running)   // no network field while the first scan runs
+// One time on the Refresh button: the older of the local scan and the GitHub
+// check, so "just now" means both are current. The tooltip has each time and
+// any repo that could not be fetched; a failed fetch also colors the text.
+const updated = computed(() => {
   void now.value
   const s = snapshot.value
-  if (!s || s.loading) return ""
-  const parts = [`Worktrees checked ${ago(s.scanned_at)}.`]
-  parts.push(s.network.at ? `GitHub checked ${ago(s.network.at)}.` : "GitHub not checked yet, so PR and release states are unknown.")
-  const stale = [...s.errors, ...s.network.errors].filter((e) => e.startsWith("fetch "))
-  if (stale.length) parts.push(`${stale.map((e) => e.slice(6).split(":")[0]).join(", ")} could not be updated and ${stale.length === 1 ? "shows" : "show"} data from the last successful fetch.`)
-  return parts.join(" ")
+  if (!s || s.loading) return null
+  const times = [s.scanned_at, s.network.at].filter((t): t is string => !!t)
+  const oldest = times.sort()[0]
+  const stale = [...s.errors, ...s.network.errors].filter((e) => e.startsWith("fetch ")).map((e) => e.slice(6).split(":")[0])
+  const detail = [`Files read ${ago(s.scanned_at)}.`, s.network.at ? `GitHub checked ${ago(s.network.at)}.` : "GitHub not checked yet."]
+  if (stale.length) detail.push(`Could not fetch ${stale.join(", ")}.`)
+  return { label: `Updated ${ago(oldest)}`, detail: detail.join(" "), stale: stale.length > 0 }
 })
-const readErrors = computed(() => (snapshot.value ? [...snapshot.value.errors, ...snapshot.value.network.errors].filter((e) => !e.startsWith("fetch ")) : []))
+const readErrors = computed(() => (snapshot.value && !snapshot.value.loading ? [...snapshot.value.errors, ...snapshot.value.network.errors].filter((e) => !e.startsWith("fetch ")) : []))
 const theme = computed({ get: () => mode.value, set: (v) => { mode.value = v } })
 const openPalette = () => { paletteOpen.value = true }
 </script>
 
 <template>
+  <!-- scroll-body false: style.css keeps a stable scrollbar gutter on <html>, so
+       the page must not also get reka's scrollbar padding when a dialog, sheet,
+       or menu locks scrolling. Both together shifted the page by one scrollbar. -->
+  <ConfigProvider :scroll-body="false">
   <TooltipProvider :delay-duration="300">
     <SidebarProvider>
       <AppSidebar />
       <SidebarInset class="min-w-0">
-        <header class="sticky top-0 z-20 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80">
-          <div class="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3 md:px-6">
+        <header ref="header" class="sticky top-0 z-20 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80">
+          <div class="flex flex-wrap items-center gap-x-4 gap-y-3 px-5 py-4 sm:flex-nowrap md:px-8">
             <SidebarTrigger class="-ml-1" />
-            <div class="min-w-0 flex-1">
-              <h1 class="truncate text-xl font-semibold tracking-tight">{{ VIEW_TITLE[ui.view] }}</h1>
-              <p class="truncate text-xs text-muted-foreground" :title="freshness">{{ freshness }}</p>
+            <!-- The title does not shrink; the filter box gives up width first. -->
+            <div class="min-w-0 max-w-full shrink-0">
+              <PageTitle />
             </div>
-            <div class="flex w-full items-center gap-2 sm:w-auto">
-              <InputGroup class="w-full sm:w-80">
-                <InputGroupAddon><Search /></InputGroupAddon>
-                <InputGroupInput id="view-filter" v-model.trim="ui.query" :placeholder="placeholder" aria-keyshortcuts="/"
-                  @keydown.escape="ui.query = ''; ($event.target as HTMLInputElement).blur()" />
-                <InputGroupAddon align="inline-end">
-                  <button v-if="ui.query" type="button" aria-label="Clear filter" class="rounded-sm" @click="ui.query = ''"><X class="size-3.5" /></button>
-                  <Kbd v-else>/</Kbd>
-                </InputGroupAddon>
-              </InputGroup>
-              <Button variant="outline" :disabled="refreshing || connection === 'down'" :aria-busy="busy" @click="requestRefresh">
-                <RefreshCw :class="busy && 'animate-spin'" />{{ busy ? "Checking…" : "Refresh" }}
+            <div class="ml-auto flex w-full min-w-0 items-center gap-2 sm:w-auto sm:shrink">
+              <QueryInput v-if="ui.view !== 'settings'" :placeholder="placeholder" />
+              <Button v-if="ui.view === 'projects'" @click="newProjectOpen = true"><Plus />New project</Button>
+              <Button variant="outline" :disabled="refreshing || connection === 'down'" :aria-busy="busy" @click="requestRefresh"
+                :title="updated ? `${updated.detail} Click to check again.` : undefined"
+                :aria-label="busy ? 'Checking' : updated ? `Refresh. ${updated.detail}` : 'Refresh'">
+                <component :is="ACTION_ICON.refresh" :class="busy && 'animate-spin'" />
+                <span class="font-normal" :class="updated?.stale && !busy ? 'text-state-cleanup-foreground' : 'text-muted-foreground'">
+                  {{ busy ? "Checking…" : updated?.label ?? "Refresh" }}
+                </span>
               </Button>
               <Button variant="outline" class="hidden md:inline-flex" @click="openPalette">
-                Go to <Kbd>⌘K</Kbd>
+                <Search />Go to <Kbd>⌘K</Kbd>
               </Button>
               <DropdownMenu>
                 <DropdownMenuTrigger as-child>
                   <Button variant="ghost" size="icon" aria-label="Theme">
-                    <Sun v-if="mode === 'light'" /><Moon v-else-if="mode === 'dark'" /><Monitor v-else />
+                    <component :is="THEME_ICON[mode]" />
                   </Button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
+                <DropdownMenuContent align="end" class="min-w-40 p-1.5">
                   <DropdownMenuLabel>Theme</DropdownMenuLabel>
                   <DropdownMenuRadioGroup v-model="theme">
                     <DropdownMenuRadioItem value="light">Light</DropdownMenuRadioItem>
@@ -105,41 +126,37 @@ const openPalette = () => { paletteOpen.value = true }
               </DropdownMenu>
             </div>
           </div>
-          <div v-if="ui.project" class="flex items-center gap-2 px-4 pb-2 text-xs md:px-6">
-            Project: <span class="font-medium">{{ projectName(ui.project) }}</span>
-            <Button variant="ghost" size="xs" @click="ui.project = null">Show all</Button>
-          </div>
         </header>
 
-        <div id="content" class="@container flex-1 px-4 pb-16 md:px-6">
+        <div id="content" class="@container flex-1 px-5 pb-20 md:px-8">
           <Alert v-if="connection === 'down'" variant="destructive" class="mt-4">
-            <AlertTitle>The dashboard server is not responding</AlertTitle>
+            <AlertTitle>Server not responding</AlertTitle>
             <AlertDescription>
-              The data below is from {{ lastGood ? lastGood.toLocaleTimeString() : "an earlier check" }}. Start the server with bin/dashboard.
+              Showing data from {{ lastGood ? lastGood.toLocaleTimeString() : "an earlier check" }}. Run bin/dashboard to restart it.
             </AlertDescription>
           </Alert>
           <Alert v-else-if="readErrors.length" class="mt-4">
-            <AlertTitle>{{ readErrors.length === 1 ? "1 source" : `${readErrors.length} sources` }} could not be read</AlertTitle>
+            <AlertTitle>Could not read {{ readErrors.length === 1 ? "1 source" : `${readErrors.length} sources` }}</AlertTitle>
             <AlertDescription>
-              Values that depend on {{ readErrors.length === 1 ? "it" : "them" }} show as unknown.
-              <ul class="mt-1 list-disc pl-4 font-mono text-xs"><li v-for="e in readErrors" :key="e">{{ e }}</li></ul>
+              <ul class="list-disc pl-4 font-mono text-xs"><li v-for="e in readErrors" :key="e">{{ e }}</li></ul>
             </AlertDescription>
           </Alert>
 
           <div v-if="!snapshot || snapshot.loading" class="mt-6 flex flex-col gap-3" aria-busy="true">
-            <p class="text-sm text-muted-foreground">Reading your projects. The first check of every worktree takes a few seconds.</p>
+            <p class="text-sm text-muted-foreground">Reading projects…</p>
             <Skeleton v-for="i in 6" :key="i" class="h-14 w-full" />
           </div>
           <template v-else>
-            <AttentionView v-if="ui.view === 'attention'" :with-sessions="true" />
-            <AttentionView v-else-if="ui.view === 'cleanup'" :with-sessions="false" />
-            <TaskListView v-else-if="ui.view === 'active'" bucket="inflight" label="Active tasks" />
-            <TaskListView v-else-if="ui.view === 'paused'" bucket="paused" label="Paused tasks" />
-            <TaskListView v-else-if="ui.view === 'finished'" bucket="archived" label="Finished tasks" />
+            <SelectionBar />
+            <HomeView v-if="ui.view === 'home'" />
+            <TasksView v-else-if="ui.view === 'tasks'" />
+            <TaskPage v-else-if="ui.view === 'task'" />
             <WorktreesView v-else-if="ui.view === 'worktrees'" />
             <ReleasesView v-else-if="ui.view === 'releases'" />
             <SessionsView v-else-if="ui.view === 'sessions'" />
             <ProjectsView v-else-if="ui.view === 'projects'" />
+            <ProjectView v-else-if="ui.view === 'project'" :key="ui.page ?? ''" />
+            <SettingsView v-else-if="ui.view === 'settings'" />
           </template>
         </div>
       </SidebarInset>
@@ -148,6 +165,9 @@ const openPalette = () => { paletteOpen.value = true }
     <ConfirmDialog />
     <CommandPalette />
     <ShortcutsDialog />
+    <NewProjectDialog />
+    <CenterFavicon />
     <Toaster position="bottom-center" rich-colors />
   </TooltipProvider>
+  </ConfigProvider>
 </template>

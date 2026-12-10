@@ -16,6 +16,7 @@ import {
   RuntimeError, ValueError, exists, get, git, gitLimit, isDir, isFile, pyInt, pySlice, pySplitLines, pyStr, pyStrip,
   readTextStrict, realpath, runRaw, sameList, sortedStrs, subdirs, today, truthy,
 } from "./util.ts";
+import { iconExists } from "./icons.ts";
 
 export const TASK_STATUSES = ["active", "paused", "done", "abandoned"];
 export const PROJECT_STATUSES = ["active", "paused", "done"];
@@ -76,17 +77,70 @@ export function setFrontmatter(p: string, values: Record<string, string>, addMis
 /** restore=true puts back an earlier value (the page's Undo), which may be nonstandard. */
 export function setTaskStatus(handoff: string, status: string, restore = false): void {
   if (!TASK_STATUSES.includes(status) && !(restore && /^[a-z][a-z-]{0,30}$/.test(status))) {
-    throw new ValueError(`status must be one of ${pyStr(TASK_STATUSES)}`);
+    throw new ValueError(`Status must be one of: ${TASK_STATUSES.join(", ")}`);
   }
   setFrontmatter(handoff, { status, updated: today() });
 }
 
 export function setProjectStatus(center: Center, slug: string, status: string): string {
-  if (!PROJECT_STATUSES.includes(status)) throw new ValueError(`status must be one of ${pyStr(PROJECT_STATUSES)}`);
+  if (!PROJECT_STATUSES.includes(status)) throw new ValueError(`Status must be one of: ${PROJECT_STATUSES.join(", ")}`);
   const pdir = projectDir(center, slug);
   setFrontmatter(path.join(pdir, "PROJECT.md"), { status }, true);
   updateRegistry(center, slug, status);
   return `set project ${slug} to ${status}`;
+}
+
+// Project colors are names, not values: the page maps each to a theme token
+// (--project-<name>), so a hand-authored theme restyles them all at once.
+export const PROJECT_COLORS = ["gray", "red", "orange", "amber", "lime", "green", "teal", "cyan", "blue", "indigo", "violet", "pink"];
+const ICON_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+
+/** Set a project's icon (a Lucide icon name or <category>/<name> from icons/) and color in PROJECT.md. */
+export function setProjectAppearance(center: Center, slug: string, icon: string, color: string): string {
+  if (icon.includes("/")) {
+    if (!iconExists(center.root, icon)) throw new ValueError(`No custom icon ${icon} in icons/`);
+  } else if (!ICON_NAME.test(icon) || icon.length > 64) {
+    throw new ValueError("Icon must be a Lucide icon name, such as folder-git-2, or a custom icon, such as brands/github");
+  }
+  if (!PROJECT_COLORS.includes(color)) throw new ValueError(`Color must be one of: ${PROJECT_COLORS.join(", ")}`);
+  const pdir = projectDir(center, slug);
+  setFrontmatter(path.join(pdir, "PROJECT.md"), { icon, color }, true);
+  return `Set the icon and color of ${slug}.`;
+}
+
+/**
+ * Remove a session from the status page: its record and the files the
+ * summaries keep. The agent's own transcript stays, so the session can still
+ * be resumed. If it runs again, its hook writes a new record.
+ */
+export function removeSession(center: Center, id: string): string {
+  if (!/^[A-Za-z0-9-]+$/.test(id)) throw new ValueError("bad session id");
+  const st = path.join(center.root, ".state");
+  const rec = path.join(st, "sessions", `${id}.json`);
+  if (!isFile(rec)) throw new ValueError("no such session");
+  fs.rmSync(rec);
+  for (const f of [path.join(st, "session-context", `${id}.txt`), path.join(st, "session-summaries", `${id}.json`)]) {
+    fs.rmSync(f, { force: true });
+  }
+  return `removed session ${id}`;
+}
+
+/** The control center's own icon and color: icon= and color= lines in .control-center. */
+export function setCenterAppearance(center: Center, icon: string, color: string): string {
+  if (icon.includes("/")) {
+    if (!iconExists(center.root, icon)) throw new ValueError(`No custom icon ${icon} in icons/`);
+  } else if (!ICON_NAME.test(icon) || icon.length > 64) {
+    throw new ValueError("Icon must be a Lucide icon name, such as folder-git-2, or a custom icon, such as brands/github");
+  }
+  if (!PROJECT_COLORS.includes(color)) throw new ValueError(`Color must be one of: ${PROJECT_COLORS.join(", ")}`);
+  const file = path.join(center.root, ".control-center");
+  if (!isFile(file)) throw new ValueError("This control center has no .control-center file; run bin/bootstrap.sh");
+  const want: Record<string, string> = { icon, color };
+  const lines = pySplitLines(readTextStrict(file)).filter((ln) => !/^(icon|color)=/.test(ln));
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+  for (const [k, v] of Object.entries(want)) lines.push(`${k}=${v}`);
+  fs.writeFileSync(file, lines.join("\n") + "\n");
+  return "Set the control center's icon and color.";
 }
 
 /** Flip the project's row in projects/INDEX.md: | [slug](...) | status | repos | updated |. */
@@ -215,7 +269,7 @@ async function removeWorktreeChecked(center: Center, snap: Obj, w: Obj, allowIgn
     if (risky === null) throw new Refused("could not list ignored files; not removing");
     if (risky.length && !sameList(risky, allowIgnored ?? [])) {
       const more = risky.length > 3 ? ` and ${risky.length - 3} more` : "";
-      throw new Refused("ignored files would be deleted that main does not have: "
+      throw new Refused("this would delete ignored files that main does not have: "
         + risky.slice(0, 3).join(", ") + more, null, risky);
     }
     const [ok, nowHead] = await git(w.path, ["rev-parse", "HEAD"]);
@@ -253,6 +307,14 @@ export async function removeWorktree(center: Center, wtId: string, allowIgnored:
  * `expected` names the worktree folders that will be removed first.
  */
 async function folderBlockers(rdir: string, label: string, expected: string[] = []): Promise<string[]> {
+  const main = path.join(rdir, "main");
+  const out = folderLayoutBlockers(rdir, label, expected);
+  if (exists(path.join(main, ".git"))) out.push(...(await cloneBlockers(main)).map((x) => `${label}/main: ${x}`));
+  return out;
+}
+
+/** The folder part of folderBlockers: a git clone in main, and nothing else but the expected worktrees. */
+function folderLayoutBlockers(rdir: string, label: string, expected: string[] = []): string[] {
   const out: string[] = [];
   const main = path.join(rdir, "main");
   if (!exists(path.join(main, ".git"))) {
@@ -262,8 +324,23 @@ async function folderBlockers(rdir: string, label: string, expected: string[] = 
   try { entries = fs.readdirSync(rdir); } catch { out.push(`${label}: could not list the folder`); }
   const extra = entries.filter((e) => e !== "main" && !expected.includes(e) && e !== ".DS_Store");
   if (extra.length) out.push(`${label} holds folders git does not track as worktrees: ${extra.slice(0, 4).join(", ")}${extra.length > 4 ? ", and more" : ""}`);
-  if (exists(path.join(main, ".git"))) out.push(...(await cloneBlockers(main)).map((x) => `${label}/main: ${x}`));
   return out;
+}
+
+/**
+ * Progress of a check, one call per step as it starts and ends, so the page
+ * can show each step. Step ids are fixed per check; the page names them.
+ * clone:   scan, worktrees, folder, commits, ignored
+ * project: scan, sessions, worktrees, clones
+ */
+export type Progress = (step: string, state: "running" | "done" | "blocked", detail?: string[]) => void;
+const noProgress: Progress = () => {};
+/** Run one step: report it running, then done, or blocked with the blockers it found. */
+async function step(progress: Progress, id: string, f: () => Promise<string[]> | string[]): Promise<string[]> {
+  progress(id, "running");
+  const found = await f();
+  progress(id, found.length ? "blocked" : "done", found.length ? found : undefined);
+  return found;
 }
 
 /** The last check right before a clone folder is deleted: nothing may have changed since the user confirmed. */
@@ -277,25 +354,30 @@ async function recheckBeforeDelete(rdir: string, label: string, prefix: string, 
   if (!sameList(now, want)) throw new Refused(`stopped before deleting ${label}: its ignored files changed; review them again`, null, now);
 }
 
-export async function cloneCheck(center: Center, slug: string, repo: string, snap: Obj | null = null): Promise<Obj> {
+export async function cloneCheck(center: Center, slug: string, repo: string, snap: Obj | null = null, progress: Progress = noProgress): Promise<Obj> {
   const pdir = projectDir(center, slug);
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(repo || "")) throw new ValueError("bad repo name");
   const rdir = realpath(path.join(pdir, "code", repo));
   if (path.dirname(rdir) !== realpath(path.join(pdir, "code")) || !isDir(rdir)) throw new ValueError("no such clone");
-  snap = snap ?? await center.scan(slug);
   const blockers: string[] = [];
   let ignored: string[] = [];
-  const others = snap.worktrees.filter((w: Obj) => w.repo === repo && !w.is_main);
-  if (others.length) {
-    blockers.push(`${others.length} worktree(s) still exist: ` + others.slice(0, 4).map((w: Obj) => w.name).join(", "));
-  }
+  let s0: Obj = snap;
+  await step(progress, "scan", async () => { s0 = snap ?? await center.scan(slug); return []; });
+  const others = s0.worktrees.filter((w: Obj) => w.repo === repo && !w.is_main);
+  blockers.push(...await step(progress, "worktrees", () => (others.length
+    ? [`${others.length} ${others.length === 1 ? "worktree still exists" : "worktrees still exist"}: ` + others.slice(0, 4).map((w: Obj) => w.name).join(", ")]
+    : [])));
   const main = path.join(rdir, "main");
-  blockers.push(...await folderBlockers(rdir, `code/${repo}`, others.map((w: Obj) => path.basename(w.path))));
-  if (exists(path.join(main, ".git"))) {
+  blockers.push(...await step(progress, "folder", () => folderLayoutBlockers(rdir, `code/${repo}`, others.map((w: Obj) => path.basename(w.path)))));
+  const isGit = exists(path.join(main, ".git"));
+  blockers.push(...await step(progress, "commits", async () => (isGit ? (await cloneBlockers(main)).map((x) => `code/${repo}/main: ${x}`) : [])));
+  blockers.push(...await step(progress, "ignored", async () => {
+    if (!isGit) return [];
     const ig = await ignoredFiles(main);
-    if (ig === null) blockers.push("could not list ignored files");
-    else ignored = ig.map((x) => `${repo}/main/${x}`);
-  }
+    if (ig === null) return ["could not list ignored files"];
+    ignored = ig.map((x) => `${repo}/main/${x}`);
+    return [];
+  }));
   return { project: slug, repo, path: rdir, blockers, ignored };
 }
 
@@ -312,44 +394,51 @@ export async function removeClone(center: Center, slug: string, repo: string, al
   } catch {
     // not empty
   }
-  return `removed projects/${slug}/code/${repo}`;
+  return `Removed projects/${slug}/code/${repo}.`;
 }
 
 /** Everything archiving would do, and everything that blocks it. */
-export async function projectCheck(center: Center, slug: string): Promise<Obj> {
+export async function projectCheck(center: Center, slug: string, progress: Progress = noProgress): Promise<Obj> {
   const pdir = projectDir(center, slug);
-  const snap = await center.scan(slug);
+  let snap: Obj = null;
+  await step(progress, "scan", async () => { snap = await center.scan(slug); return []; });
   const blockers: string[] = [];
   let ignored: string[] = [];
-  for (const s of openSessions(snap, null, slug)) {
-    blockers.push(`a session is open in this project (${pySlice(pyStr(s.id), 8)}, ${pyStr(truthy(s.worktree_id) ? s.worktree_id : s.cwd)})`);
-  }
+  blockers.push(...await step(progress, "sessions", () => openSessions(snap, null, slug).map((s: Obj) =>
+    `a session is open in this project (${pySlice(pyStr(s.id), 8)}, ${pyStr(truthy(s.worktree_id) ? s.worktree_id : s.cwd)})`)));
   const wts = snap.worktrees.filter((w: Obj) => !w.is_main && w.project === slug);
-  for (const w of wts) {
-    const cl: Obj = w.cleanup || {};
-    if (!truthy(cl.safe)) {
-      blockers.push(`${w.rel}: ${pyStr(get(cl, "reason"))}`);
-    } else if (!w.missing) {
-      const risky = await ignoredAtRisk(w.path, path.join(path.dirname(w.path), "main"));
-      if (risky === null) blockers.push(`${w.rel}: could not list ignored files`);
-      else ignored.push(...risky.map((x) => `${w.repo}/${w.name}/${x}`));
+  blockers.push(...await step(progress, "worktrees", async () => {
+    const out: string[] = [];
+    for (const w of wts) {
+      const cl: Obj = w.cleanup || {};
+      if (!truthy(cl.safe)) {
+        out.push(`${w.rel}: ${pyStr(get(cl, "reason"))}`);
+      } else if (!w.missing) {
+        const risky = await ignoredAtRisk(w.path, path.join(path.dirname(w.path), "main"));
+        if (risky === null) out.push(`${w.rel}: could not list ignored files`);
+        else ignored.push(...risky.map((x) => `${w.repo}/${w.name}/${x}`));
+      }
     }
-  }
+    return out;
+  }));
   const clones: string[] = [];
   const code = path.join(pdir, "code");
-  if (isDir(code)) {
+  blockers.push(...await step(progress, "clones", async () => {
+    const out: string[] = [];
+    if (!isDir(code)) return out;
     for (const r of sortedStrs(subdirs(code))) {
       const main = path.join(code, r, "main");
       const expected = wts.filter((w: Obj) => w.repo === r).map((w: Obj) => path.basename(w.path));
-      blockers.push(...await folderBlockers(path.join(code, r), `code/${r}`, expected));
+      out.push(...await folderBlockers(path.join(code, r), `code/${r}`, expected));
       if (exists(path.join(main, ".git"))) {
         const ig = await ignoredFiles(main);
-        if (ig === null) blockers.push(`code/${r}/main: could not list ignored files`);
+        if (ig === null) out.push(`code/${r}/main: could not list ignored files`);
         else ignored.push(...ig.map((x) => `${r}/main/${x}`));
       }
       clones.push(r);
     }
-  }
+    return out;
+  }));
   const handoffs = snap.tasks.filter((t: Obj) => truthy(t.task) && t.project === slug);
   const openTasks = handoffs.filter((t: Obj) => t.status !== "done" && t.status !== "abandoned").map((t: Obj) => t.task);
   const text = readTextStrict(path.join(pdir, "PROJECT.md"));
@@ -371,7 +460,7 @@ export async function projectCheck(center: Center, slug: string): Promise<Obj> {
  */
 export async function archiveProject(center: Center, slug: string, allowIgnored: string[] | null = null): Promise<string> {
   const chk = await projectCheck(center, slug);
-  if (chk.blockers.length) throw new Refused("project cannot be archived yet", chk.blockers);
+  if (chk.blockers.length) throw new Refused("project cannot be finished yet", chk.blockers);
   if (!sameList(chk.ignored, allowIgnored ?? [])) {
     throw new Refused("ignored files would be deleted; review them and confirm", null, chk.ignored);
   }
@@ -410,7 +499,7 @@ export async function archiveProject(center: Center, slug: string, allowIgnored:
   }
   setFrontmatter(path.join(pdir, "PROJECT.md"), { status: "done" });
   updateRegistry(center, slug, "done");
-  let msg = `archived ${slug}: ${done.length} folders removed, ${marked} handoffs marked done`;
-  if (chk.outcome_missing) msg += "; the Outcome section is empty, run /finish-project to write it";
+  let msg = `Finished ${slug}. Removed ${done.length} folders and marked ${marked} tasks done.`;
+  if (chk.outcome_missing) msg += " The Outcome section is empty. Run /finish-project to write it.";
   return msg;
 }

@@ -4,19 +4,21 @@ import { Kbd } from "@/components/ui/kbd"
 import { shortcutsOpen } from "@/lib/ui"
 
 const KEYS: [string[], string][] = [
-  [["⌘", "K"], "Go to a view, project, task, or worktree"],
+  [["⌘", "K"], "Go to"],
   [["J"], "Next row"],
   [["K"], "Previous row"],
-  [["Enter"], "Open the details panel"],
-  [["Esc"], "Close the panel or dialog"],
-  [["/"], "Filter this view"],
-  [["G", "A"], "Needs attention"],
+  [["Enter"], "Open details"],
+  [["X"], "Select the row (for actions on many rows)"],
+  [["Esc"], "Close"],
+  [["/"], "Filter (type is: or repo: for suggestions)"],
+  [["G", "H"], "Home"],
+  [["G", "T"], "Tasks"],
   [["G", "W"], "Worktrees"],
   [["G", "R"], "Releases"],
   [["G", "S"], "Sessions"],
   [["G", "P"], "Projects"],
-  [["R"], "Check worktrees and GitHub now"],
-  [["?"], "Show these shortcuts"],
+  [["R"], "Refresh"],
+  [["?"], "Keyboard shortcuts"],
 ]
 </script>
 
@@ -25,7 +27,7 @@ const KEYS: [string[], string][] = [
     <DialogContent class="sm:max-w-md">
       <DialogHeader>
         <DialogTitle>Keyboard shortcuts</DialogTitle>
-        <DialogDescription>Shortcuts work when the focus is not in a text field.</DialogDescription>
+        <DialogDescription class="sr-only">Keys that work outside text fields</DialogDescription>
       </DialogHeader>
       <dl class="grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-2 text-sm">
         <template v-for="[keys, what] in KEYS" :key="what">

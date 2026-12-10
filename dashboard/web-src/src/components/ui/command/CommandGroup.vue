@@ -34,10 +34,11 @@ onUnmounted(() => {
     v-bind="delegatedProps"
     :id="id"
     data-slot="command-group"
-    :class="cn('text-foreground **:[[cmdk-group-heading]]:text-muted-foreground overflow-hidden p-1 **:[[cmdk-group-heading]]:px-2 **:[[cmdk-group-heading]]:py-1.5 **:[[cmdk-group-heading]]:text-xs **:[[cmdk-group-heading]]:font-medium', props.class)"
+    :class="cn('text-foreground overflow-hidden p-2', props.class)"
     :hidden="isRender ? undefined : true"
   >
-    <ListboxGroupLabel v-if="heading" data-slot="command-group-heading" class="">
+    <!-- Styled here: the label has no cmdk-group-heading attribute for a parent selector to match. -->
+    <ListboxGroupLabel v-if="heading" data-slot="command-group-heading" class="mb-1 block px-3 pt-2 pb-1.5 font-heading text-xs font-semibold tracking-wide text-muted-foreground">
       {{ heading }}
     </ListboxGroupLabel>
     <slot />

@@ -13,6 +13,6 @@ export default defineConfig({
   build: { outDir: "../web", emptyOutDir: true, sourcemap: false },
   server: {
     port: 5180,
-    proxy: { "/api": { target: api, changeOrigin: true } },
+    proxy: { "/api": { target: api, changeOrigin: true }, "/icons": { target: api, changeOrigin: true } },
   },
 });

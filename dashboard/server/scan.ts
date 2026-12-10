@@ -13,6 +13,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { Obj } from "./util.ts";
+import { readSummary } from "./summarizer.ts";
+import { linearWorkspace, ticketLinks } from "./tickets.ts";
 import {
   cmpStr, escapeRe, exists, firstLine, firstParagraph, get, gh, git, githubSlug, globSuffix, isDir, iso, listDir, mtime,
   netLimit, normalizeStatus, now, or, parseFrontmatter, parseTime, pmap, pyInt, pyLstrip, pySlice,
@@ -75,14 +77,19 @@ export class Center {
 
   // ---- discovery ----------------------------------------------------------
   name(): string {
+    return this.identity("name") ?? path.basename(this.root);
+  }
+
+  /** One key=value line of .control-center (name, icon, color), or null. */
+  identity(key: string): string | null {
     try {
       for (const ln of pySplitLines(readText(path.join(this.root, ".control-center")))) {
-        if (ln.startsWith("name=")) return pyStrip(ln.slice(5));
+        if (ln.startsWith(`${key}=`)) return pyStrip(ln.slice(key.length + 1)) || null;
       }
     } catch {
       // fall through
     }
-    return path.basename(this.root);
+    return null;
   }
 
   projects(): Obj[] {
@@ -114,6 +121,9 @@ export class Center {
         goal: firstParagraph(section(text, "Goal")),
         has_outcome: truthy(section(text, "Outcome")),
         code_exists: isDir(path.join(dir, "code")),
+        // Look in the page: a Lucide icon name and a color name (see actions.PROJECT_COLORS).
+        icon: get(fm, "icon") ?? null,
+        color: get(fm, "color") ?? null,
       });
     }
     return out;
@@ -201,7 +211,7 @@ export class Center {
       const [authOk] = await run(["gh", "auth", "status"], { timeout: 20 });
       this.net.ghOk = authOk;
       if (!authOk) {
-        errors.push("gh is not signed in; PR and release data unavailable");
+        errors.push("gh is not signed in, so PR and release data is missing");
         return;
       }
 
@@ -532,7 +542,7 @@ export class Center {
     counts.removable = worktrees.filter((w) => truthy(get(w.cleanup, "suggested"))).length;
     const wkey = (w: Obj) => [w.project, w.repo, !w.is_main, w.name];
     return {
-      center: { name: this.name(), root: this.root },
+      center: { name: this.name(), root: this.root, icon: this.identity("icon"), color: this.identity("color") },
       scanned_at: g.at,
       assembled_at: iso(now()),
       scan_seconds: g.seconds,
@@ -572,11 +582,11 @@ export class Center {
       w.merge = { state: "missing", label: "Folder is missing" };
       const lo = get(w, "local_only");
       if (lo === 0 || !truthy(w.branch)) {
-        w.cleanup = { safe: true, suggested: true, reason: "Only the git record is left; prune it" };
+        w.cleanup = { safe: true, suggested: true, reason: "Only the git record is left" };
       } else {
         w.cleanup = {
           safe: false, suggested: false,
-          reason: truthy(lo) ? "Folder is missing and its branch has commits that are not pushed"
+          reason: truthy(lo) ? "Folder is missing; its branch has unpushed commits"
             : "Folder is missing; cannot tell whether its branch is pushed",
         };
       }
@@ -623,7 +633,7 @@ export class Center {
       } else {
         const inTrunk = truthy(mc) ? await this.isAncestor(c.main, mc, trunk) : null;
         if (inTrunk) {
-          m = { state: "merged", into: dflt, via: `base ${pyStr(base)}`, label: `Merged into ${pyStr(base)}, which reached ${dflt}` };
+          m = { state: "merged", into: dflt, via: `base ${pyStr(base)}`, label: `Merged into ${pyStr(base)}, which is in ${dflt}` };
           mergedCommit = mc;
         } else {
           // the base may have been squash-merged into trunk after this PR landed in it
@@ -643,14 +653,14 @@ export class Center {
       }
     } else if (ahead === 0 && truthy(head)) {
       if (pr && pr.state === "OPEN") {
-        m = { state: "open", into: get(pr, "baseRefName"), label: "PR open, no commits yet" };
+        m = { state: "open", into: get(pr, "baseRefName"), label: "PR open, no commits" };
       } else if (truthy(w.remote_branch) || pr !== null) {
-        m = { state: "merged", into: dflt, via: "ancestry", label: `Contained in ${dflt}` };
+        m = { state: "merged", into: dflt, via: "ancestry", label: `Commits are in ${dflt}` };
         mergedCommit = head;
       } else if (haveNet) {
         m = { state: "fresh", label: "No commits yet" };
       } else {
-        m = { state: "fresh", label: "No commits of its own (new, or merged)" };
+        m = { state: "fresh", label: "No commits yet" };
       }
     } else if (pr && pr.state === "OPEN") {
       m = {
@@ -661,7 +671,7 @@ export class Center {
     } else if (pr && pr.state === "CLOSED") {
       m = { state: "closed", label: `PR #${pyStr(pr.number)} closed without merging` };
     } else if (ahead === null) {
-      m = { state: "unknown", label: "Unknown: cannot compare with trunk" };
+      m = { state: "unknown", label: "Unknown" };
     } else {
       const key = JSON.stringify([c.main, head, or(get(get(repo, "trunk_head"), "sha"), trunk)]);
       if (!this.squash.has(key)) {
@@ -673,9 +683,9 @@ export class Center {
         m = { state: "pushed", label: haveNet ? "Pushed, no PR" : "Pushed (PR state unknown)" };
         if (truthy(localOnly)) m.label += `; ${localOnly} more commit${localOnly !== 1 ? "s" : ""} not pushed`;
       } else if (truthy(w.upstream_gone)) {
-        m = { state: "gone", label: "Remote branch deleted; work not in trunk" };
+        m = { state: "gone", label: "Remote branch deleted, not merged" };
       } else {
-        m = { state: "local", label: "Local only" };
+        m = { state: "local", label: "Not pushed" };
       }
     }
     w.merge = m;
@@ -694,19 +704,19 @@ export class Center {
 
     const dirty = w.dirty || 0;
     if (truthy(dirty) || truthy(w.untracked || 0)) {
-      w.cleanup = { safe: false, suggested: false, reason: `${dirty} changed, ${w.untracked || 0} untracked files` };
+      w.cleanup = { safe: false, suggested: false, reason: `${dirty} changed and ${w.untracked || 0} untracked files` };
     } else if (localOnly === null) {
-      w.cleanup = { safe: false, suggested: false, reason: "Cannot tell whether commits are pushed" };
+      w.cleanup = { safe: false, suggested: false, reason: "Push state unknown" };
     } else if (localOnly > 0) {
       w.cleanup = {
         safe: false, suggested: false,
-        reason: `${localOnly} commit${localOnly !== 1 ? "s exist" : " exists"} only here`,
+        reason: `${localOnly} unpushed commit${localOnly !== 1 ? "s" : ""}`,
       };
     } else {
       const finished = m.state === "merged" || m.state === "closed";
       w.cleanup = {
         safe: true, suggested: finished,
-        reason: m.state === "merged" ? "Work is merged; nothing is lost" : "Everything is pushed; nothing is lost",
+        reason: m.state === "merged" ? "Merged" : "Pushed",
       };
     }
   }
@@ -791,7 +801,8 @@ export class Center {
         started_at: get(s, "started_at"), last_activity: iso(last), ended_at: get(s, "ended_at"),
         end_reason: get(s, "end_reason"), last_event: ev, notification: get(s, "notification"),
         first_prompt: get(s, "first_prompt"), last_prompt: get(s, "last_prompt"),
-        compactions: get(s, "compactions", 0), turns: get(s, "turns", 0),
+        title: get(s, "title"), last_message: get(s, "last_message"), summary: summaryOf(this.root, String(id)),
+        compactions: get(s, "compactions", 0), turns: get(s, "turns", 0), turn_started: get(s, "turn_started"),
         resume: `cd ${pyStr(get(s, "cwd"))} && claude --resume ${pyStr(id)}`,
       };
     }));
@@ -810,6 +821,10 @@ export class Center {
     for (const w of worktrees) if (truthy(w.branch)) byBranch.set(JSON.stringify([w.project, w.repo, w.branch]), w);
     const claimed = new Set<string>();
     const out: Obj[] = [];
+    // A bare Linear id in a project with no tracker uses the center's Linear
+    // workspace, when every project that names one names the same one.
+    const workspaces = new Set(projects.map((p) => linearWorkspace(p.tracker)).filter(Boolean));
+    const fallbackLinear = workspaces.size === 1 ? [...workspaces][0] : null;
     for (const pr of projects) {
       for (const f of globSuffix(path.join(pr.dir, "handoffs"), ".md")) {
         let text: string;
@@ -846,6 +861,7 @@ export class Center {
           current_state: firstParagraph(section(text, "Current state")),
           status_raw: pyStr(raw), status: st,
           repo: get(fm, "repo"), branch: get(fm, "branch"), ticket: get(fm, "ticket"),
+          ticket_links: ticketLinks(get(fm, "ticket"), pr.tracker, fallbackLinear),
           worktree_key: wtKey, worktree_id: wt ? wt.id : null,
           updated: get(fm, "updated"), last_activity: iso(last),
           sessions: ss.map((s) => s.id),
@@ -859,8 +875,8 @@ export class Center {
     for (const w of worktrees) {
       if (truthy(w.is_main) || claimed.has(w.id)) continue;
       const reasons: Reason[] = [];
-      if (w.missing) reasons.push({ code: "worktree-missing-dir", text: "Git still lists this worktree, but its folder is gone" });
-      else reasons.push({ code: "no-task", text: "No handoff is bound to this worktree" });
+      if (w.missing) reasons.push({ code: "worktree-missing-dir", text: "Folder is missing" });
+      else reasons.push({ code: "no-task", text: "No task" });
       out.push({
         id: `${w.project}/~${w.repo}/${w.name}`, project: w.project, task: null,
         kind: "orphan-worktree", title: `${w.repo}/${w.name}`,
@@ -887,7 +903,7 @@ export class Center {
     } else {
       base = "inflight";
       if (!INFLIGHT.has(st)) {
-        r("unknown-status", `Status "${t.status_raw}" is not active, paused, done, or abandoned. Set it in the details panel.`);
+        r("unknown-status", `Unknown status "${t.status_raw}"`);
       }
     }
     const merge: Obj = or(get(wt, "merge"), {});
@@ -895,20 +911,20 @@ export class Center {
     if (base === "archived") {
       if (wt && !wt.missing) {
         const cl: Obj = or(get(wt, "cleanup"), {});
-        if (truthy(get(cl, "safe"))) r("done-worktree", "Finished, but its worktree is still on disk");
-        else r("done-unsaved", `Finished, but its worktree has work that is not pushed (${pyStr(get(cl, "reason"))})`);
+        if (truthy(get(cl, "safe"))) r("done-worktree", "Worktree still on disk");
+        else r("done-unsaved", `Worktree has work not on the remote: ${pyStr(get(cl, "reason"))}`);
       }
       return [base, reasons];
     }
     const wk = get(t, "worktree_key");
-    if (truthy(wk) && wk !== "none" && !wt) r("worktree-missing", `Bound worktree ${pyStr(wk)} does not exist`);
+    if (truthy(wk) && wk !== "none" && !wt) r("worktree-missing", `Worktree ${pyStr(wk)} not found`);
     if (get(merge, "state") === "merged") {
-      r("merged-not-done", `${pyStr(get(merge, "label"))}` + (truthy(pr) ? ` (PR #${pyStr(get(pr, "number"))})` : "") + "; mark the task done");
+      r("merged-not-done", `${pyStr(get(merge, "label"))}` + (truthy(pr) ? ` (PR #${pyStr(get(pr, "number"))})` : ""));
     } else if (get(merge, "state") === "closed") {
-      r("pr-closed", `PR #${pyStr(get(pr, "number"))} was closed without merging`);
+      r("pr-closed", `PR #${pyStr(get(pr, "number"))} closed without merging`);
     }
     for (const s of ss) {
-      if (s.state === "lost") r("session-lost", `A session on this task ended without saving its state (${pySlice(pyStr(s.id), 8)})`);
+      if (s.state === "lost") r("session-lost", `Session ${pySlice(pyStr(s.id), 8)} stopped without saving`);
     }
     const last = parseTime(get(t, "last_activity"));
     if (base === "inflight" && last !== null && last < now() - STALE_DAYS * DAY) {
@@ -939,10 +955,10 @@ export class Center {
           .filter((t): t is number => t !== null);
         const last = acts.length ? Math.max(...acts) : null;
         const flags: Reason[] = [];
-        if (finished) flags.push({ code: "finished-project", text: "The project is done; its code is still on disk" });
+        if (finished) flags.push({ code: "finished-project", text: "Project is finished; its code is still on disk" });
         else if (!manifest.has(name)) flags.push({ code: "not-in-manifest", text: "Not listed in PROJECT.md" });
         else if (!wts.length && !openTasks.length && !reference.has(name)) { // role: reference is kept on purpose
-          flags.push({ code: "unused", text: "No worktrees and no open task uses this repo" });
+          flags.push({ code: "unused", text: "No worktree or open task uses this repo" });
         }
         clones.push({
           repo: name, in_manifest: manifest.has(name), cloned: exists(path.join(d, "main", ".git")),
@@ -952,8 +968,8 @@ export class Center {
       }
       const sizes = clones.map((c) => c.size_kb);
       const pflags: Reason[] = [];
-      if (finished && clones.length) pflags.push({ code: "code-on-finished", text: "Done, but code/ is still on disk" });
-      if (finished && !pr.has_outcome) pflags.push({ code: "no-outcome", text: "Done, but the Outcome section is empty" });
+      if (finished && clones.length) pflags.push({ code: "code-on-finished", text: "Finished, but code/ is still on disk" });
+      if (finished && !pr.has_outcome) pflags.push({ code: "no-outcome", text: "Finished, but the Outcome section is empty" });
       const { dir: _dir, ...rest } = pr;
       const taskCounts: Obj = {};
       for (const b of BUCKETS) taskCounts[b] = tasks.filter((t) => t.project === pr.slug && t.bucket === b).length;
@@ -975,7 +991,7 @@ export class Center {
       w.task_status = t ? t.status : null;
       if (t && t.bucket === "archived" && truthy(get(w.cleanup, "safe"))) {
         w.cleanup.suggested = true;
-        w.cleanup.reason = "Task is finished; nothing is lost";
+        w.cleanup.reason = "Task finished";
       }
     }
   }
@@ -997,4 +1013,11 @@ export function cmpTuple(a: unknown[], b: unknown[]): number {
     return cmpStr(String(x), String(y));
   }
   return a.length - b.length;
+}
+
+/** The page's view of a session summary: the two lines, when, and the last error. */
+function summaryOf(root: string, id: string): Obj | null {
+  const s = readSummary(root, id);
+  if (!s || (!s.doing && !s.needs_you && !s.error)) return null;
+  return { doing: s.doing ?? null, needs_you: s.needs_you ?? null, at: s.at ?? null, error: s.error ?? null };
 }

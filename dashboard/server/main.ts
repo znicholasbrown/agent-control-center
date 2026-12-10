@@ -32,6 +32,7 @@ const port = int(a.port ?? process.env.CC_DASHBOARD_PORT, "--port", 7480);
 const state = new State(a.root || process.env.CC_ROOT || defaultRoot(),
   int(a.local_every, "--local-every", 60), int(a.network_every, "--network-every", 600), !a.no_network);
 state.idleAfter = int(a.idle_after, "--idle-after", 900);
+state.port = port;
 const token = crypto.randomBytes(24).toString("base64url");
 const server = makeServer(state, port, token);
 const url = `http://127.0.0.1:${port}/`;

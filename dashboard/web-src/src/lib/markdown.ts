@@ -38,5 +38,21 @@ export function renderMarkdown(text: string): { frontmatter: string; html: strin
     else { flushList(); para.push(raw.trim()) }
   }
   flushPara(); flushList()
-  return { frontmatter, html: out.join("") }
+  return { frontmatter, html: dropEmptySections(out).join("") }
+}
+
+// Handoff templates ship headings that agents leave empty. A heading with no
+// content before the next heading of the same or a higher level is dropped,
+// working from the end so a parent whose children were all empty goes too.
+// Only the view changes; the file keeps its headings.
+function dropEmptySections(blocks: string[]): string[] {
+  const level = (b: string) => (/^<h(\d)>/.exec(b) ? Number(/^<h(\d)>/.exec(b)![1]) : 0)
+  const kept: string[] = []
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const l = level(blocks[i])
+    const next = kept[0]
+    if (l && (!next || (level(next) && level(next) <= l))) continue
+    kept.unshift(blocks[i])
+  }
+  return kept
 }

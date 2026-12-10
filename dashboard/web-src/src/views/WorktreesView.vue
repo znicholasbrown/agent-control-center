@@ -1,54 +1,55 @@
 <script setup lang="ts">
-// Worktrees grouped by repo, sorted by the decision each needs: local work
-// first, then safe to remove, then work in progress.
-import { computed } from "vue"
+// Worktrees grouped by what each one needs next: unsaved work first (look
+// before anything else), then work in progress, then ready to remove. A long
+// group shows its most recent rows and folds the rest behind "Show N more":
+// people come here to find one worktree or to clean up, not to read them all.
+import { computed, ref } from "vue"
 import { Button } from "@/components/ui/button"
+import ShowMoreRow from "@/components/app/ShowMoreRow.vue"
 import RowGroup from "@/components/app/RowGroup.vue"
 import WorktreeRow from "@/components/app/WorktreeRow.vue"
 import EmptyState from "@/components/app/EmptyState.vue"
-import { hasLocalWork, plural } from "@/lib/format"
-import { projectName, repos, worktrees } from "@/lib/store"
-import { inProject, matches, ui } from "@/lib/ui"
+import { worktreeKind } from "@/lib/format"
+import { worktrees } from "@/lib/store"
+import { ui } from "@/lib/ui"
+import { keepWorktree } from "@/lib/filters"
 import { removeWorktrees } from "@/lib/actions"
+import { WORKTREE_ICON } from "@/lib/icons"
+import { plural } from "@/lib/format"
 import type { Worktree } from "@/lib/types"
 
-const list = computed(() => worktrees.value.filter((w) => !w.is_main && inProject(w.project)
-  && matches(w.id, w.branch, w.task_id, w.merge?.label)))
-const finished = computed(() => list.value.filter((w) => w.cleanup?.suggested))
-const rank = (w: Worktree) => (hasLocalWork(w) ? 0 : w.cleanup?.suggested ? 1 : 2)
+type Kind = keyof typeof WORKTREE_ICON
+const TITLE: Record<Kind, string> = { unsaved: "Unsaved work", progress: "In progress", ready: "Ready to remove" }
+// Fold a group only when it is long; then show this many rows.
+const FOLD_OVER = 8
+const SHOWN = 5
+
+const recent = (a: Worktree, b: Worktree) => (b.last_activity ?? "").localeCompare(a.last_activity ?? "") || a.name.localeCompare(b.name)
+
 const groups = computed(() => {
-  const by = new Map<string, Worktree[]>()
-  for (const w of list.value) by.set(`${w.project}/${w.repo}`, [...(by.get(`${w.project}/${w.repo}`) ?? []), w])
-  return [...by.entries()].sort().map(([k, ws]) => {
-    const [project, repo] = k.split("/")
-    const r = repos.value.find((x) => x.projects.includes(project) && x.name === repo)
-    const safe = ws.filter((w) => w.cleanup?.suggested).length
-    const notes = [`default branch ${r?.default_branch ?? "main"}`]
-    if (safe) notes.push(`${safe} safe to remove`)
-    if (r?.main_behind) notes.push(`the main checkout is ${r.main_behind} commits behind origin`)
-    return {
-      key: k,
-      title: !ui.project && project !== repo ? `${repo} in ${projectName(project)}` : repo,
-      note: notes.join("; "),
-      rows: [...ws].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name)),
-    }
-  })
+  const by: Record<Kind, Worktree[]> = { unsaved: [], progress: [], ready: [] }
+  for (const w of worktrees.value) if (!w.is_main && keepWorktree(w)) by[worktreeKind(w)].push(w)
+  return (Object.keys(by) as Kind[]).filter((k) => by[k].length).map((k) => ({ kind: k, rows: by[k].sort(recent) }))
 })
+const expanded = ref(new Set<Kind>())
+const folds = (k: Kind, n: number) => !ui.query && n > FOLD_OVER && !expanded.value.has(k)
+const shown = (k: Kind, ws: Worktree[]) => (folds(k, ws.length) ? ws.slice(0, SHOWN) : ws)
+const toggle = (k: Kind) => {
+  const next = new Set(expanded.value)
+  if (!next.delete(k)) next.add(k)
+  expanded.value = next
+}
 </script>
 
 <template>
-  <div class="mt-2 flex flex-wrap items-center gap-3">
-    <p class="text-sm">
-      {{ plural(list.length, "worktree") }}.
-      {{ finished.length ? `${finished.length} hold finished work and lose nothing if removed.` : "None is ready to remove." }}
-    </p>
-    <Button v-if="finished.length" variant="outline" class="ml-auto" @click="removeWorktrees(finished)">
-      Remove {{ plural(finished.length, "finished worktree") }}…
-    </Button>
-  </div>
-  <RowGroup v-for="g in groups" :key="g.key" :title="g.title" :note="g.note">
-    <WorktreeRow v-for="w in g.rows" :key="w.id" :worktree="w" />
+  <RowGroup v-for="g in groups" :key="g.kind" :title="TITLE[g.kind]" :icon="WORKTREE_ICON[g.kind]">
+    <template v-if="g.kind === 'ready'" #action>
+      <Button variant="outline" size="sm" @click="removeWorktrees(g.rows)">
+        <component :is="WORKTREE_ICON.ready" aria-hidden="true" />Clean up {{ plural(g.rows.length, "worktree") }}
+      </Button>
+    </template>
+    <WorktreeRow v-for="w in shown(g.kind, g.rows)" :key="w.id" :worktree="w" show-repo />
+    <ShowMoreRow v-if="!ui.query && g.rows.length > FOLD_OVER" :hidden="g.rows.length - SHOWN" :open="expanded.has(g.kind)" @toggle="toggle(g.kind)" />
   </RowGroup>
-  <EmptyState v-if="!groups.length" what="worktrees" title="No task worktrees"
-    description="Create one with bin/wt-new <repo> <task>." />
+  <EmptyState v-if="!groups.length" what="worktrees" title="No worktrees" />
 </template>

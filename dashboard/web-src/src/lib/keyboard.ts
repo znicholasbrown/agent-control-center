@@ -1,11 +1,11 @@
-// Page shortcuts. J/K move between rows, Enter opens (rows are buttons),
+// Page shortcuts. J/K move between rows, Enter opens (row titles are links), X selects,
 // "/" filters, G then a letter switches view, R refreshes, ? lists them,
 // Cmd/Ctrl+K opens the palette. Nothing fires while typing in a field.
 import { onBeforeUnmount, onMounted } from "vue"
 import { refreshing, requestRefresh } from "./store"
 import { go, paletteOpen, shortcutsOpen, type View } from "./ui"
 
-const G_KEYS: Record<string, View> = { a: "attention", w: "worktrees", r: "releases", s: "sessions", p: "projects" }
+const G_KEYS: Record<string, View> = { h: "home", t: "tasks", w: "worktrees", r: "releases", s: "sessions", p: "projects" }
 
 function typing(t: EventTarget | null) {
   const el = t as HTMLElement | null
@@ -33,6 +33,11 @@ export function useShortcuts(focusFilter: () => void) {
     if (k === "g") { gAt = Date.now(); return }
     if (k === "j") { e.preventDefault(); moveRow(1) }
     else if (k === "k") { e.preventDefault(); moveRow(-1) }
+    else if (k === "x") {
+      // Select the focused row for the selection bar.
+      const box = (document.activeElement as HTMLElement | null)?.closest(".group\\/row")?.querySelector<HTMLInputElement>("[data-row-select]")
+      if (box) { e.preventDefault(); box.click() }
+    }
     else if (k === "/") { e.preventDefault(); focusFilter() }
     else if (k === "?") { e.preventDefault(); shortcutsOpen.value = true }
     else if (k === "r") { e.preventDefault(); if (!e.repeat && !refreshing.value) requestRefresh() }

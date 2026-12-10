@@ -4,13 +4,40 @@
 import { computed, ref, shallowRef } from "vue"
 import type { CheckResult, Project, Repo, Session, Snapshot, Task, Worktree } from "./types"
 
-export const snapshot = shallowRef<Snapshot | null>(null)
+// The last complete state is kept in localStorage, so a reload shows it at
+// once and the fresh state replaces it when it arrives; the Refresh button's
+// "Updated …" time comes from the state, so it shows the cached copy's age.
+// While a restarted server is still on its first scan (loading), the cached
+// copy stays. The state is about 1 MB; a copy that does not fit is skipped.
+const CACHE_KEY = "acc.snapshot.v1"
+let lastKey = ""
+function readCache(): Snapshot | null {
+  try {
+    const raw = localStorage.getItem(CACHE_KEY)
+    const j = raw ? (JSON.parse(raw) as Snapshot) : null
+    return j && !j.loading ? j : null
+  } catch { return null }
+}
+let cacheTimer: number | undefined
+function writeCache(j: Snapshot) {
+  window.clearTimeout(cacheTimer)
+  cacheTimer = window.setTimeout(() => {
+    try { localStorage.setItem(CACHE_KEY, JSON.stringify(j)) } catch { /* over quota: keep the older copy */ }
+  }, 1000)
+}
+
+export const snapshot = shallowRef<Snapshot | null>(readCache())
+/** Change the shown state before the server confirms (an icon pick); the next fetch replaces it. */
+export function patchSnapshot(f: (s: Snapshot) => Snapshot) {
+  if (!snapshot.value) return
+  snapshot.value = f(snapshot.value)
+  lastKey = ""   // the next fetch applies even if the server state did not change (a failed save)
+}
 export const connection = ref<"connecting" | "live" | "polling" | "down">("connecting")
 export const lastGood = ref<Date | null>(null)
 export const refreshing = ref(false)
 
 const token = document.querySelector<HTMLMetaElement>('meta[name="cc-token"]')?.content ?? ""
-let lastKey = ""
 let requestSeq = 0   // an SSE event and the poll can overlap; only the newest response wins
 let appliedSeq = 0
 let pollTimer: number | undefined
@@ -26,10 +53,12 @@ export async function fetchState(): Promise<void> {
     appliedSeq = seq
     lastGood.value = new Date()
     if (connection.value === "down") connection.value = events ? "live" : "polling"
+    if (j.loading && snapshot.value && !snapshot.value.loading) return   // keep the cached copy until the first scan ends
     const key = JSON.stringify({ ...j, assembled_at: 0 })
     if (key !== lastKey) {
       lastKey = key
       snapshot.value = j
+      if (!j.loading) writeCache(j)
     }
   } catch {
     connection.value = "down"
@@ -92,6 +121,66 @@ export async function getJSON<T = CheckResult>(url: string): Promise<T> {
   const j = await r.json().catch(() => ({}))
   if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`)
   return j as T
+}
+
+/**
+ * A server check with ?stream=1: one JSON object per line. Step lines go to
+ * onStep as they arrive; the last line carries the result (or an error).
+ */
+export async function streamCheck(url: string, onStep: (step: string, state: "running" | "done" | "blocked", detail?: string[]) => void, signal?: AbortSignal): Promise<CheckResult> {
+  const r = await fetch(url + (url.includes("?") ? "&" : "?") + "stream=1", { cache: "no-store", signal })
+  if (!r.ok || !r.body) {
+    const j = await r.json().catch(() => ({}))
+    throw new Error(j.error || `HTTP ${r.status}`)
+  }
+  const reader = r.body.pipeThrough(new TextDecoderStream()).getReader()
+  let buf = ""
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (value) buf += value
+    let i
+    while ((i = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, i).trim()
+      buf = buf.slice(i + 1)
+      if (!line) continue
+      const o = JSON.parse(line)
+      if (o.error) throw new Error(o.error)
+      if (o.result) return o.result as CheckResult
+      if (o.step) onStep(o.step, o.state, o.detail)
+      else if (Array.isArray(o.blockers)) return o as CheckResult   // a server from before ?stream=1: one answer, no steps
+    }
+    if (done) throw new Error("the check ended without a result")
+  }
+}
+
+/** POST that answers with one JSON object per line: steps, then {"result"} or {"error"}. A 4xx answers with one {"error"}. */
+export async function streamPost<T>(path: string, body: object, onStep: (step: string, state: "running" | "done" | "blocked", detail?: string[]) => void): Promise<T> {
+  const r = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-CC-Token": token },
+    body: JSON.stringify(body),
+  })
+  if (!r.ok || !r.body) {
+    const j = await r.json().catch(() => ({}))
+    throw new ApiError(j.error || `HTTP ${r.status}`)
+  }
+  const reader = r.body.pipeThrough(new TextDecoderStream()).getReader()
+  let buf = ""
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (value) buf += value
+    let i
+    while ((i = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, i).trim()
+      buf = buf.slice(i + 1)
+      if (!line) continue
+      const o = JSON.parse(line)
+      if (o.error) throw new Error(o.error)
+      if (o.result) return o.result as T
+      if (o.step) onStep(o.step, o.state, o.detail)
+    }
+    if (done) throw new Error("the server stopped before it finished")
+  }
 }
 
 export async function requestRefresh() {

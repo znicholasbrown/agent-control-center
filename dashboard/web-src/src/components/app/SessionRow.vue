@@ -1,35 +1,54 @@
 <script setup lang="ts">
+import RefBadge from "@/components/app/RefBadge.vue"
+import ProjectLink from "@/components/app/ProjectLink.vue"
 import { computed } from "vue"
 import ListRow from "./ListRow.vue"
 import RowMenu from "./RowMenu.vue"
 import StateDot from "./StateDot.vue"
-import { SESSION, ago, plural, typed } from "@/lib/format"
-import { open } from "@/lib/ui"
-import { copy } from "@/lib/actions"
+import AppLink from "./AppLink.vue"
+import { SESSION, ago } from "@/lib/format"
+import { isWaiting, sessionNeeds, sessionTitle } from "@/lib/sessions"
+import { itemTo, open } from "@/lib/ui"
+import { tasks } from "@/lib/store"
+import { copy, removeSessions } from "@/lib/actions"
+import { WAITING_ICON } from "@/lib/icons"
 import type { Session } from "@/lib/types"
 
-const props = defineProps<{ session: Session }>()
+// showState: say the session's state on the row (a dot, or the loud line for
+// one waiting on you), for lists that mix states. Grouped lists (Sessions,
+// Needs attention) name the state in the heading, so their rows leave it out.
+const props = defineProps<{ session: Session; showState?: boolean }>()
 const s = computed(() => props.session)
-const waiting = computed(() => s.value.state === "waiting" || s.value.state === "needs-you")
-// For a session that waits on you, the last thing you asked is the useful title.
-const title = computed(() =>
-  (waiting.value && (s.value.notification || typed(s.value.last_prompt))) || typed(s.value.first_prompt) || typed(s.value.last_prompt) || "No prompt yet")
-const where = computed(() => s.value.worktree_id || (s.value.project ? `projects/${s.value.project}` : s.value.cwd))
+const waiting = computed(() => isWaiting(s.value))
+// The title names the work; for a session that waits, the line below
+// says what it needs from you (lib/sessions.ts).
+const title = computed(() => sessionTitle(s.value))
+const needs = computed(() => sessionNeeds(s.value))
+const task = computed(() => tasks.value.find((t) => t.task && t.sessions.includes(s.value.id)))
 </script>
 
 <template>
-  <ListRow :rail="SESSION[s.state].mark" :title="title" kind="session" :id="s.id">
+  <ListRow :title="title" kind="session" :id="s.id">
     <template #meta>
-      <StateDot :mark="SESSION[s.state].mark" :label="SESSION[s.state].label" />
-      <span class="truncate font-mono text-[0.8rem] text-foreground/75">{{ where }}</span>
-      <span>{{ plural(s.turns || 0, "turn") }}</span>
-      <span v-if="s.compactions">{{ plural(s.compactions, "compaction") }}</span>
+      <StateDot v-if="showState && !waiting" :mark="SESSION[s.state].mark" :label="SESSION[s.state].label" />
+      <AppLink v-if="task" :to="itemTo('task', task.id)">Task {{ task.task }}</AppLink>
+      <ProjectLink v-if="s.project" :slug="s.project" />
+      <RefBadge v-if="s.worktree_id" :to="itemTo('worktree', s.worktree_id)">{{ s.worktree_id.split("/").slice(1).join("/") }}</RefBadge>
+      <RefBadge v-else-if="!s.project">{{ s.cwd }}</RefBadge>
       <span class="tabular">{{ ago(s.last_activity) }}</span>
+    </template>
+    <template v-if="waiting && (needs || showState)" #detail>
+      <p class="mt-1 flex min-w-0 items-start gap-1.5 text-sm text-foreground" :title="needs ?? undefined">
+        <component :is="WAITING_ICON" class="mt-0.5 size-3.5 shrink-0 text-state-cleanup-foreground" aria-hidden="true" />
+        <span class="line-clamp-2">{{ needs ?? SESSION[s.state].label }}</span>
+      </p>
     </template>
     <template #menu>
       <RowMenu :label="`More actions for session ${s.id.slice(0, 8)}`" :items="[
         { label: 'Open details', run: () => open('session', s.id) },
+        ...(task ? [{ label: 'Open task', run: () => open('task', task!.id) }] : []),
         { label: 'Copy resume command', run: () => copy(s.resume) },
+        ...(s.state !== 'working' ? [{ label: 'Remove session', danger: true, run: () => removeSessions([s]) }] : []),
       ]" />
     </template>
   </ListRow>

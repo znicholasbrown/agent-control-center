@@ -1,47 +1,56 @@
 <script setup lang="ts">
 import { computed } from "vue"
-import { Button } from "@/components/ui/button"
 import ListRow from "./ListRow.vue"
 import RowMenu, { type MenuItem } from "./RowMenu.vue"
 import WorkTrack from "./WorkTrack.vue"
-import { ago, hasLocalWork, localOnly, plural, removeBlocker } from "@/lib/format"
-import { taskById } from "@/lib/store"
-import { open } from "@/lib/ui"
+import AppLink from "./AppLink.vue"
+import ExtLink from "./ExtLink.vue"
+import RefBadge from "./RefBadge.vue"
+import ProjectLink from "./ProjectLink.vue"
+import { ago, lastEvent, localOnly, plural } from "@/lib/format"
+import { repoOf, sessions, taskById } from "@/lib/store"
+import { ACTION_ICON } from "@/lib/icons"
+import { itemTo, open, openProject, releaseTo, ui } from "@/lib/ui"
+import { branchUrl, repoUrl, worktreeRepo } from "@/lib/links"
 import { copy, removeWorktrees } from "@/lib/actions"
 import type { Worktree } from "@/lib/types"
 
-const props = defineProps<{ worktree: Worktree }>()
+// showRepo: name the repo (and the project, outside a project page) on a list not grouped by repo.
+const props = defineProps<{ worktree: Worktree; showRepo?: boolean }>()
 const w = computed(() => props.worktree)
 const task = computed(() => (w.value.task_id ? taskById.value.get(w.value.task_id) : undefined))
-const title = computed(() => (task.value && task.value.task !== w.value.name ? `${w.value.name} for ${task.value.task}` : w.value.name))
+const repo = computed(() => worktreeRepo(w.value))
 const menu = computed<MenuItem[]>(() => [
-  { label: "Open details", run: () => open("worktree", w.value.id) },
-  ...(task.value ? [{ label: "Open task", run: () => open("task", task.value!.id) }] : []),
-  { label: "Copy cd command", run: () => copy(`cd ${w.value.path}`) },
-  ...(w.value.cleanup?.safe ? [{ label: "Remove worktree…", run: () => removeWorktrees([w.value]), danger: true, separatorBefore: true }] : []),
+  { label: "Open details", icon: ACTION_ICON.details, run: () => open("worktree", w.value.id) },
+  ...(task.value ? [{ label: "Open task", icon: ACTION_ICON.task, run: () => open("task", task.value!.id) }] : []),
+  { label: "Open project", icon: ACTION_ICON.project, run: () => openProject(w.value.project) },
+  { label: "Copy cd command", icon: ACTION_ICON.copy, run: () => copy(`cd ${w.value.path}`) },
+  ...(w.value.cleanup?.safe || w.value.cleanup?.suggested ? [{ label: "Remove worktree", icon: ACTION_ICON.remove, run: () => removeWorktrees([w.value]), danger: true }] : []),
 ])
+// One time per row: the most recent event, named in its tooltip.
+const last = computed(() => lastEvent({ last_activity: w.value.last_activity }, w.value, sessions.value.filter((s) => s.worktree_id === w.value.id).map((s) => s.last_activity), repoOf(w.value)))
 </script>
 
 <template>
-  <ListRow :rail="hasLocalWork(w) ? 'bg-state-cleanup' : 'bg-border'" :title="title" kind="worktree" :id="w.id">
+  <ListRow :title="w.name" kind="worktree" :id="w.id">
     <template #meta>
-      <span v-if="w.branch && w.branch !== w.name" class="truncate font-mono text-[0.8rem] text-foreground/75">{{ w.branch }}</span>
-      <span v-if="!w.branch" class="font-mono text-[0.8rem]">detached</span>
-      <span v-if="!task && !w.is_main" class="text-state-cleanup-foreground">No task</span>
-      <span v-if="w.missing" class="font-medium text-state-cleanup-foreground">Folder is missing</span>
-      <span v-if="w.dirty" class="font-medium text-state-cleanup-foreground">{{ plural(w.dirty, "changed file") }}</span>
-      <span v-if="w.untracked" class="font-medium text-state-cleanup-foreground">{{ plural(w.untracked, "untracked file") }}</span>
-      <span v-if="localOnly(w)" class="font-medium text-state-cleanup-foreground">{{ plural(localOnly(w), "commit") }} only here</span>
-      <span v-if="w.cleanup?.suggested">Safe to remove</span>
-      <span v-if="w.pr_note">{{ w.pr_note }}</span>
+      <template v-if="showRepo">
+        <ProjectLink v-if="!ui.project && w.project !== w.repo" :slug="w.project" />
+        <RefBadge :to="repo?.release.tag ? releaseTo(repo.key) : undefined" :href="repo?.release.tag ? undefined : repoUrl(repo)">{{ w.repo }}</RefBadge>
+      </template>
+      <AppLink v-if="task" :to="itemTo('task', task.id)">{{ task.task === w.name ? "Task" : `Task ${task.task}` }}</AppLink>
+      <RefBadge v-if="w.branch && w.branch !== w.name" :href="branchUrl(repo, w.branch)">{{ w.branch }}</RefBadge>
+      <span v-if="!w.branch">Detached</span>
+      <span v-if="!task && !w.is_main">No task</span>
+      <span v-if="w.dirty" class="text-foreground/80">{{ plural(w.dirty, "changed file") }}</span>
+      <span v-if="w.untracked" class="text-foreground/80">{{ plural(w.untracked, "untracked file") }}</span>
+      <span v-if="localOnly(w)" class="text-foreground/80">{{ plural(localOnly(w), "unpushed commit") }}</span>
+      <ExtLink v-if="w.pr_note" :href="w.pr?.url">{{ w.pr_note }}</ExtLink>
     </template>
     <template #side>
-      <div class="min-w-0 basis-full @3xl:w-[19rem] @3xl:basis-auto"><WorkTrack :worktree="w" /></div>
-      <span class="shrink-0 whitespace-nowrap text-right text-xs text-muted-foreground tabular @3xl:w-20">{{ ago(w.last_activity) }}</span>
-    </template>
-    <template #action>
-      <Button v-if="w.cleanup?.suggested" variant="outline" size="sm" @click="removeWorktrees([w])">Remove…</Button>
-      <span v-else-if="!w.is_main && !w.cleanup?.safe" class="text-xs text-muted-foreground" :title="w.cleanup?.reason">{{ removeBlocker(w) }}</span>
+      <div class="shrink-0 @3xl:w-[6.5rem]"><WorkTrack :worktree="w" /></div>
+      <span class="shrink-0 whitespace-nowrap text-right text-xs text-muted-foreground tabular @3xl:w-24"
+        :title="last ? `${last.what} ${ago(last.at)}` : undefined">{{ last ? ago(last.at) : "unknown" }}</span>
     </template>
     <template #menu>
       <RowMenu :items="menu" :label="`More actions for ${w.name}`" />

@@ -224,17 +224,24 @@ scheck "archive check lists blockers"    "$(get '/api/project/check?slug=demo' |
 scheck "archive refuses unsafe project"  "$(post "$TOKEN" /api/project/archive '{"slug":"demo"}')" 409
 scheck "demo code is untouched"          "$([ -d "$C/projects/demo/code/repo/local-task" ] && echo yes)" yes
 scheck "archive check is clean for old"  "$(get '/api/project/check?slug=old' | jq -c '[.blockers, .ignored, .open_tasks]')" '[[],[],["t1"]]'
+scheck "archive check streams its steps"  "$(get '/api/project/check?slug=old&stream=1' | jq -sc '[.[] | select(.state == "done") | .step]')" '["scan","sessions","worktrees","clones"]'
 scheck "archive old"                     "$(post "$TOKEN" /api/project/archive '{"slug":"old","ignored":[]}')" 200
 scheck "old code/ is deleted"            "$([ -e "$C/projects/old/code" ] && echo yes || echo no)" no
 scheck "old PROJECT.md is done"          "$(sed -n 's/^status: //p' "$C/projects/old/PROJECT.md")" done
 scheck "old handoff is done"             "$(sed -n 's/^status: //p' "$C/projects/old/handoffs/t1.md")" done
 scheck "registry row is done"            "$(grep -c '| \[old\](old/PROJECT.md) | done |' "$C/projects/INDEX.md")" 1
 scheck "clone check lists the .env"      "$(get '/api/clone/check?project=spare&repo=repo' | jq -r '.ignored[0]')" repo/main/.env
+scheck "clone check streams each step"   "$(get '/api/clone/check?project=spare&repo=repo&stream=1' | jq -sc '[.[] | select(.state == "done") | .step]')" '["scan","worktrees","folder","commits","ignored"]'
+scheck "stream ends with the result"     "$(get '/api/clone/check?project=spare&repo=repo&stream=1' | tail -1 | jq -r '.result.ignored[0]')" repo/main/.env
 scheck "clone remove needs confirmation" "$(post "$TOKEN" /api/clone/remove '{"project":"spare","repo":"repo"}')" 409
 scheck "refusal returns the file list"   "$(jq -r '.ignored[0]' "$TMP/resp")" repo/main/.env
 scheck "clone is still there"            "$([ -d "$C/projects/spare/code/repo/main" ] && echo yes)" yes
 scheck "clone remove with confirmation"  "$(post "$TOKEN" /api/clone/remove '{"project":"spare","repo":"repo","ignored":["repo/main/.env"]}')" 200
 scheck "clone folder is gone"            "$([ -e "$C/projects/spare/code/repo" ] && echo yes || echo no)" no
+scheck "set the center's icon"           "$(post "$TOKEN" /api/center/appearance '{"icon":"rocket","color":"blue"}')" 200
+scheck "identity file keeps its name"    "$(tr '\n' ' ' <"$C/.control-center")" "name=sandbox icon=rocket color=blue "
+scheck "state carries the center icon"   "$(get /api/state | jq -r '.center.icon + " " + .center.color')" "rocket blue"
+scheck "bad center icon is refused"      "$(post "$TOKEN" /api/center/appearance '{"icon":"../x","color":"blue"}')" 409
 scheck "set project status"              "$(post "$TOKEN" /api/project/status '{"slug":"spare","status":"paused"}')" 200
 scheck "spare PROJECT.md is paused"      "$(sed -n 's/^status: //p' "$C/projects/spare/PROJECT.md")" paused
 scheck "bad project slug is refused"     "$(post "$TOKEN" /api/project/status '{"slug":"../x","status":"done"}')" 409
@@ -243,8 +250,29 @@ scheck "untracked folder blocks a clone"  "$(get '/api/clone/check?project=spare
 scheck "remove refuses that clone"       "$(post "$TOKEN" /api/clone/remove '{"project":"spare","repo":"stray","ignored":[]}')" 409
 scheck "the copy is still there"         "$([ -f "$C/projects/spare/code/stray/backup/notes.txt" ] && echo yes)" yes
 scheck "missing main blocks a clone"     "$(get '/api/clone/check?project=spare&repo=nomain' | jq -r '.blockers | join(" ")' | grep -c 'not a git clone')" 1
+scheck "the folder step reports it"      "$(get '/api/clone/check?project=spare&repo=nomain&stream=1' | jq -sr '.[] | select(.step == "folder" and .state == "blocked") | .detail[0]' | grep -c 'not a git clone')" 1
 scheck "remove refuses it"               "$(post "$TOKEN" /api/clone/remove '{"project":"spare","repo":"nomain","ignored":[]}')" 409
 scheck "its work is still there"         "$([ -f "$C/projects/spare/code/nomain/task/notes.txt" ] && echo yes)" yes
 scheck "finish refuses the project"      "$(post "$TOKEN" /api/project/archive '{"slug":"spare","ignored":[]}')" 409
+
+scheck "set project icon and color"     "$(post "$TOKEN" /api/project/appearance '{"slug":"spare","icon":"folder-git-2","color":"teal"}')" 200
+scheck "PROJECT.md has the icon"         "$(sed -n 's/^icon: //p' "$C/projects/spare/PROJECT.md")" folder-git-2
+scheck "PROJECT.md has the color"        "$(sed -n 's/^color: //p' "$C/projects/spare/PROJECT.md")" teal
+scheck "state reports the icon"          "$(get /api/state | jq -r '.projects[] | select(.slug == "spare") | .icon')" folder-git-2
+scheck "unknown color is refused"        "$(post "$TOKEN" /api/project/appearance '{"slug":"spare","icon":"folder","color":"#ff0000"}')" 409
+scheck "bad icon name is refused"        "$(post "$TOKEN" /api/project/appearance '{"slug":"spare","icon":"../x","color":"red"}')" 409
+
+# custom icons: icons/<set>/<name>.svg, listed in icons/index.json (bin/icons sync writes both)
+mkdir -p "$C/icons/brand"
+printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><path/></svg>\n' > "$C/icons/brand/logo.svg"
+printf '{"sets":[{"id":"brand","label":"Brand","icons":[{"name":"logo","mono":true}]}]}\n' > "$C/icons/index.json"
+scheck "icon index is served"            "$(get /api/icons | jq -r '.sets[0].icons[0].name')" logo
+scheck "icon file is served"             "$(curl -s -o /dev/null -w '%{content_type}' "http://127.0.0.1:$PORT/icons/brand/logo.svg")" image/svg+xml
+scheck "icon file has a locked-down CSP" "$(curl -s -D - -o /dev/null "http://127.0.0.1:$PORT/icons/brand/logo.svg" | grep -ci "content-security-policy: default-src 'none'.*sandbox")" 1
+scheck "no path out of icons/"           "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/icons/brand/..%2F..%2FPROJECT.svg")" 404
+scheck "set a custom icon"               "$(post "$TOKEN" /api/project/appearance '{"slug":"spare","icon":"brand/logo","color":"blue"}')" 200
+scheck "PROJECT.md has the custom icon"  "$(sed -n 's/^icon: //p' "$C/projects/spare/PROJECT.md")" brand/logo
+scheck "missing custom icon is refused"  "$(post "$TOKEN" /api/project/appearance '{"slug":"spare","icon":"brand/nope","color":"blue"}')" 409
+scheck "a page path serves the app"      "$(curl -s -o /dev/null -w '%{content_type}' "http://127.0.0.1:$PORT/projects/spare?task=x")" "text/html; charset=utf-8"
 
 [ "$fail" = 0 ] && echo "PASS" || { echo "FAIL"; exit 1; }

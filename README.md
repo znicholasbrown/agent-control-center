@@ -163,8 +163,12 @@ browser has the page open, the server checks worktrees every minute
 and GitHub every 10 minutes, and pushes changes to the page as they
 happen; when no page is open, it does nothing.
 
-Click any row to open its details and actions. Press `⌘K` to jump to a
-view, project, task, or worktree, and `?` for the keyboard shortcuts.
+Click any row to open its details and actions. Names of other things on
+a row or in the details (a project, task, worktree, session, repo,
+branch, commit, or PR) are links to them. Every page and every open
+details panel has its own URL, so Back, Forward, reload, and copied
+links work. Press `⌘K` to jump to a view, project, task, worktree,
+session, or repo, and `?` for the keyboard shortcuts.
 
 | View | What it shows |
 |---|---|
@@ -174,6 +178,24 @@ view, project, task, or worktree, and `?` for the keyboard shortcuts.
 | Releases | Each repository's latest release, and which of your merged changes it does not include yet. |
 | Sessions | Agent sessions that are working, waiting on you, or lost (ended without saving). |
 | Projects | A card per project: status, disk use, and clones that no worktree or open task uses. Finished projects have their own tab. |
+| A project | One project's page, from the sidebar: goal, what needs attention, tasks, worktrees, sessions, and clones. |
+
+To filter a page, press `/` and type. Plain words match names, branches,
+and prompts. Qualifiers narrow the page further; the field shows each
+one as a chip that you can click to edit or remove:
+
+| Qualifier | Example | Matches |
+|---|---|---|
+| `project:` | `project:billing` | rows of one project |
+| `repo:` | `repo:web-app` | rows of one repository |
+| `is:` | `is:local`, `is:ready`, `is:working` | a state; the menu lists the states each page knows |
+| `has:` and `no:` | `has:pr`, `no:task` | rows with or without a link |
+| `updated:` | `updated:<7d`, `updated:>30d` | last activity, in hours (`h`), days (`d`), or weeks (`w`) |
+
+A leading `-` excludes (`-is:merged`). Repeat `project:`, `repo:`, or
+`is:` to match any of the values. The query is in the URL (`?q=`), so a
+copied link keeps it. A qualifier that a page cannot use shows as a
+dashed chip and does not filter.
 
 A task **needs cleanup** when its record and the repository disagree, or
 when nobody touched it for 14 days. Examples: the PR merged but the
@@ -211,6 +233,41 @@ Sessions come from a hook that `bin/link.sh` installs. It writes one
 file per session to `.state/sessions/` (not committed). It records
 where the session works and its last event; it does not record the
 conversation, except the first and last prompt, cut to 200 characters.
+
+#### Project icons
+
+Each project has an icon and a color, set in `PROJECT.md` (`icon:` and
+`color:`). `/start-project` picks both; click the icon on a project
+page or card to change them. An icon is a [Lucide](https://lucide.dev/icons)
+name, such as `rocket`, or a custom icon, `<category>/<name>`.
+
+Custom icons are SVG files copied from the repositories you work on, or
+from any folder. They go in four categories: **General** (shown after
+Lucide's icons), **Brands** (logos of products, companies, and tools),
+**Status** (states such as running or failed), and **Languages**
+(programming languages and file types). A one-color icon takes the
+project color; a multi-color icon, such as a brand logo, keeps its
+colors.
+
+To add icons, run `/add-icons <repo or folder>` in an agent session.
+The skill finds the SVG files, sorts them into the categories, and
+records each source in `icons/sets.json`:
+
+```json
+{ "sets": [
+  { "id": "general", "label": "General", "icon": "shapes", "sources": [
+    { "repo": "acme-ui", "path": "src/icons", "exclude": ["acme-*.svg"] } ] },
+  { "id": "brands", "label": "Brands", "icon": "badge-check", "sources": [
+    { "repo": "acme-ui", "path": "src/icons", "include": ["acme-*.svg"] },
+    { "path": "icons/added/brands" } ] } ] }
+```
+
+A source is a folder (its `.svg` files) or one `.svg` file: in a repo's
+`main` clone under any project, or, without `repo`, in the center.
+`bin/icons sync` copies the files to `icons/<category>/`, skips files
+that contain script or load other files, and writes `icons/index.json`.
+Commit `icons/`, so other machines get the same icons. The skill lists
+the other source options.
 
 The page is a Vue app in `dashboard/web-src`, committed prebuilt to
 `dashboard/web`; the server and `bin/status` are in `dashboard/server`.

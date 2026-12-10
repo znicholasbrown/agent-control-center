@@ -24,6 +24,8 @@ export interface Task {
   repo?: string | null
   branch?: string | null
   ticket?: string | null
+  /** Each ticket in `ticket`, placed by the project's tracker (server tickets.ts); empty for none. */
+  ticket_links?: { url: string | null; label: string; kind: "linear" | "github" | "jira" | "link" | null }[]
   worktree_id: string | null
   updated?: string | null
   last_activity: string | null
@@ -108,8 +110,16 @@ export interface Session {
   notification: string | null
   first_prompt: string | null
   last_prompt: string | null
+  /** The agent's own name for the session, when it keeps one (Claude Code does). */
+  title?: string | null
+  /** The agent's last reply before it stopped, shortened. */
+  last_message?: string | null
+  /** Written by the configured summarizer command while the session waits; see Settings. */
+  summary?: { doing: string | null; needs_you: string | null; at: string | null; error: string | null } | null
   compactions: number
   turns: number
+  /** When the current turn started (the last prompt you sent); missing in records from before. */
+  turn_started?: string | null
   resume: string
 }
 
@@ -131,6 +141,8 @@ export interface Project {
   goal: string
   has_outcome: boolean
   code_exists: boolean
+  icon: string | null
+  color: string | null
   clones: Clone[]
   flags: Reason[]
   size_kb: number | null
@@ -139,7 +151,7 @@ export interface Project {
 
 export interface Snapshot {
   loading?: boolean
-  center: { name: string; root?: string }
+  center: { name: string; root?: string; icon?: string | null; color?: string | null }
   scanned_at: string
   assembled_at: string
   scan_seconds: number
