@@ -160,8 +160,10 @@ bin/status              # the same summary in the terminal
 The page is at http://127.0.0.1:7480/ and only this machine can open
 it. Running `bin/dashboard` again opens the running page. While a
 browser has the page open, the server checks worktrees every minute
-and GitHub every 10 minutes, and pushes changes to the page as they
-happen; when no page is open, it does nothing.
+and pushes changes to the page as they happen; when no page is open,
+it does nothing. It fetches from GitHub only while a tab with the page
+is visible: every 10 minutes, and at once when you return to the tab
+after more than 10 minutes. A hidden tab causes no fetches.
 
 Click any row to open its details and actions. Names of other things on
 a row or in the details (a project, task, worktree, session, repo,

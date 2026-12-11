@@ -83,13 +83,27 @@ function startEvents() {
     events?.close()
     events = undefined
     startPolling()
-    window.setTimeout(startEvents, 60_000)
+    window.setTimeout(() => { if (!document.hidden) startEvents() }, 60_000)
   }
 }
 
-export function startLive() {
+// The server fetches from GitHub only while a page holds an events stream
+// open, so a hidden tab closes its stream and stops polling. When the tab
+// shows again, it reconnects; the server then fetches if its data is old.
+function pause() {
+  events?.close()
+  events = undefined
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = undefined }
+}
+
+function resume() {
   fetchState()
-  startEvents()
+  if (!events) startEvents()
+}
+
+export function startLive() {
+  document.addEventListener("visibilitychange", () => (document.hidden ? pause() : resume()))
+  if (!document.hidden) resume()
   // The relative times ("3 min ago") need a tick even when nothing changes.
   window.setInterval(() => { now.value = Date.now() }, 30_000)
 }
