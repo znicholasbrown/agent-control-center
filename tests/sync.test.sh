@@ -56,4 +56,20 @@ check "local merge commit is still a merge" \
 check "no rebase left in progress" \
   '[ ! -d "$CENTER/.git/rebase-merge" ] && [ ! -d "$CENTER/.git/rebase-apply" ]'
 
+# --- a failed pull: push is skipped ------------------------------------------
+# A pre-rebase hook that refuses makes the pull fail without a conflict.
+(cd "$OTHER" && g pull -q --rebase=merges origin main && echo more >projects/more.md &&
+  g add -A && g commit -qm more && g push -q origin main)
+printf '#!/bin/sh\nexit 1\n' >"$CENTER/.git/hooks/pre-rebase"
+chmod +x "$CENTER/.git/hooks/pre-rebase"
+: >"$CENTER/.sync.log"
+echo local >"$CENTER/projects/local.md"
+"$CENTER/bin/sync.sh" push 2>/dev/null
+check "failed pull is logged" 'grep -q "PULL FAILED" "$CENTER/.sync.log"'
+check "push is skipped after a failed pull" \
+  'grep -q "PUSH SKIPPED" "$CENTER/.sync.log" && ! grep -q "PUSH FAILED" "$CENTER/.sync.log"'
+check "local sync commit not pushed" \
+  '! git -C "$TMP/remote.git" log --format=%s main | grep -q "^sync("'
+rm "$CENTER/.git/hooks/pre-rebase"
+
 exit $fail

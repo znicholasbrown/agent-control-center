@@ -60,6 +60,7 @@ do_pull() {
   if ! git -C "$CC_ROOT" pull --rebase=merges --autostash --quiet origin main 2>>"$LOG"; then
     git -C "$CC_ROOT" rebase --abort >/dev/null 2>&1
     note "PULL FAILED — resolve manually in $CC_ROOT (see .sync.log)"
+    return 1
   fi
 }
 
@@ -76,7 +77,13 @@ do_push() {
       -m "sync($(hostname -s)): $(date '+%F %T')" 2>>"$LOG" \
       || { note "COMMIT FAILED (see .sync.log)"; return 0; }
   fi
-  do_pull
+  # Push only what a successful pull has checked against the remote. After a
+  # failed pull, a push can still fast-forward the remote and publish local
+  # history that the pull could not reconcile.
+  if ! do_pull; then
+    note "PUSH SKIPPED — pull failed; the sync commit stays local until the next sync"
+    return 0
+  fi
   if ! git -C "$CC_ROOT" push --quiet origin main 2>>"$LOG"; then
     note "PUSH FAILED — will retry next session (see .sync.log)"
   fi
