@@ -11,6 +11,7 @@
 set -euo pipefail
 
 CC_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+. "$CC_ROOT/bin/template-remote.sh"
 
 NAME_ARG=""
 DEFAULT_FLAG=""
@@ -31,6 +32,47 @@ if [ -n "$NAME_ARG" ]; then
   } >"$CC_ROOT/.control-center"
   echo "named this center: $NAME_ARG"
 fi
+
+# A center cloned straight from the template has the template as origin, and
+# bin/sync.sh pushes project docs to origin. Move the template to its own
+# remote with pushes turned off, then give the center a private origin.
+fix_template_remote() {
+  remote_is_template "$CC_ROOT" origin || return 0
+  local tpl
+  tpl="$(template_repo "$CC_ROOT")"
+  echo "remote:"
+  echo "  origin is the template repo ($tpl)."
+  if git -C "$CC_ROOT" remote get-url template >/dev/null 2>&1; then
+    git -C "$CC_ROOT" remote remove origin
+  else
+    git -C "$CC_ROOT" remote rename origin template
+  fi
+  git -C "$CC_ROOT" remote set-url --push template DISABLED
+  git -C "$CC_ROOT" branch --unset-upstream >/dev/null 2>&1 || true
+  echo "  renamed it to 'template' and turned off pushes to it."
+  echo "  get template updates with: git fetch template && git merge template/main"
+
+  if [ -t 0 ] && command -v gh >/dev/null 2>&1; then
+    local repo answer
+    repo="$(sed -n 's/^name=//p' "$CC_ROOT/.control-center" | head -1)"
+    repo="agent-control-center-${repo:-default}"
+    printf "  create a private GitHub repo '%s' for this center and push to it? [y/N] " "$repo"
+    read -r answer
+    case "$answer" in
+      y|Y|yes)
+        if gh repo create "$repo" --private --source "$CC_ROOT" --remote origin --push; then
+          echo "  origin is now the private repo $repo."
+        else
+          echo "  could not create the repo; sync stays off until origin is set."
+        fi
+        ;;
+      *) echo "  skipped. Sync stays off until you add a remote: git remote add origin <url>" ;;
+    esac
+  else
+    echo "  sync stays off until you add a private remote: git remote add origin <url>"
+  fi
+  echo ""
+}
 
 echo "agent-control-center bootstrap"
 echo "root: $CC_ROOT"
@@ -57,6 +99,8 @@ echo "agent CLIs detected:"
 command -v claude >/dev/null 2>&1 && echo "  claude ($(command -v claude))"
 command -v opencode >/dev/null 2>&1 && echo "  opencode ($(command -v opencode))"
 echo ""
+
+fix_template_remote
 
 "$CC_ROOT/bin/link.sh" $DEFAULT_FLAG
 

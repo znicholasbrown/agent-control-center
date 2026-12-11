@@ -1,0 +1,4 @@
+# The GitHub repository this control center was created from, as owner/repo.
+# bin/sync.sh never pushes to it, and bin/bootstrap.sh moves it off origin.
+# If you publish your own template, change this to your template's owner/repo.
+znicholasbrown/agent-control-center
