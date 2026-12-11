@@ -273,6 +273,28 @@ The page is a Vue app in `dashboard/web-src`, committed prebuilt to
 `dashboard/web`; the server and `bin/status` are in `dashboard/server`.
 To change the page, see `dashboard/web-src/README.md`.
 
+### The fetch cache
+
+The status page fetches each remote repository once, however many
+projects clone it. It keeps one blob-less bare copy of each remote in
+`git-cache/` (for example `git-cache/github.com/PrefectHQ/prefect.git`).
+It fetches that copy from GitHub, then updates every clone of the
+remote from it on this machine. Each clone borrows the copy's objects
+through `.git/objects/info/alternates`, so this update copies nothing.
+
+The clones depend on those objects, so do not delete `git-cache/` or a
+copy in it. If the status page finds a copy missing, it reports
+"git cache missing" and builds the copy again on its next fetch. To
+remove a copy safely, first detach each clone that uses it:
+
+```bash
+git -C <clone> repack -a -d    # copy the borrowed objects into the clone
+# then delete the git-cache line from <clone>/.git/objects/info/alternates
+```
+
+Your own `git fetch` in a clone or worktree still fetches from GitHub
+directly, as before.
+
 ## Set up
 
 You need `git` and `jq`. The `gh` CLI is optional; with it, branch
