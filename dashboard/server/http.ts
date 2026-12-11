@@ -48,6 +48,8 @@ export class State {
   gitRunning = false;
   wantNetwork: boolean;
   wantRefresh = false;
+  refreshNow = false;        // the refresh button: fetch even when the caches are recent
+  lastNet = 0;               // start of the last network pass
   assembled: { at: number; snap: Obj } | null = null;
   log: Obj[] = [];           // recent actions, newest first
   lastView = 0;              // last /api/state request or events stream close
@@ -68,7 +70,7 @@ export class State {
     this.localEvery = localEvery;
     this.networkEvery = networkEvery;
     this.network = network;
-    this.wantNetwork = network;
+    this.wantNetwork = false; // no start-up fetch: the first visible tab asks for one
     // A new summary changes the page: rebuild the snapshot and tell viewers.
     this.summarizer = new summarizer.Summarizer(this.center.root, () => {
       this.assembled = null;
@@ -104,6 +106,11 @@ export class State {
     this.lastView = now();
   }
 
+  /** A tab is visible: the page keeps an events stream open only while its tab is visible. */
+  visible(): boolean {
+    return this.streams.size > 0;
+  }
+
   /** An open events stream counts as a viewer. */
   watched(): boolean {
     return this.streams.size > 0 || now() - this.lastView < this.idleAfter;
@@ -111,7 +118,6 @@ export class State {
 
   async loop(): Promise<never> {
     let lastGit = 0;
-    let lastNet = 0;
     for (;;) {
       try {
         const t = now();
@@ -123,19 +129,28 @@ export class State {
         if (this.wantRefresh) {
           this.wantRefresh = false;
           lastGit = 0;
-          if (t - lastNet > this.networkEvery) this.wantNetwork = this.network;
         }
-        if (this.wantNetwork || (this.network && t - lastNet > this.networkEvery)) {
+        // Network passes only while a tab is visible (an open events stream),
+        // or when the refresh button or a returning tab asks for one.
+        if (this.wantNetwork || (this.network && this.visible() && t - this.lastNet > this.networkEvery)) {
           this.wantNetwork = false;
-          lastNet = t;
+          this.lastNet = t;
           await this.refreshGit(); // fast first paint before the slow network pass
           try {
-            await this.center.networkRefresh();
+            // Half the interval: lastNet is set when the pass starts, but a
+            // cache's FETCH_HEAD is written when its turn in the pass ends,
+            // which can be minutes later. A limit near the full interval would
+            // skip such a cache every second pass. Half still skips a cache
+            // that bin/status fetched a few minutes ago.
+            const maxAge = this.refreshNow ? 0 : Math.floor(this.networkEvery / 2);
+            this.refreshNow = false;
+            await this.center.networkRefresh(null, 6, maxAge);
           } catch (e) { // keep serving the last good data
             this.center.net.errors = [`network refresh failed: ${errText(e)}`];
           }
           await this.refreshGit();
           lastGit = now();
+          void this.center.maintainClones(); // in the background: gc on a large clone takes minutes
         } else if (t - lastGit > this.localEvery) {
           await this.refreshGit();
           lastGit = now();
@@ -311,6 +326,11 @@ export function makeServer(state: State, port: number, token: string): http.Serv
     });
     state.viewed();
     state.streams.add(res);
+    // A tab became visible (or opened): fetch now if the last pass is old.
+    if (state.network && now() - state.lastNet > state.networkEvery) {
+      state.wantNetwork = true;
+      state.wake();
+    }
     sendEvent(res, state.version);
     const close = () => {
       if (state.streams.delete(res)) state.lastView = now();
@@ -444,6 +464,7 @@ export function makeServer(state: State, port: number, token: string): http.Serv
     const str = (k: string) => (k in body ? pyStr(body[k]) : "");
     if (p === "/api/refresh") {
       state.wantNetwork = state.network || truthy(body.network);
+      state.refreshNow = state.wantNetwork;
       state.wake();
       return send(res, 202, { ok: true });
     }

@@ -58,9 +58,11 @@ is missing, run `bin/bootstrap.sh` from a control-center checkout.
      the status page, where the user can change both.
    - `notes/INDEX.md` from `$CC/templates/notes-index.md`.
 4. **Clone.** For each repo:
-   `git clone --filter=blob:none <remote> $CC/projects/<slug>/code/<name>/main`
+   `git clone --filter=blob:none --config maintenance.auto=false <remote> $CC/projects/<slug>/code/<name>/main`
    Blobless clones keep large repos cheap; file contents download on
-   demand.
+   demand. Auto maintenance stays off because in a blobless clone it can
+   start on-demand fetches that each start another maintenance run; the
+   dashboard runs `git gc` for these clones instead.
 5. **Register.** Append a row to `$CC/projects/INDEX.md`:
    `| <slug> | active | <repo names> | <date> |`
 6. **Seed the first handoff.** Ask the user for the project goal (one or

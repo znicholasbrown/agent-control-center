@@ -47,6 +47,9 @@ WT="$PROJ_DIR/code/$REPO/$TASK"
 DEFAULT_BRANCH="$(git -C "$MAIN" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||' || true)"
 DEFAULT_BRANCH="${DEFAULT_BRANCH:-main}"
 
+# Auto maintenance off: in a blob:none clone it can fetch missing commits, and
+# each of those fetches starts another maintenance run. bin/dashboard runs gc.
+git -C "$MAIN" config maintenance.auto false
 git -C "$MAIN" fetch origin --quiet 2>/dev/null || echo "warn: fetch failed; branching from local $DEFAULT_BRANCH" >&2
 
 if git -C "$MAIN" show-ref --verify --quiet "refs/heads/$TASK"; then

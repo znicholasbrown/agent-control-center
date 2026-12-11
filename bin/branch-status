@@ -38,6 +38,7 @@ if [ ! -d "$MAIN" ]; then
   exit 0
 fi
 
+git -C "$MAIN" config maintenance.auto false # see bin/wt-new
 git -C "$MAIN" fetch --prune --quiet origin 2>/dev/null || true
 default="$(git -C "$MAIN" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||' || true)"
 default="${default:-main}"

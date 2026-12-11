@@ -160,8 +160,10 @@ bin/status              # the same summary in the terminal
 The page is at http://127.0.0.1:7480/ and only this machine can open
 it. Running `bin/dashboard` again opens the running page. While a
 browser has the page open, the server checks worktrees every minute
-and GitHub every 10 minutes, and pushes changes to the page as they
-happen; when no page is open, it does nothing.
+and pushes changes to the page as they happen; when no page is open,
+it does nothing. It fetches from GitHub only while a tab with the page
+is visible: every 10 minutes, and at once when you return to the tab
+after more than 10 minutes. A hidden tab causes no fetches.
 
 Click any row to open its details and actions. Names of other things on
 a row or in the details (a project, task, worktree, session, repo,
@@ -272,6 +274,28 @@ the other source options.
 The page is a Vue app in `dashboard/web-src`, committed prebuilt to
 `dashboard/web`; the server and `bin/status` are in `dashboard/server`.
 To change the page, see `dashboard/web-src/README.md`.
+
+### The fetch cache
+
+The status page fetches each remote repository once, however many
+projects clone it. It keeps one blob-less bare copy of each remote in
+`git-cache/` (for example `git-cache/github.com/PrefectHQ/prefect.git`).
+It fetches that copy from GitHub, then updates every clone of the
+remote from it on this machine. Each clone borrows the copy's objects
+through `.git/objects/info/alternates`, so this update copies nothing.
+
+The clones depend on those objects, so do not delete `git-cache/` or a
+copy in it. If the status page finds a copy missing, it reports
+"git cache missing" and builds the copy again on its next fetch. To
+remove a copy safely, first detach each clone that uses it:
+
+```bash
+git -C <clone> repack -a -d    # copy the borrowed objects into the clone
+# then delete the git-cache line from <clone>/.git/objects/info/alternates
+```
+
+Your own `git fetch` in a clone or worktree still fetches from GitHub
+directly, as before.
 
 ## Set up
 

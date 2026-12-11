@@ -3,6 +3,10 @@
 # and the remotes are the durable record.
 projects/*/code/
 
+# Shared fetch cache (dashboard/server/git-cache.ts). Clones borrow its
+# objects: do not delete it by hand; see "The fetch cache" in README.md.
+git-cache/
+
 # Scratch and OS noise
 .tmp/
 .DS_Store

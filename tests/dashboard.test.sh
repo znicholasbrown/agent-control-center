@@ -65,4 +65,41 @@ check "events stream keeps passing"  "$([ $((n5 - n4)) -ge 3 ] && echo yes || ec
 wait "$stream" 2>/dev/null
 kill "$srv"; wait "$srv" 2>/dev/null
 
+# network passes follow visible tabs: an open events stream is a visible tab
+# (the page closes its stream while the tab is hidden).
+R="$TMP/remote.git"
+git init -q --bare -b main "$R"
+git -C "$R" config uploadpack.allowFilter true
+git -C "$R" config uploadpack.allowAnySHA1InWant true
+git init -q -b main "$TMP/seed"
+git -C "$TMP/seed" remote add origin "$R"
+commit() { date +%s%N >>"$TMP/seed/f"; git -C "$TMP/seed" add f
+  git -C "$TMP/seed" -c user.email=t@t -c user.name=t commit -qm c; git -C "$TMP/seed" push -q origin main; }
+commit
+mkdir -p "$C/projects/net/code/repo"
+printf -- '---\nname: net\nstatus: active\nrepos:\n  - name: repo\n    remote: file://%s\n    default_branch: main\n---\n\n# net\n' "$R" >"$C/projects/net/PROJECT.md"
+git clone -q --filter=blob:none "file://$R" "$C/projects/net/code/repo/main"
+M="$C/projects/net/code/repo/main"
+GH_CONFIG_DIR="$TMP/gh" GH_TOKEN="" GITHUB_TOKEN="" \
+  node "$C/dashboard/server/main.ts" --root "$C" --port "$PORT" --network-every 5 --local-every 1 >"$TMP/net.log" 2>&1 &
+srv=$!
+for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$PORT/api/state" && break; sleep 0.2; done
+sleep 3
+check "no stream, no fetch"      "$([ -d "$C/git-cache" ] && echo fetched || echo none)" none
+curl -s -N -m 3 "http://127.0.0.1:$PORT/api/events" >/dev/null
+check "opening a stream fetches" "$(find "$C/git-cache" -name '*.git' -maxdepth 3 2>/dev/null | wc -l | tr -d ' ')" 1
+before="$(git -C "$M" rev-parse origin/main)"
+commit
+sleep 7
+check "hidden tab stops fetches" "$(git -C "$M" rev-parse origin/main)" "$before"
+curl -s -N -m 12 "http://127.0.0.1:$PORT/api/events" >/dev/null &
+visible=$!
+curl -s -N -m 2 "http://127.0.0.1:$PORT/api/events" >/dev/null   # a second tab, hidden after 2 s
+commit
+want="$(git -C "$R" rev-parse main)"
+sleep 8
+check "two tabs, one hidden"     "$(git -C "$M" rev-parse origin/main)" "$want"
+wait "$visible" 2>/dev/null
+kill "$srv"; wait "$srv" 2>/dev/null
+
 [ "$fail" = 0 ] && echo "PASS" || { echo "FAIL"; exit 1; }
