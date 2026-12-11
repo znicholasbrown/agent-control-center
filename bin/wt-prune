@@ -34,6 +34,7 @@ for repo_dir in "$PROJ_DIR"/code/*/; do
   [ -d "$repo_dir/main" ] || continue
   repo="$(basename "$repo_dir")"
   main="$repo_dir/main"
+  git -C "$main" config maintenance.auto false # see bin/wt-new
   git -C "$main" fetch --prune --quiet 2>/dev/null || true
   default="$(git -C "$main" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||' || true)"
   default="${default:-main}"

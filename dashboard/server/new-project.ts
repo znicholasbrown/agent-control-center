@@ -162,7 +162,7 @@ export async function createProject(center: Center, body: any, progress: Progres
     progress(step, "running");
     const dest = path.join(dir, "code", r.name, "main");
     fs.mkdirSync(path.dirname(dest), { recursive: true });
-    const [ok, out] = await run(["git", "clone", "--filter=blob:none", "--", r.remote, dest], { timeout: CLONE_TIMEOUT, limit: netLimit });
+    const [ok, out] = await run(["git", "clone", "--filter=blob:none", "--config", "maintenance.auto=false", "--", r.remote, dest], { timeout: CLONE_TIMEOUT, limit: netLimit });
     if (!ok) {
       failed.push({ repo: r.name, error: out.split("\n").slice(-2).join(" ") });
       progress(step, "blocked", [out.split("\n").slice(-2).join(" ")]);

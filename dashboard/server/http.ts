@@ -136,6 +136,7 @@ export class State {
           }
           await this.refreshGit();
           lastGit = now();
+          void this.center.maintainClones(); // in the background: gc on a large clone takes minutes
         } else if (t - lastGit > this.localEvery) {
           await this.refreshGit();
           lastGit = now();

@@ -19,7 +19,7 @@ import {
   cmpStr, escapeRe, exists, firstLine, firstParagraph, get, gh, git, githubSlug, globSuffix, isDir, iso, listDir, mtime,
   netLimit, normalizeStatus, now, or, parseFrontmatter, parseTime, pmap, pyInt, pyLstrip, pySlice,
   pySplitLines, pySplitWs, pyStr, pyStrip, readText, realpath, run, runRaw, section, sortedStrs, stem,
-  subdirs, truthy, zipObj, gitLimit,
+  subdirs, truthy, zipObj, gitLimit, noAutoMaintenance, GIT_OFFLINE_ENV,
 } from "./util.ts";
 
 export const STALE_DAYS = 14;          // an active task untouched this long needs cleanup
@@ -68,6 +68,7 @@ type Reason = { code: string; text: string };
 export class Center {
   root: string;
   net = new NetState();
+  private maintRunning = false;
   private memo = new Map<string, Promise<any>>();
   private squash = new Map<string, Promise<boolean | null>>(); // never stale: keyed by both shas
 
@@ -183,6 +184,7 @@ export class Center {
       const clones = this.clones(projects).filter((c) => c.cloned);
 
       await pmap(clones, workers, async (c) => {
+        await noAutoMaintenance(c.main);
         // --force: the remote owns tags. Without it, a tag moved upstream makes
         // fetch exit 1 ("would clobber existing tag") although every other ref updated.
         const [ok, out] = await run(["git", "-C", c.main, "fetch", "--prune", "--tags", "--force", "origin"],
@@ -270,6 +272,29 @@ export class Center {
       this.net.at = now();
       this.net.running = false;
       this.memo.clear();
+    }
+  }
+
+  /**
+   * Git maintenance for every clone, one clone at a time. Auto maintenance is
+   * off in these clones (see noAutoMaintenance), so packs from each fetch pile
+   * up until this runs. `gc --auto` does nothing until a threshold is reached.
+   * GIT_NO_LAZY_FETCH stops it from downloading a missing object. gc runs in the
+   * foreground, so two clones never repack at the same time.
+   */
+  async maintainClones(projects?: Obj[] | null): Promise<void> {
+    if (this.maintRunning) return;
+    this.maintRunning = true;
+    try {
+      projects = truthy(projects) ? projects! : this.projects();
+      for (const c of this.clones(projects).filter((c) => c.cloned)) {
+        await noAutoMaintenance(c.main);
+        const [ok, out] = await run(["git", "-C", c.main, "-c", "gc.autoDetach=false", "gc", "--auto", "--quiet"],
+          { timeout: 900, env: GIT_OFFLINE_ENV });
+        if (!ok) console.error(`dashboard: git gc ${c.project}/${c.repo}: ${pySlice(out, 200)}`);
+      }
+    } finally {
+      this.maintRunning = false;
     }
   }
 

@@ -43,7 +43,7 @@ is missing, run `bin/bootstrap.sh` from a control-center checkout.
      project's `notes/INDEX.md`.
 4. **Reconcile `code/` against the manifest.** For each repo in
    `PROJECT.md`:
-   - Missing clone → `git clone --filter=blob:none <remote> code/<name>/main`.
+   - Missing clone → `git clone --filter=blob:none --config maintenance.auto=false <remote> code/<name>/main` (see `/start-project` for why).
    - A handoff without a `worktree:` frontmatter key is unbound (setup
      or docs-only work); skip worktree reconciliation for it.
    - For each active handoff whose `worktree:` names a worktree that
