@@ -2,7 +2,8 @@
 # sync.sh — keeps control-center docs current with the remote.
 #
 # Usage: sync.sh pull | push
-#   pull: rebase-pull the control center (run at session start)
+#   pull: rebase-pull the control center, keeping local merge commits
+#         (run at session start)
 #   push: commit projects/ + memory/ docs and push (run at session end)
 #
 # Only ever commits paths under projects/ and memory/ (code/ is gitignored
@@ -36,13 +37,27 @@ if ! mkdir "$LOCK" 2>/dev/null; then
 fi
 trap 'rmdir "$LOCK" 2>/dev/null' EXIT
 
+# True while a merge, rebase, cherry-pick, or revert is in progress, for
+# example while the user merges a template update. Committing then would
+# commit the half-finished merge, and a rebase-pull would replay it.
+busy() {
+  local g f
+  g="$(git -C "$CC_ROOT" rev-parse --absolute-git-dir 2>/dev/null)" || return 1
+  for f in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-merge rebase-apply; do
+    [ -e "$g/$f" ] && return 0
+  done
+  return 1
+}
+
 remote_has_main() {
   git -C "$CC_ROOT" ls-remote --exit-code --heads origin main >/dev/null 2>&1
 }
 
 do_pull() {
   remote_has_main || return 0
-  if ! git -C "$CC_ROOT" pull --rebase --autostash --quiet origin main 2>>"$LOG"; then
+  # --rebase=merges keeps local merge commits (such as a template update)
+  # as merges; a plain --rebase would replay every merged commit one by one.
+  if ! git -C "$CC_ROOT" pull --rebase=merges --autostash --quiet origin main 2>>"$LOG"; then
     git -C "$CC_ROOT" rebase --abort >/dev/null 2>&1
     note "PULL FAILED — resolve manually in $CC_ROOT (see .sync.log)"
   fi
@@ -66,6 +81,11 @@ do_push() {
     note "PUSH FAILED — will retry next session (see .sync.log)"
   fi
 }
+
+if busy; then
+  note "SYNC SKIPPED — a merge or rebase is in progress in $CC_ROOT; finish it and sync runs next session"
+  exit 0
+fi
 
 case "$MODE" in
   pull) do_pull ;;
