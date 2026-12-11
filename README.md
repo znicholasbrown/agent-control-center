@@ -316,8 +316,8 @@ repeat.
 You can keep separate centers on one machine, for example `work` and
 `personal`. Create each one from this template with its own name. A
 session uses the center that it runs inside. Sync and the write guard
-cover every center on the machine. Add `--default` to `bootstrap.sh` to
-choose the center that sessions outside every center use.
+cover every center on the machine. There is no default center: each
+center's rules apply only to sessions inside it.
 
 ## Rules for agents
 

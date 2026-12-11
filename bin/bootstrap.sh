@@ -3,23 +3,20 @@
 # Checks dependencies, then registers and wires this control center into
 # the installed agent CLIs via link.sh.
 #
-# Usage: bootstrap.sh [--name <name>] [--default]
+# Usage: bootstrap.sh [--name <name>]
 #   --name     set this center's name (written to .control-center);
 #              required when running a second center from the template,
 #              since names must be unique per machine
-#   --default  make this center the machine default
 set -euo pipefail
 
 CC_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$CC_ROOT/bin/template-remote.sh"
 
 NAME_ARG=""
-DEFAULT_FLAG=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --name) NAME_ARG="${2:-}"; shift 2 ;;
-    --default) DEFAULT_FLAG="--default"; shift ;;
-    *) echo "usage: bootstrap.sh [--name <name>] [--default]" >&2; exit 1 ;;
+    *) echo "usage: bootstrap.sh [--name <name>]" >&2; exit 1 ;;
   esac
 done
 
@@ -102,7 +99,7 @@ echo ""
 
 fix_template_remote
 
-"$CC_ROOT/bin/link.sh" $DEFAULT_FLAG
+"$CC_ROOT/bin/link.sh"
 
 echo ""
 echo "next steps:"

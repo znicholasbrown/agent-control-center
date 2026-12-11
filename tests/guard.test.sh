@@ -62,4 +62,29 @@ run allow "bash git pull on main"                bash "$TASK_A"  "git -C ../main
 run deny  "bash git clean -x at center root"      bash "$CENTER"  "git clean -dfx"
 run allow "bash unparseable fails open"           bash "$TASK_A"  "cat \"../task-b/file"
 
+# --- Claude Code adapter: blocks only on the guard's own deny ---
+if command -v jq >/dev/null 2>&1; then
+  mkdir -p "$CENTER/bin/adapters"
+  cp "$ROOT/bin/adapters/claude-pretooluse.sh" "$CENTER/bin/adapters/"
+  ADAPTER="$CENTER/bin/adapters/claude-pretooluse.sh"
+  adapter() {  # expected-exit name cwd file
+    local rc
+    printf '{"tool_name":"Write","cwd":"%s","tool_input":{"file_path":"%s"}}' "$3" "$4" \
+      | "$ADAPTER" >/dev/null 2>&1
+    rc=$?
+    if [ "$rc" = "$1" ]; then echo "  ok      $2"
+    else echo "  FAIL    $2 (expected exit $1, got $rc)"; fail=1; fi
+  }
+  adapter 2 "adapter blocks a deny"  "$DEMO" "$OTHER/code/x/task-d/f"
+  adapter 0 "adapter allows an allow" "$DEMO" "$DEMO/code/repo/task-a/f"
+  # A guard left with merge conflict markers fails with a bash syntax
+  # error (exit 2). The adapter must warn (exit 1), not block every call.
+  cp "$GUARD" "$TMP/guard.good"
+  { sed -n 1,12p "$TMP/guard.good"; printf '<<<<<<< HEAD\n'; sed '1,12d' "$TMP/guard.good"; } >"$GUARD"
+  adapter 1 "adapter warns, not blocks, on a broken guard" "$DEMO" "$OTHER/code/x/task-d/f"
+  cp "$TMP/guard.good" "$GUARD"
+else
+  echo "  SKIP    adapter tests (jq missing)"
+fi
+
 exit $fail
