@@ -56,8 +56,11 @@ export const ControlCenterGuard = async ({ directory }) => ({
           stdio: ["ignore", "ignore", "pipe"],
         })
       } catch (error) {
-        if (error?.status === 2) {
-          throw new Error(String(error.stderr ?? "blocked by control-center guard"))
+        // Block only on the guard's own deny. A bash syntax error also exits
+        // 2; a broken guard-path.sh must not block every tool call.
+        const stderr = String(error?.stderr ?? "")
+        if (error?.status === 2 && stderr.startsWith("BLOCKED by control-center guard:")) {
+          throw new Error(stderr)
         }
         // Any other guard failure fails open.
       }
