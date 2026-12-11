@@ -32,7 +32,20 @@ echo "name=testcenter" >"$CENTER/.control-center"
 echo '{"permissions":{"allow":["Bash(echo preserved)"]}}' \
   >"$HOMEDIR/.claude/settings.json"
 
-if ! HOME="$HOMEDIR" "$CENTER/bin/link.sh" --default >/dev/null 2>&1; then
+# Leftovers from older link.sh versions, which link.sh must remove: a
+# default pointer, the center registered under an old name, a global
+# CLAUDE.md import, and global opencode rules.
+CFGDIR="$HOMEDIR/.config/agent-control-center"
+mkdir -p "$CFGDIR/centers" "$HOMEDIR/.config/opencode"
+echo "$CENTER" >"$CFGDIR/centers/default"
+echo "default" >"$CFGDIR/default"
+printf 'keep me\n# agent-control-center (managed by link.sh)\n@%s/AGENTS.md\n' "$CENTER" \
+  >"$HOMEDIR/.claude/CLAUDE.md"
+ln -s "$CENTER/AGENTS.md" "$HOMEDIR/.config/opencode/AGENTS.md"
+printf '{"instructions":["%s/guidelines/writing.md","other.md"]}' "$CENTER" \
+  >"$HOMEDIR/.config/opencode/opencode.json"
+
+if ! HOME="$HOMEDIR" "$CENTER/bin/link.sh" >/dev/null 2>&1; then
   echo "  FAIL    link.sh exits 0 in sandbox"
   exit 1
 fi
@@ -68,7 +81,7 @@ done
 
 # --- idempotent: second run adds no duplicates ----------------------------
 n1="$(jq '.permissions.allow | length' "$S")"
-HOME="$HOMEDIR" "$CENTER/bin/link.sh" --default >/dev/null 2>&1
+HOME="$HOMEDIR" "$CENTER/bin/link.sh" >/dev/null 2>&1
 n2="$(jq '.permissions.allow | length' "$S")"
 if [ "$n1" = "$n2" ]; then
   echo "  ok      idempotent allow merge ($n1 rules)"
@@ -94,16 +107,15 @@ else
 fi
 
 
-# --- opencode lists each writing guideline once ---------------------------
-OC="$HOMEDIR/.config/opencode/opencode.json"
-for f in writing.md models.md; do
-  n="$(jq --arg f "$CENTER/guidelines/$f" '[.instructions[] | select(. == $f)] | length' "$OC" 2>/dev/null)"
-  if [ "$n" = "1" ]; then
-    echo "  ok      opencode instructions list $f once"
-  else
-    echo "  FAIL    opencode instructions list $f once (got ${n:-none})"
-    fail=1
-  fi
-done
+# --- no default center, no machine-wide rules ------------------------------
+check() { if eval "$2"; then echo "  ok      $1"; else echo "  FAIL    $1"; fail=1; fi; }
+check "default pointer removed" '[ ! -e "$CFGDIR/default" ]'
+check "old name for this center pruned" '[ ! -e "$CFGDIR/centers/default" ]'
+check "center registered under its name" '[ "$(cat "$CFGDIR/centers/testcenter")" = "$CENTER" ]'
+check "global CLAUDE.md import removed" '! grep -q "agent-control-center" "$HOMEDIR/.claude/CLAUDE.md"'
+check "other CLAUDE.md lines kept" 'grep -qx "keep me" "$HOMEDIR/.claude/CLAUDE.md"'
+check "global opencode AGENTS.md link removed" '[ ! -e "$HOMEDIR/.config/opencode/AGENTS.md" ] && [ ! -L "$HOMEDIR/.config/opencode/AGENTS.md" ]'
+check "global opencode guidelines removed, others kept" \
+  '[ "$(jq -c .instructions "$HOMEDIR/.config/opencode/opencode.json")" = "[\"other.md\"]" ]'
 
 exit $fail

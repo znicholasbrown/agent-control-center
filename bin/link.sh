@@ -5,26 +5,20 @@
 # Multiple control centers per machine are supported:
 #   - each center has a unique name in its .control-center file
 #   - all centers are recorded in ~/.config/agent-control-center/centers/
-#   - one center is the default, used by sessions outside any center;
-#     sessions inside a center resolve it contextually (walk-up)
+#   - centers are separate: there is no default center. A session uses
+#     the center it runs inside (walk-up); each center's CLAUDE.md imports
+#     its own AGENTS.md, so no center's rules are installed machine-wide
 #   - guard + sync hooks are registered for EVERY center, so each
 #     center's worktrees are protected regardless of where you work
 #
-# Usage: link.sh [--default]
-#   --default  make this center the machine default (the first center
-#              registered becomes the default automatically)
+# Usage: link.sh
 set -euo pipefail
 
 CC_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CFG="$HOME/.config/agent-control-center"
 say() { echo "link: $1"; }
 
-MAKE_DEFAULT=0
-case "${1:-}" in
-  --default) MAKE_DEFAULT=1 ;;
-  "") : ;;
-  *) echo "usage: link.sh [--default]" >&2; exit 1 ;;
-esac
+[ $# -eq 0 ] || { echo "usage: link.sh" >&2; exit 1; }
 
 # ---- Identity --------------------------------------------------------------
 if [ ! -f "$CC_ROOT/.control-center" ]; then
@@ -48,41 +42,40 @@ if [ -f "$CFG/centers/$NAME" ] && [ "$(cat "$CFG/centers/$NAME")" != "$CC_ROOT" 
 fi
 echo "$CC_ROOT" >"$CFG/centers/$NAME"
 
-# Prune entries whose checkout no longer exists.
+# Prune entries whose checkout no longer exists, and entries for this
+# checkout under an old name (left behind when a center is renamed, for
+# example from the template's name=default).
 for f in "$CFG/centers"/*; do
   [ -f "$f" ] || continue
   if [ ! -d "$(cat "$f")" ]; then
     say "pruned stale center: $(basename "$f")"
     rm "$f"
+  elif [ "$(basename "$f")" != "$NAME" ] && [ "$(cat "$f")" = "$CC_ROOT" ]; then
+    say "pruned old name for this center: $(basename "$f")"
+    rm "$f"
   fi
 done
-rm -f "$CFG/root"  # legacy singleton pointer, superseded by the registry
-
-if [ ! -f "$CFG/default" ] || [ "$MAKE_DEFAULT" = 1 ]; then
-  echo "$NAME" >"$CFG/default"
-fi
-DEFAULT_NAME="$(cat "$CFG/default")"
-if [ ! -f "$CFG/centers/$DEFAULT_NAME" ]; then
-  echo "$NAME" >"$CFG/default"
-  DEFAULT_NAME="$NAME"
-fi
-DEFAULT_ROOT="$(cat "$CFG/centers/$DEFAULT_NAME")"
-say "registered '$NAME' -> $CC_ROOT (default center: $DEFAULT_NAME)"
+rm -f "$CFG/root"     # legacy singleton pointer, superseded by the registry
+rm -f "$CFG/default"  # legacy default-center pointer; centers are separate
+say "registered '$NAME' -> $CC_ROOT"
 
 # ---- Resolver: how skills and humans find the right center ----------------
 cp "$CC_ROOT/bin/resolve" "$CFG/resolve"
 chmod +x "$CFG/resolve"
 
-# ---- Claude Code: global import (default center only) ---------------------
+# ---- Claude Code: no global import ----------------------------------------
+# Each center's CLAUDE.md imports its own AGENTS.md, and Claude Code loads
+# it for any session inside the center. Remove the machine-wide import that
+# older versions wrote, so one center's rules do not leak into the others.
 CLAUDE_DIR="$HOME/.claude"
 CLAUDE_MD="$CLAUDE_DIR/CLAUDE.md"
 MARK="# agent-control-center (managed by link.sh)"
 mkdir -p "$CLAUDE_DIR"
-touch "$CLAUDE_MD"
-awk -v m="$MARK" '$0 == m {skip = 2} skip > 0 {skip--; next} {print}' "$CLAUDE_MD" >"$CLAUDE_MD.tmp"
-printf "%s\n@%s/AGENTS.md\n" "$MARK" "$DEFAULT_ROOT" >>"$CLAUDE_MD.tmp"
-mv "$CLAUDE_MD.tmp" "$CLAUDE_MD"
-say "global import in ~/.claude/CLAUDE.md -> $DEFAULT_NAME center"
+if [ -f "$CLAUDE_MD" ] && grep -qxF "$MARK" "$CLAUDE_MD"; then
+  awk -v m="$MARK" '$0 == m {skip = 2} skip > 0 {skip--; next} {print}' "$CLAUDE_MD" >"$CLAUDE_MD.tmp"
+  mv "$CLAUDE_MD.tmp" "$CLAUDE_MD"
+  say "removed the old global import from ~/.claude/CLAUDE.md"
+fi
 
 # ---- Claude Code: skills ---------------------------------------------------
 # Skills are center-agnostic (they resolve $CC contextually), so one link
@@ -149,27 +142,23 @@ else
   say "SKIPPED hooks — jq not installed (brew install jq, then re-run)"
 fi
 
-# ---- opencode: global rules (default center only) -------------------------
+# ---- opencode: no global rules ---------------------------------------------
+# opencode reads AGENTS.md and opencode.json (which lists the writing
+# guidelines) from the center it runs inside. Remove the machine-wide rules
+# that older versions installed for one center.
 OC_DIR="$HOME/.config/opencode"
 mkdir -p "$OC_DIR"
-if [ -L "$OC_DIR/AGENTS.md" ] || [ ! -e "$OC_DIR/AGENTS.md" ]; then
-  ln -sfn "$DEFAULT_ROOT/AGENTS.md" "$OC_DIR/AGENTS.md"
-  say "opencode global AGENTS.md -> $DEFAULT_NAME center"
-else
-  say "SKIPPED opencode AGENTS.md — real file exists; merge it manually"
+if [ -L "$OC_DIR/AGENTS.md" ]; then
+  rm "$OC_DIR/AGENTS.md"
+  say "removed the old global opencode AGENTS.md link"
 fi
-
-# ---- opencode: writing guidelines (default center only) -------------------
-# opencode does not follow @imports in AGENTS.md; list the files instead.
 OC_JSON="$OC_DIR/opencode.json"
-if command -v jq >/dev/null 2>&1; then
-  [ -f "$OC_JSON" ] || echo '{}' >"$OC_JSON"
-  jq --arg g "$DEFAULT_ROOT/guidelines" '
-    .instructions = ((.instructions // [])
-      | map(select(test("/guidelines/(writing|models)\\.md$") | not))
-      + [$g + "/writing.md", $g + "/models.md"])
+if [ -f "$OC_JSON" ] && command -v jq >/dev/null 2>&1; then
+  jq '
+    if .instructions then
+      .instructions |= map(select(test("/guidelines/(writing|models)\\.md$") | not))
+    else . end
   ' "$OC_JSON" >"$OC_JSON.tmp" && mv "$OC_JSON.tmp" "$OC_JSON"
-  say "opencode instructions -> $DEFAULT_NAME writing guidelines"
 fi
 
 # ---- opencode: guard plugin (registry-aware, one copy serves all) ---------
@@ -179,14 +168,16 @@ ln -sfn "$CC_ROOT/bin/adapters/opencode-control-center.js" \
 say "opencode guard plugin linked"
 
 # ---- opencode: lifecycle command shims ------------------------------------
+# Like the Claude Code skills, the shims are center-agnostic; last center
+# linked wins.
 mkdir -p "$OC_DIR/command"
-for skill_dir in "$DEFAULT_ROOT"/skills/*/; do
+for skill_dir in "$CC_ROOT"/skills/*/; do
   name="$(basename "$skill_dir")"
   cat >"$OC_DIR/command/$name.md" <<EOF
 ---
 description: Control-center lifecycle: $name
 ---
-Read $DEFAULT_ROOT/skills/$name/SKILL.md and follow it exactly.
+Read $CC_ROOT/skills/$name/SKILL.md and follow it exactly.
 EOF
 done
 say "opencode command shims written"

@@ -1,8 +1,9 @@
 #!/bin/sh
 # Prints the control-center root for the current context: the nearest
 # ancestor directory that contains a .control-center file AND is
-# registered in ~/.config/agent-control-center/centers/, else the
-# machine's default center. The registry check matters because clones
+# registered in ~/.config/agent-control-center/centers/. There is no
+# machine default: centers are separate, and a session outside every
+# center has no center. The registry check matters because clones
 # of the template (e.g. under a project's code/ tree) also contain a
 # .control-center file; they must not capture the walk-up.
 cfg="$HOME/.config/agent-control-center"
@@ -20,9 +21,5 @@ while [ "$d" != "/" ]; do
   fi
   d="$(dirname "$d")"
 done
-if [ -f "$cfg/default" ] && [ -f "$cfg/centers/$(cat "$cfg/default")" ]; then
-  cat "$cfg/centers/$(cat "$cfg/default")"
-  exit 0
-fi
-echo "no control center found; run bootstrap.sh from a control-center checkout" >&2
+echo "not inside a registered control center; cd into one, or run bin/bootstrap.sh from a control-center checkout" >&2
 exit 1

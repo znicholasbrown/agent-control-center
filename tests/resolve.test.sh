@@ -24,13 +24,14 @@ mkdir -p "$CLONE"
 echo "name=alpha" >"$ALPHA/.control-center"
 echo "name=default" >"$CLONE/.control-center"
 
-# Registered center "beta" — the machine default.
+# A second registered center "beta".
 BETA="$TMP/beta"
 mkdir -p "$BETA"
 echo "name=beta" >"$BETA/.control-center"
 
 echo "$ALPHA" >"$CFG/centers/alpha"
 echo "$BETA" >"$CFG/centers/beta"
+# A leftover default pointer from an older link.sh must be ignored.
 echo "beta" >"$CFG/default"
 
 # A checkout with .control-center that is not registered and has no
@@ -55,15 +56,14 @@ check() {
 
 check "registered center resolves to itself" "$ALPHA/projects/demo" "$ALPHA"
 check "template clone under code/ resolves to the enclosing center" "$CLONE" "$ALPHA"
-check "no registered ancestor falls back to the default center" "$STRAY/sub" "$BETA"
+check "second center resolves to itself" "$BETA" "$BETA"
 
-# No default configured and no registered ancestor: fail loudly.
-rm "$CFG/default"
-if (cd "$STRAY" && HOME="$HOME_DIR" "$RESOLVE" >/dev/null 2>&1); then
-  echo "  FAIL    no default and no registered ancestor exits non-zero"
+# No registered ancestor: fail loudly, even with a leftover default pointer.
+if (cd "$STRAY/sub" && HOME="$HOME_DIR" "$RESOLVE" >/dev/null 2>&1); then
+  echo "  FAIL    no registered ancestor exits non-zero"
   fail=1
 else
-  echo "  ok      no default and no registered ancestor exits non-zero"
+  echo "  ok      no registered ancestor exits non-zero"
 fi
 
 exit $fail
