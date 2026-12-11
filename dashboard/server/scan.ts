@@ -19,7 +19,7 @@ import {
 } from "./git-cache.ts";
 import { linearWorkspace, ticketLinks } from "./tickets.ts";
 import {
-  cmpStr, escapeRe, exists, firstLine, firstParagraph, get, gh, git, githubSlug, globSuffix, isDir, iso, listDir, mtime,
+  cmpStr, escapeRe, exists, firstLine, firstParagraph, get, gh, gitOffline as git, githubSlug, globSuffix, isDir, iso, listDir, mtime,
   netLimit, normalizeStatus, now, or, parseFrontmatter, parseTime, pmap, pyInt, pyLstrip, pySlice,
   pySplitLines, pySplitWs, pyStr, pyStrip, readText, realpath, run, runRaw, section, sortedStrs, stem,
   subdirs, truthy, zipObj, gitLimit, noAutoMaintenance, GIT_OFFLINE_ENV,
@@ -181,7 +181,8 @@ export class Center {
 
   isAncestor(repo: string, a: string, b: string): Promise<boolean | null> {
     return this.m(JSON.stringify(["anc", repo, a, b]), async () => {
-      const r = await runRaw(["git", "-C", repo, "merge-base", "--is-ancestor", a, b], { timeout: 20, limit: gitLimit });
+      const r = await runRaw(["git", "-C", repo, "merge-base", "--is-ancestor", a, b],
+        { env: GIT_OFFLINE_ENV, timeout: 20, limit: gitLimit });
       if (r.error !== null) return null;
       return r.code === 0 ? true : r.code === 1 ? false : null;
     });
@@ -818,12 +819,12 @@ export class Center {
     const [ok, mb] = await git(p, ["merge-base", trunk, "HEAD"]);
     if (!ok) return null;
     const d = await runRaw(["git", "-C", p, "diff", "--name-only", "-z", "--no-renames", mb, "HEAD"],
-      { timeout: 20, limit: gitLimit });
+      { env: GIT_OFFLINE_ENV, timeout: 20, limit: gitLimit });
     if (d.error !== null || d.code !== 0 || !d.stdout.some((b) => b !== 0)) return null;
     // NUL-separated, literal pathspecs: quoted or magic names must not match nothing
     const q = await runRaw(["git", "-C", p, "diff", "--quiet", "--no-renames", trunk, "HEAD",
       "--pathspec-from-file=-", "--pathspec-file-nul"],
-    { timeout: 20, input: d.stdout, env: { ...process.env, GIT_LITERAL_PATHSPECS: "1" }, limit: gitLimit });
+    { timeout: 20, input: d.stdout, env: { ...GIT_OFFLINE_ENV, GIT_LITERAL_PATHSPECS: "1" }, limit: gitLimit });
     if (q.error !== null) return null;
     return q.code === 0 ? true : q.code === 1 ? false : null;
   }

@@ -202,3 +202,70 @@ test("scan reports a missing cache, and the next pass repairs it", async () => {
   await c.networkRefresh(null, 6, 0);
   assert.deepEqual((await c.scanGit()).errors.filter((e: string) => e.endsWith("git cache missing")), []);
 });
+
+// ---- review fixes: the clone update never undoes newer work -------------------
+test("update keeps a ref the clone fetched itself after the cache", async () => {
+  const cache = cachePath(CENTER, URL);
+  assert.ok((await fetchCache(cache))[0]);
+  const newer = push();
+  sh(["-C", A, "fetch", "-q", "origin"]);
+  assert.equal(sh(["-C", A, "rev-parse", "origin/main"]), newer);
+  const [ok, out] = await updateFromCache(A, cache);
+  assert.ok(ok, out);
+  assert.equal(sh(["-C", A, "rev-parse", "origin/main"]), newer);
+});
+
+test("update keeps a branch the clone pushed, and prunes one deleted upstream", async () => {
+  const cache = cachePath(CENTER, URL);
+  sh(["-C", A, "branch", "-f", "agentbr", "origin/main"]);
+  sh(["-C", A, "push", "-q", "origin", "agentbr"]);
+  assert.ok((await updateFromCache(A, cache))[0]);
+  assert.equal(sh(["-C", A, "branch", "-r", "--list", "origin/agentbr"]), "origin/agentbr");
+  // deleted upstream, and the cache has fetched since: the clone drops it
+  sh(["-C", A, "push", "-q", "origin", "--delete", "agentbr"]);
+  sh(["-C", A, "fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"]); // keeps origin/agentbr locally
+  sh(["-C", A, "update-ref", "refs/remotes/origin/agentbr", sh(["-C", A, "rev-parse", "origin/main"])]);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok((await fetchCache(cache))[0]);
+  assert.ok((await updateFromCache(A, cache))[0]);
+  assert.equal(sh(["-C", A, "branch", "-r", "--list", "origin/agentbr"]), "");
+});
+
+test("update keeps local tags and adds new ones", async () => {
+  const cache = cachePath(CENTER, URL);
+  sh(["-C", A, "-c", "tag.gpgSign=false", "tag", "mylocal", "origin/main"]);
+  sh(["-C", path.join(TMP, "seed"), "-c", "tag.gpgSign=false", "tag", "v1"]);
+  sh(["-C", path.join(TMP, "seed"), "push", "-q", "origin", "v1"]);
+  assert.ok((await fetchCache(cache))[0]);
+  const [ok, out] = await updateFromCache(A, cache);
+  assert.ok(ok, out);
+  assert.equal(sh(["-C", A, "tag", "--list", "mylocal"]), "mylocal");
+  assert.equal(sh(["-C", A, "tag", "--list", "v1"]), "v1");
+});
+
+test("two creators of the same cache both succeed", async () => {
+  const r2 = path.join(TMP, "remote2.git");
+  sh(["clone", "-q", "--bare", REMOTE, r2]);
+  sh(["-C", r2, "config", "uploadpack.allowFilter", "true"]);
+  const url2 = `file://${r2}`;
+  const [a, b] = await Promise.all([ensureCache(CENTER, url2), ensureCache(CENTER, url2)]);
+  assert.ok(a[0], a[1]);
+  assert.ok(b[0], b[1]);
+  assert.equal(a[1], b[1]);
+  const dir = path.dirname(a[1]);
+  assert.deepEqual(fs.readdirSync(dir).filter((n) => n.includes(".tmp-")), []);
+  assert.notEqual(lastCacheFetch(a[1]), null, "a new cache counts as fetched");
+});
+
+test("the scan does not download while a cache is missing", async () => {
+  const { center, Center } = await centerWithThreeClones("net5");
+  const c = new Center(center);
+  await c.networkRefresh();
+  push();
+  await c.networkRefresh(null, 6, 0); // the new tip lives only in the cache
+  fs.rmSync(cachePath(center, URL), { recursive: true, force: true });
+  const packs = () => fs.readdirSync(path.join(mainOf(center, "p1"), ".git", "objects", "pack")).length;
+  const before = packs();
+  await c.scanGit();
+  assert.equal(packs(), before);
+});

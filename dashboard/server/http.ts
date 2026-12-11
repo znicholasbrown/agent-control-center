@@ -137,10 +137,12 @@ export class State {
           this.lastNet = t;
           await this.refreshGit(); // fast first paint before the slow network pass
           try {
-            // The cache age limit is a little under the interval: lastNet is
-            // set before the fetch and FETCH_HEAD after it, so the full
-            // interval would skip every second pass.
-            const maxAge = this.refreshNow ? 0 : Math.floor(this.networkEvery * 0.9);
+            // Half the interval: lastNet is set when the pass starts, but a
+            // cache's FETCH_HEAD is written when its turn in the pass ends,
+            // which can be minutes later. A limit near the full interval would
+            // skip such a cache every second pass. Half still skips a cache
+            // that bin/status fetched a few minutes ago.
+            const maxAge = this.refreshNow ? 0 : Math.floor(this.networkEvery / 2);
             this.refreshNow = false;
             await this.center.networkRefresh(null, 6, maxAge);
           } catch (e) { // keep serving the last good data

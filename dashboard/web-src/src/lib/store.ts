@@ -2,6 +2,7 @@
 // the page then fetches /api/state. If events fail (an older server, a proxy),
 // the page polls every 5 seconds and retries events every minute.
 import { computed, ref, shallowRef } from "vue"
+import { liveControl } from "./live"
 import type { CheckResult, Project, Repo, Session, Snapshot, Task, Worktree } from "./types"
 
 // The last complete state is kept in localStorage, so a reload shows it at
@@ -80,30 +81,34 @@ function startEvents() {
     fetchState()
   })
   events.onerror = () => {
-    events?.close()
-    events = undefined
+    live.failed()
     startPolling()
-    window.setTimeout(() => { if (!document.hidden) startEvents() }, 60_000)
   }
 }
 
-// The server fetches from GitHub only while a page holds an events stream
-// open, so a hidden tab closes its stream and stops polling. When the tab
-// shows again, it reconnects; the server then fetches if its data is old.
-function pause() {
-  events?.close()
-  events = undefined
+function stopPolling() {
   if (pollTimer) { clearInterval(pollTimer); pollTimer = undefined }
 }
 
-function resume() {
-  fetchState()
-  if (!events) startEvents()
-}
+// The server fetches from GitHub only while a page holds an events stream
+// open, so a hidden tab closes its stream and stops polling (lib/live.ts).
+// When the tab shows again, it reconnects; the server then fetches if its
+// data is old.
+const live = liveControl({
+  hidden: () => document.hidden,
+  isOpen: () => events !== undefined,
+  open: startEvents,
+  close: () => { events?.close(); events = undefined },
+  setTimeout: (fn, ms) => window.setTimeout(fn, ms),
+  clearTimeout: (id) => window.clearTimeout(id),
+})
 
 export function startLive() {
-  document.addEventListener("visibilitychange", () => (document.hidden ? pause() : resume()))
-  if (!document.hidden) resume()
+  const show = () => { fetchState(); live.resume() }
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) { live.pause(); stopPolling() } else show()
+  })
+  if (!document.hidden) show()
   // The relative times ("3 min ago") need a tick even when nothing changes.
   window.setInterval(() => { now.value = Date.now() }, 30_000)
 }

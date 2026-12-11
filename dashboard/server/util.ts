@@ -459,6 +459,12 @@ export async function noAutoMaintenance(repo: string): Promise<void> {
 /** git without on-demand fetches: a missing object is an error, not a download. */
 export const GIT_OFFLINE_ENV = { ...ENV, GIT_NO_LAZY_FETCH: "1" };
 
+/** git() for reads: never downloads a missing object. The scan uses this, so a
+ * missing cache or object shows as an error instead of a fetch from GitHub. */
+export function gitOffline(repo: string, args: string[], timeout = 30): Promise<[boolean, string]> {
+  return run(["git", "-C", repo, ...args], { timeout, limit: gitLimit, env: GIT_OFFLINE_ENV });
+}
+
 /** gh with one retry: GitHub returns transient 502s under load. */
 export async function gh(args: string[], timeout = 90): Promise<[boolean, string]> {
   let [ok, out] = await run(["gh", ...args], { timeout, limit: netLimit });

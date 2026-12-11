@@ -31,9 +31,9 @@ export async function ensureCache(root: string, remote: string): Promise<[boolea
   const dest = cachePath(root, remote);
   if (isDir(dest)) return [true, dest];
   fs.mkdirSync(path.dirname(dest), { recursive: true });
+  removeStaleClones(dest);
   // Clone into a temporary name, so a cut-short clone never looks like a cache.
-  const tmp = `${dest}.tmp-${process.pid}`;
-  fs.rmSync(tmp, { recursive: true, force: true });
+  const tmp = `${dest}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
   const [ok, out] = await run(["git", "clone", "--bare", "--filter=blob:none",
     "--config", "maintenance.auto=false", "--config", "gc.pruneExpire=never",
     "--", remote, tmp], { timeout: CLONE_TIMEOUT, limit: netLimit });
@@ -46,8 +46,31 @@ export async function ensureCache(root: string, remote: string): Promise<[boolea
     fs.rmSync(tmp, { recursive: true, force: true });
     return [false, outR];
   }
-  fs.renameSync(tmp, dest);
+  // A new cache counts as fetched: its clone just read the remote.
+  fs.writeFileSync(path.join(tmp, "FETCH_HEAD"), "");
+  try {
+    fs.renameSync(tmp, dest);
+  } catch (e: any) {
+    // Another process (the dashboard, bin/status) made the same cache first.
+    fs.rmSync(tmp, { recursive: true, force: true });
+    if (!isDir(dest)) return [false, `cannot create ${dest}: ${e?.message ?? e}`];
+  }
   return [true, dest];
+}
+
+/** Remove temporary clones that a killed process left next to dest. */
+function removeStaleClones(dest: string): void {
+  const dir = path.dirname(dest);
+  const prefix = `${path.basename(dest)}.tmp-`;
+  for (const name of fs.readdirSync(dir)) {
+    if (!name.startsWith(prefix)) continue;
+    const p = path.join(dir, name);
+    try {
+      if (Date.now() - fs.statSync(p).mtimeMs > CLONE_TIMEOUT * 1000) fs.rmSync(p, { recursive: true, force: true });
+    } catch {
+      // gone already
+    }
+  }
 }
 
 /** Fetch the cache from its remote. The only network step for every clone of that remote. */
@@ -95,11 +118,63 @@ export function cacheAttached(clone: string, cache: string): "ok" | "missing" | 
   return isDir(line) ? "ok" : "missing";
 }
 
-/** Update the clone's origin refs and tags from the cache. Local, and offline: it never downloads. */
-export function updateFromCache(clone: string, cache: string): Promise<[boolean, string]> {
-  return run(["git", "-C", clone, "-c", "maintenance.auto=false", "fetch", "--no-auto-maintenance",
-    "--prune", "--force", cache, "+refs/heads/*:refs/remotes/origin/*", "+refs/tags/*:refs/tags/*"],
-  { timeout: 120, limit: gitLimit, env: GIT_OFFLINE_ENV });
+/**
+ * Update the clone's origin branches and its tags from the cache, offline.
+ * The clone already has every object through alternates, so this only moves
+ * refs, with one `git update-ref --stdin` transaction.
+ *
+ * A ref changes only when the cache fetch is newer than the ref's last change
+ * (its reflog file's time). So a branch that an agent fetched or pushed after
+ * the cache fetch keeps its value until the cache catches up. A remote branch
+ * that the cache no longer has is deleted only on the same rule. Local tags
+ * that the cache does not have stay.
+ */
+export async function updateFromCache(clone: string, cache: string): Promise<[boolean, string]> {
+  const cacheTime = lastCacheFetch(cache);
+  if (cacheTime === null) return [true, ""];
+  const refs = async (repo: string, prefix: string): Promise<Map<string, string> | string> => {
+    const [ok, out] = await run(["git", "-C", repo, "for-each-ref", "--format=%(objectname) %(refname)", prefix],
+      { limit: gitLimit, env: GIT_OFFLINE_ENV });
+    if (!ok) return out;
+    const m = new Map<string, string>();
+    for (const ln of out.split("\n")) {
+      const i = ln.indexOf(" ");
+      if (i > 0) m.set(ln.slice(i + 1), ln.slice(0, i));
+    }
+    return m;
+  };
+  const [heads, cacheTags, remotes, tags] = await Promise.all([
+    refs(cache, "refs/heads/"), refs(cache, "refs/tags/"), refs(clone, "refs/remotes/origin/"), refs(clone, "refs/tags/"),
+  ]);
+  for (const r of [heads, cacheTags, remotes, tags]) if (typeof r === "string") return [false, r];
+  const H = heads as Map<string, string>, CT = cacheTags as Map<string, string>;
+  const R = remotes as Map<string, string>, T = tags as Map<string, string>;
+  const changedBeforeCache = (ref: string): boolean => {
+    try {
+      return fs.statSync(path.join(clone, ".git", "logs", ref)).mtimeMs / 1000 < cacheTime;
+    } catch {
+      return true; // no reflog: nothing says the clone changed it after the cache
+    }
+  };
+  const lines: string[] = [];
+  for (const [head, sha] of H) {
+    const ref = `refs/remotes/origin/${head.slice("refs/heads/".length)}`;
+    const cur = R.get(ref);
+    if (cur !== sha && changedBeforeCache(ref)) lines.push(cur ? `update ${ref} ${sha} ${cur}` : `create ${ref} ${sha}`);
+  }
+  for (const [ref, cur] of R) {
+    if (ref === "refs/remotes/origin/HEAD") continue;
+    if (!H.has(`refs/heads/${ref.slice("refs/remotes/origin/".length)}`) && changedBeforeCache(ref)) {
+      lines.push(`delete ${ref} ${cur}`);
+    }
+  }
+  for (const [ref, sha] of CT) {
+    const cur = T.get(ref);
+    if (cur !== sha && changedBeforeCache(ref)) lines.push(cur ? `update ${ref} ${sha} ${cur}` : `create ${ref} ${sha}`);
+  }
+  if (!lines.length) return [true, ""];
+  return run(["git", "-C", clone, "update-ref", "--stdin"],
+    { input: Buffer.from(lines.join("\n") + "\n"), limit: gitLimit, env: GIT_OFFLINE_ENV });
 }
 
 /** Every cache under <root>/git-cache: <host>/<owner>/<repo>.git or other/<hash>.git. */
