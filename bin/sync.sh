@@ -23,6 +23,7 @@ note() { echo "sync: $1" >&2; echo "$(date '+%F %T') $1" >>"$LOG"; }
 
 git -C "$CC_ROOT" rev-parse --git-dir >/dev/null 2>&1 || exit 0
 git -C "$CC_ROOT" remote get-url origin >/dev/null 2>&1 || exit 0
+. "$CC_ROOT/bin/template-remote.sh"
 
 # One sync at a time; a stale lock (>10 min) is reclaimed.
 if ! mkdir "$LOCK" 2>/dev/null; then
@@ -48,6 +49,12 @@ do_pull() {
 }
 
 do_push() {
+  # A center cloned straight from the template still has the template as
+  # origin. Pushing would publish this center's project docs to the template.
+  if remote_is_template "$CC_ROOT" origin; then
+    note "PUSH SKIPPED — origin is the template repo ($(template_repo "$CC_ROOT")). Run bin/bootstrap.sh to give this center its own remote."
+    return 0
+  fi
   git -C "$CC_ROOT" add -A -- projects memory 2>>"$LOG"
   if ! git -C "$CC_ROOT" diff --cached --quiet; then
     git -C "$CC_ROOT" commit --quiet \

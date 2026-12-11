@@ -292,6 +292,13 @@ Node.js 22.18 or newer (no packages).
 
 4. Edit `AGENTS.md` and `guidelines/` to match how you work.
 
+If you cloned the template itself instead, `bootstrap.sh` fixes the
+remotes. It renames `origin` to `template`, turns off pushes to it, and
+offers to create a private repository for the center with `gh`. Until
+the center has its own `origin`, `bin/sync.sh` does not push. The
+template's `owner/repo` is in `.template-remote`. If you publish your
+own template, change it there.
+
 **Each additional machine.**
 
 ```sh
