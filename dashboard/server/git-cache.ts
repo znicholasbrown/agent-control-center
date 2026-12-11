@@ -101,3 +101,18 @@ export function updateFromCache(clone: string, cache: string): Promise<[boolean,
     "--prune", "--force", cache, "+refs/heads/*:refs/remotes/origin/*", "+refs/tags/*:refs/tags/*"],
   { timeout: 120, limit: gitLimit, env: GIT_OFFLINE_ENV });
 }
+
+/** Every cache under <root>/git-cache: <host>/<owner>/<repo>.git or other/<hash>.git. */
+export function listCaches(root: string): string[] {
+  const out: string[] = [];
+  const walk = (dir: string, depth: number) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (!e.isDirectory()) continue;
+      const p = path.join(dir, e.name);
+      if (e.name.endsWith(".git")) out.push(p);
+      else if (depth < 3) walk(p, depth + 1);
+    }
+  };
+  if (isDir(path.join(root, "git-cache"))) walk(path.join(root, "git-cache"), 1);
+  return out.sort();
+}

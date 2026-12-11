@@ -14,6 +14,9 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Obj } from "./util.ts";
 import { readSummary } from "./summarizer.ts";
+import {
+  attachClone, cacheAttached, cachePath, ensureCache, fetchCache, lastCacheFetch, listCaches, updateFromCache,
+} from "./git-cache.ts";
 import { linearWorkspace, ticketLinks } from "./tickets.ts";
 import {
   cmpStr, escapeRe, exists, firstLine, firstParagraph, get, gh, git, githubSlug, globSuffix, isDir, iso, listDir, mtime,
@@ -40,6 +43,16 @@ const BUCKETS = ["inflight", "paused", "dangling", "archived"];
 /** Bound the squash-merge check to branches of a reasonable size. */
 export function okToCompareFiles(trunk: Obj | null): boolean {
   return truthy(trunk) && (trunk!.behind || 0) <= 3000 && (trunk!.ahead || 0) <= 200;
+}
+
+/** Seconds between network passes, and the age at which a cache counts as stale. */
+export const NETWORK_EVERY = 600;
+
+/** The fetch error lines that matter: "!", "error", "fatal". */
+function fetchError(out: string): string {
+  const lines = pySplitLines(out);
+  const bad = lines.filter((ln) => /^(!|error|fatal)/.test(pyLstrip(ln))).map(pyStrip);
+  return bad.slice(0, 3).join("; ") || lines[lines.length - 1] || "";
 }
 
 export class NetState {
@@ -175,7 +188,7 @@ export class Center {
   }
 
   // ---- network -------------------------------------------------------------
-  async networkRefresh(projects?: Obj[] | null, workers = 6): Promise<void> {
+  async networkRefresh(projects?: Obj[] | null, workers = 6, maxAge = NETWORK_EVERY): Promise<void> {
     if (this.net.running) return;
     this.net.running = true;
     const errors: string[] = [];
@@ -183,21 +196,46 @@ export class Center {
       projects = truthy(projects) ? projects! : this.projects();
       const clones = this.clones(projects).filter((c) => c.cloned);
 
-      await pmap(clones, workers, async (c) => {
-        await noAutoMaintenance(c.main);
-        // --force: the remote owns tags. Without it, a tag moved upstream makes
-        // fetch exit 1 ("would clobber existing tag") although every other ref updated.
-        const [ok, out] = await run(["git", "-C", c.main, "fetch", "--prune", "--tags", "--force", "origin"],
-          { timeout: 180, limit: netLimit });
-        if (ok) {
-          this.net.fetched[c.main] = iso(now())!;
-          delete this.net.fetchFailed[c.main];
-        } else {
-          const lines = pySplitLines(out);
-          const bad = lines.filter((ln) => /^(!|error|fatal)/.test(pyLstrip(ln))).map(pyStrip);
-          errors.push(`fetch ${c.project}/${c.repo}: ${bad.slice(0, 3).join("; ") || lines[lines.length - 1]}`);
-          this.net.fetchFailed[c.main] = iso(now())!;
+      // One network fetch per remote, into its shared cache (git-cache.ts);
+      // then every clone of that remote updates from the cache offline.
+      const groups = new Map<string, { remote: string; clones: Obj[] }>();
+      const remotes = await Promise.all(clones.map((c) => this.cloneRemote(c)));
+      clones.forEach((c, i) => {
+        const remote = remotes[i];
+        if (!remote) {
+          errors.push(`fetch ${c.project}/${c.repo}: no origin remote`);
+          return;
         }
+        const key = cachePath(this.root, remote);
+        if (!groups.has(key)) groups.set(key, { remote, clones: [] });
+        groups.get(key)!.clones.push(c);
+      });
+      await pmap([...groups.values()], workers, async (g) => {
+        const failed = (out: string) => {
+          errors.push(`fetch ${path.relative(path.join(this.root, "git-cache"), cachePath(this.root, g.remote))
+            .replace(/\.git$/, "")}: ${fetchError(out)}`);
+          for (const c of g.clones) this.net.fetchFailed[c.main] = iso(now())!;
+        };
+        const [okC, cache] = await ensureCache(this.root, g.remote);
+        if (!okC) return failed(cache);
+        const last = lastCacheFetch(cache);
+        if (last === null || now() - last > maxAge) {
+          const [ok, out] = await fetchCache(cache);
+          if (!ok) return failed(out);
+        }
+        const at = iso(lastCacheFetch(cache));
+        await pmap(g.clones, 8, async (c) => {
+          await noAutoMaintenance(c.main);
+          attachClone(c.main, cache);
+          const [ok, out] = await updateFromCache(c.main, cache);
+          if (ok) {
+            if (at) this.net.fetched[c.main] = at;
+            delete this.net.fetchFailed[c.main];
+          } else {
+            errors.push(`update ${c.project}/${c.repo} from git-cache: ${fetchError(out)}`);
+            this.net.fetchFailed[c.main] = iso(now())!;
+          }
+        });
       });
 
       const dirs: string[] = [];
@@ -293,9 +331,22 @@ export class Center {
           { timeout: 900, env: GIT_OFFLINE_ENV });
         if (!ok) console.error(`dashboard: git gc ${c.project}/${c.repo}: ${pySlice(out, 200)}`);
       }
+      // The caches never delete objects (gc.pruneExpire=never), so gc only packs them.
+      for (const cache of listCaches(this.root)) {
+        const [ok, out] = await run(["git", "-C", cache, "-c", "gc.autoDetach=false", "gc", "--auto", "--quiet"],
+          { timeout: 900, env: GIT_OFFLINE_ENV });
+        if (!ok) console.error(`dashboard: git gc ${cache}: ${pySlice(out, 200)}`);
+      }
     } finally {
       this.maintRunning = false;
     }
+  }
+
+  /** The clone's origin URL, or the manifest's remote when the clone has none. */
+  async cloneRemote(c: Obj): Promise<string | null> {
+    const [ok, out] = await git(c.main, ["config", "--get", "remote.origin.url"]);
+    if (ok && out) return out;
+    return truthy(c.remote) ? pyStr(c.remote) : null;
   }
 
   async remoteSlug(c: Obj): Promise<string | null> {
@@ -487,6 +538,16 @@ export class Center {
       return { trunk, slug, remote: okR ? new Set(pySplitLines(outR)) : new Set<string>(), okW, outW, branches };
     });
 
+    const cacheStates = await Promise.all(clones.map(async (c) => {
+      if (!c.cloned) return null;
+      const remote = await this.cloneRemote(c);
+      return remote ? cacheAttached(c.main, cachePath(this.root, remote)) : null;
+    }));
+    clones.forEach((c, i) => {
+      c.cache = cacheStates[i];
+      if (c.cache === "missing") errors.push(`${c.project}/${c.repo}: git cache missing`);
+    });
+
     clones.forEach((c, i) => {
       const d = discovered[i];
       if (!d) return;
@@ -528,6 +589,7 @@ export class Center {
       r.default_branch = afterSlash(r.trunk);
       r.release = release;
       r.fetched_at = get(this.net.fetched, c.main);
+      r.cache = c.cache;
       r.main = c.main;
       r.main_behind = okB ? pyInt(outB) : null;
     });

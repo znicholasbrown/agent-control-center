@@ -48,6 +48,7 @@ export class State {
   gitRunning = false;
   wantNetwork: boolean;
   wantRefresh = false;
+  refreshNow = false;        // the refresh button: fetch even when the caches are recent
   assembled: { at: number; snap: Obj } | null = null;
   log: Obj[] = [];           // recent actions, newest first
   lastView = 0;              // last /api/state request or events stream close
@@ -130,7 +131,9 @@ export class State {
           lastNet = t;
           await this.refreshGit(); // fast first paint before the slow network pass
           try {
-            await this.center.networkRefresh();
+            const maxAge = this.refreshNow ? 0 : undefined;
+            this.refreshNow = false;
+            await this.center.networkRefresh(null, 6, maxAge);
           } catch (e) { // keep serving the last good data
             this.center.net.errors = [`network refresh failed: ${errText(e)}`];
           }
@@ -445,6 +448,7 @@ export function makeServer(state: State, port: number, token: string): http.Serv
     const str = (k: string) => (k in body ? pyStr(body[k]) : "");
     if (p === "/api/refresh") {
       state.wantNetwork = state.network || truthy(body.network);
+      state.refreshNow = state.wantNetwork;
       state.wake();
       return send(res, 202, { ok: true });
     }

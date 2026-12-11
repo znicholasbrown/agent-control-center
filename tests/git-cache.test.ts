@@ -129,3 +129,76 @@ test("cacheAttached reports a missing cache", () => {
   sh(["clone", "-q", "--filter=blob:none", URL, C]);
   assert.equal(cacheAttached(C, cache), "detached");
 });
+
+// ---- the network pass: one cache fetch per remote ---------------------------
+const PROJECTS = ["p1", "p2", "p3"];
+const mainOf = (center: string, p: string) => path.join(center, "projects", p, "code", "repo", "main");
+
+async function centerWithThreeClones(name: string): Promise<{ center: string; Center: any }> {
+  const center = path.join(TMP, name);
+  for (const p of PROJECTS) {
+    const dir = path.join(center, "projects", p);
+    fs.mkdirSync(path.join(dir, "code", "repo"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "PROJECT.md"),
+      `---\nname: ${p}\nstatus: active\nrepos:\n  - name: repo\n    remote: ${URL}\n    default_branch: main\n---\n\n# ${p}\n`);
+    sh(["clone", "-q", "--filter=blob:none", URL, mainOf(center, p)]);
+  }
+  const { Center } = await import("../dashboard/server/scan.ts");
+  return { center, Center };
+}
+const fetchErrors = (c: any): string[] => c.net.errors.filter((e: string) => e.startsWith("fetch "));
+
+test("one cache for three clones", async () => {
+  const { center, Center } = await centerWithThreeClones("net1");
+  const head = push();
+  const c = new Center(center);
+  await c.networkRefresh();
+  assert.deepEqual(fetchErrors(c), []);
+  const caches = fs.readdirSync(path.join(center, "git-cache", "other")).filter((d) => d.endsWith(".git"));
+  assert.equal(caches.length, 1);
+  for (const p of PROJECTS) {
+    assert.equal(sh(["-C", mainOf(center, p), "rev-parse", "origin/main"]), head);
+    assert.equal(cacheAttached(mainOf(center, p), cachePath(center, URL)), "ok");
+  }
+});
+
+test("recent cache is not fetched again, and maxAge 0 fetches", async () => {
+  const { center, Center } = await centerWithThreeClones("net2");
+  const c = new Center(center);
+  await c.networkRefresh();
+  const old = sh(["-C", mainOf(center, "p1"), "rev-parse", "origin/main"]);
+  const stamp = lastCacheFetch(cachePath(center, URL));
+  const head = push();
+  await c.networkRefresh();
+  assert.equal(lastCacheFetch(cachePath(center, URL)), stamp);
+  for (const p of PROJECTS) assert.equal(sh(["-C", mainOf(center, p), "rev-parse", "origin/main"]), old);
+  await c.networkRefresh(null, 6, 0);
+  for (const p of PROJECTS) assert.equal(sh(["-C", mainOf(center, p), "rev-parse", "origin/main"]), head);
+});
+
+test("failed cache fetch gives one error", async () => {
+  const { center, Center } = await centerWithThreeClones("net3");
+  const bad = "file:///nonexistent/remote.git";
+  for (const p of PROJECTS) {
+    sh(["-C", mainOf(center, p), "remote", "set-url", "origin", bad]);
+    const f = path.join(center, "projects", p, "PROJECT.md");
+    fs.writeFileSync(f, fs.readFileSync(f, "utf8").replace(URL, bad));
+  }
+  const c = new Center(center);
+  await c.networkRefresh(null, 6, 0);
+  const errs = fetchErrors(c);
+  assert.equal(errs.length, 1, errs.join("\n"));
+  assert.match(errs[0], /^fetch other\//);
+});
+
+test("scan reports a missing cache, and the next pass repairs it", async () => {
+  const { center, Center } = await centerWithThreeClones("net4");
+  const c = new Center(center);
+  await c.networkRefresh();
+  const cache = cachePath(center, URL);
+  fs.rmSync(cache, { recursive: true, force: true });
+  const missing = (await c.scanGit()).errors.filter((e: string) => e.endsWith("git cache missing"));
+  assert.equal(missing.length, 3, missing.join("\n"));
+  await c.networkRefresh(null, 6, 0);
+  assert.deepEqual((await c.scanGit()).errors.filter((e: string) => e.endsWith("git cache missing")), []);
+});
