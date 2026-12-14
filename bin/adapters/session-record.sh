@@ -104,7 +104,7 @@ jq --argjson prev "$prev" \
          | with_entries(select(.value != null))
        end)
   # A late event after the session ended must not revive it; only a start does.
-  | if (.ended_at != null and $event != "start") then .version = 1 else
+  | if (.ended_at != null and $event != "start") then empty else
   .version = 1
   | .session_id = $in.session_id
   | .agent = $in.agent
@@ -154,7 +154,7 @@ jq --argjson prev "$prev" \
       .ended_at = $now | .end_reason = ($in.reason // "other")
     else . end
   end
-' >"$tmp" 2>/dev/null <<<"$input" && mv -f "$tmp" "$file" 2>/dev/null
+' >"$tmp" 2>/dev/null <<<"$input" && [ -s "$tmp" ] && mv -f "$tmp" "$file" 2>/dev/null
 rm -f "$tmp" 2>/dev/null
 
 # Housekeeping at session start: drop records older than 30 days.

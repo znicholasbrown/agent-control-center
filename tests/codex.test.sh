@@ -76,6 +76,12 @@ check "apply_patch inside own worktree is allowed" '[ $rc = 0 ]'
 patch="$(printf '*** Begin Patch\n*** Update File: %s/code/repo/task-a/a.txt\n*** Move to: %s\n*** End Patch' "$DEMO" "$OTHER_FILE")"
 pre "$(jq -nc --arg p "$patch" '{tool_name:"apply_patch",tool_input:{command:$p}}')"
 check "apply_patch Move to another project is blocked" '[ $rc = 2 ]'
+cmdp="$(printf "apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: %s/code/repo/main/x\n+x\n*** End Patch\nEOF" "$DEMO")"
+pre "$(jq -nc --arg p "$cmdp" '{tool_name:"Bash",tool_input:{command:$p}}')"
+check "Bash heredoc apply_patch into main is blocked" '[ $rc = 2 ] && [[ "$err" == "BLOCKED by control-center guard:"* ]]'
+cmdp="$(printf "apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: %s/code/repo/task-a/n.txt\n+x\n*** End Patch\nEOF" "$DEMO")"
+pre "$(jq -nc --arg p "$cmdp" '{tool_name:"Bash",tool_input:{command:$p}}')"
+check "Bash heredoc apply_patch into own worktree is allowed" '[ $rc = 0 ]'
 pre '{"tool_name":"mcp__x__y","tool_input":{}}'
 check "MCP tool is allowed" '[ $rc = 0 ]'
 

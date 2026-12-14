@@ -75,8 +75,13 @@ exec "$root/bin/acc" "$@"
 ACC
 chmod +x "$CFG/acc"
 if [ -d "$HOME/.local/bin" ]; then
-  ln -sfn "$CFG/acc" "$HOME/.local/bin/acc"
-  say "acc linked into ~/.local/bin"
+  if [ ! -e "$HOME/.local/bin/acc" ] && [ ! -L "$HOME/.local/bin/acc" ] \
+     || [ "$(readlink "$HOME/.local/bin/acc" 2>/dev/null)" = "$CFG/acc" ]; then
+    ln -sfn "$CFG/acc" "$HOME/.local/bin/acc"
+    say "acc linked into ~/.local/bin"
+  else
+    say "acc not linked: ~/.local/bin/acc already exists and is not the link to $CFG/acc"
+  fi
 else
   say "to use acc from any directory, add $CFG to your PATH, or link $CFG/acc into a directory on it"
 fi
@@ -216,7 +221,8 @@ say "opencode command shims written"
 CODEX_DIR="$HOME/.codex"
 CODEX_HOOKS="$CODEX_DIR/hooks.json"
 if [ -d "$CODEX_DIR" ] && command -v jq >/dev/null 2>&1; then
-  [ -f "$CODEX_HOOKS" ] || echo '{}' >"$CODEX_HOOKS"
+  # A missing, empty, or whitespace-only file counts as {}.
+  [ -n "$(tr -d '[:space:]' <"$CODEX_HOOKS" 2>/dev/null)" ] || echo '{}' >"$CODEX_HOOKS"
   ROOTS_JSON="$(for f in "$CFG/centers"/*; do [ -f "$f" ] && cat "$f"; done | jq -R . | jq -s 'unique')"
   if jq --argjson roots "$ROOTS_JSON" '
     def ours: tojson | test("bin/adapters/codex-pretooluse\\.sh|bin/adapters/codex-session\\.sh|bin/sync\\.sh");
@@ -232,7 +238,7 @@ if [ -d "$CODEX_DIR" ] && command -v jq >/dev/null 2>&1; then
     .hooks.SessionEnd = ((.hooks.SessionEnd // []) | map(select(ours | not))) + [$roots[] | session_hook(3)] |
     reduce ("UserPromptSubmit", "PostToolUse", "PermissionRequest", "Stop", "PreCompact") as $ev (.;
       .hooks[$ev] = ((.hooks[$ev] // []) | map(select(ours | not))) + [$roots[] | session_hook(10)])
-  ' "$CODEX_HOOKS" >"$CODEX_HOOKS.tmp" 2>/dev/null && mv "$CODEX_HOOKS.tmp" "$CODEX_HOOKS"; then
+  ' "$CODEX_HOOKS" >"$CODEX_HOOKS.tmp" 2>/dev/null && [ -s "$CODEX_HOOKS.tmp" ] && mv "$CODEX_HOOKS.tmp" "$CODEX_HOOKS"; then
     say "Codex hooks written; run /hooks in Codex once to trust them"
   else
     rm -f "$CODEX_HOOKS.tmp"

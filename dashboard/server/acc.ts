@@ -157,12 +157,14 @@ async function runMain(args: string[], root: string): Promise<number> {
   const ignore = () => {};
   process.on("SIGINT", ignore);
   process.on("SIGTERM", ignore);
+  process.on("SIGHUP", ignore);
   let code: number;
   try {
     code = await spawnHarness(argv, cwd, { ...process.env, ...env });
   } finally {
     process.off("SIGINT", ignore);
     process.off("SIGTERM", ignore);
+    process.off("SIGHUP", ignore);
   }
   if (await runScript(root, "bin/sync.sh", ["push"]) !== 0) {
     process.stderr.write("acc: sync push failed; run 'acc sync push' to retry\n");

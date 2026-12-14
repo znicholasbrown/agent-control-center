@@ -157,6 +157,29 @@ check "codex: bad json leaves file unchanged" '[ "$(cat "$H")" = "{ not json" ]'
 check "codex: bad json prints an error" 'grep -q "^error: .*hooks.json" <<<"$out"'
 check "codex: bad json does not stop link.sh" '[ $rc = 0 ] && [ -f "$HOMEDIR/.config/opencode/command/dummy.md" ] && grep -q "link: done" <<<"$out"'
 
+# an empty or whitespace-only hooks.json is treated as {}
+for content in "" "  "; do
+  printf '%s' "$content" >"$H"
+  HOME="$HOMEDIR" "$CENTER/bin/link.sh" >/dev/null 2>&1
+  check "codex: blank hooks.json ends up with our hooks" \
+    '[ "$(cnt SessionEnd "$CENTER/bin/adapters/codex-session.sh")" = 1 ]'
+done
+
+# an existing ~/.local/bin/acc that is not our link is left alone
+rm -f "$HOMEDIR/.local/bin/acc"
+echo "my own acc" >"$HOMEDIR/.local/bin/acc"
+out="$(HOME="$HOMEDIR" "$CENTER/bin/link.sh" 2>&1)"
+check "existing regular acc file is left unchanged" '[ "$(cat "$HOMEDIR/.local/bin/acc")" = "my own acc" ] && [ ! -L "$HOMEDIR/.local/bin/acc" ]'
+check "skip line printed for existing acc" 'grep -q "acc not linked" <<<"$out"'
+rm -f "$HOMEDIR/.local/bin/acc"
+
+# no ~/.local/bin: the PATH hint is printed and nothing is created
+mv "$HOMEDIR/.local/bin" "$HOMEDIR/.local/bin.off"
+out="$(HOME="$HOMEDIR" "$CENTER/bin/link.sh" 2>&1)"
+check "no ~/.local/bin: PATH hint printed" 'grep -q "to use acc from any directory" <<<"$out"'
+check "no ~/.local/bin: nothing created" '[ ! -e "$HOMEDIR/.local/bin" ]'
+mv "$HOMEDIR/.local/bin.off" "$HOMEDIR/.local/bin"
+
 # no ~/.codex: nothing is created
 rm -rf "$HOMEDIR/.codex"
 HOME="$HOMEDIR" "$CENTER/bin/link.sh" >/dev/null 2>&1

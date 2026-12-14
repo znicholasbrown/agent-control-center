@@ -64,8 +64,8 @@ a="$("$ACC" status --json --no-network)"; rc=$?
 check "acc status --json exits 0" '[ $rc = 0 ]'
 check "acc status --json parses" 'jq -e . >/dev/null <<<"$a"'
 b="$("$C/bin/status" --json --no-network)"
-# the snapshot carries two time stamps that differ between runs
-norm='del(.scanned_at, .assembled_at)'
+# the snapshot carries time stamps and timings that differ between runs
+norm='del(.scanned_at, .assembled_at, .scan_seconds, .network.at)'
 check "bin/status prints the same JSON" '[ "$(jq -S "$norm" <<<"$a")" = "$(jq -S "$norm" <<<"$b")" ]'
 
 # --- exit codes pass through --------------------------------------------------
@@ -97,7 +97,7 @@ for agent in claude codex; do
   echo "task=${ACC_TASK-}"
   echo "mode=${ACC_MODE-}"
 } >"$STUB_OUT"
-[ -n "${STUB_SIGINT-}" ] && kill -INT $$
+[ -n "${STUB_SIGINT-}" ] && { kill -INT $PPID; kill -INT $$; }
 exit "${STUB_EXIT:-0}"
 STUB
   chmod +x "$STUBS/$agent"

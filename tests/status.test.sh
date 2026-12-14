@@ -140,6 +140,13 @@ cat >"$C/.state/sessions/hook-3.json" <<EOF
 EOF
 jq -n --arg c "$HCWD" '{session_id:"hook-3",cwd:$c,hook_event_name:"PostToolUse"}' | "$C/bin/adapters/claude-session.sh"
 HK_OLD="$(jq -r '[.version, .state, .turns, .compactions, .first_prompt, has("last_event")] | map(tostring) | join("|")' "$C/.state/sessions/hook-3.json")"
+# a late non-start event on an old-format ended record writes nothing
+cat >"$C/.state/sessions/hook-4.json" <<EOF
+{"session_id":"hook-4","cwd":"$HCWD","last_event":"SessionEnd","started_at":"$now","ended_at":"$now","end_reason":"other"}
+EOF
+cp "$C/.state/sessions/hook-4.json" "$TMP/hook-4.before"
+jq -n --arg c "$HCWD" '{session_id:"hook-4",cwd:$c,hook_event_name:"PostToolUse"}' | "$C/bin/adapters/claude-session.sh"
+HK_LATE="$(cmp -s "$C/.state/sessions/hook-4.json" "$TMP/hook-4.before" && echo same || echo changed)"
 
 # ---- two more projects for archive and clone removal ------------------------
 for p in old spare; do
@@ -220,6 +227,7 @@ hcheck "hook: idle reminder keeps state" "$HK_IDLE" "needs-you|Claude needs your
 hcheck "hook: stop waits"                "$HK_STOP" "waiting|null"
 hcheck "hook: end is not revived"        "$HK_END" "true|exited|waiting"
 hcheck "hook: old record is upgraded"     "$HK_OLD" "1|working|4|2|old start|false"
+hcheck "hook: late event on old ended record writes nothing" "$HK_LATE" "same"
 
 # ---- server actions ----------------------------------------------------------
 echo "server"
