@@ -65,7 +65,7 @@ if [ -n "$procs" ] && { [ ! -f "$file" ] || [ "$event" = "start" ]; }; then
   for _ in 1 2 3 4 5 6; do
     [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null || break
     comm="$(ps -o comm= -p "$p" 2>/dev/null)"
-    if [[ "$(basename "${comm:-x}")" =~ ^($procs)$ ]]; then
+    if [[ "$(basename -- "${comm:-x}")" =~ ^($procs)$ ]]; then
       pid="$p"; started="$(ps -o lstart= -p "$p" 2>/dev/null)"; break
     fi
     p="$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')"

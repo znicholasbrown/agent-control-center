@@ -182,4 +182,38 @@ EOF
 done
 say "opencode command shims written"
 
+# ---- Codex: hooks for EVERY registered center -----------------------------
+# Runs only when ~/.codex exists, so a machine without Codex gets nothing.
+# User entries and top-level keys other than `hooks` are kept. A failure
+# here prints one error and does not stop the rest of link.sh. Codex runs a
+# hook only after the user trusts it with /hooks. SessionEnd allows 3
+# seconds, too short for sync.sh push, so Codex gets no push hook; the next
+# session's pull and `acc run` push instead.
+CODEX_DIR="$HOME/.codex"
+CODEX_HOOKS="$CODEX_DIR/hooks.json"
+if [ -d "$CODEX_DIR" ] && command -v jq >/dev/null 2>&1; then
+  [ -f "$CODEX_HOOKS" ] || echo '{}' >"$CODEX_HOOKS"
+  ROOTS_JSON="$(for f in "$CFG/centers"/*; do [ -f "$f" ] && cat "$f"; done | jq -R . | jq -s 'unique')"
+  if jq --argjson roots "$ROOTS_JSON" '
+    def ours: tojson | test("bin/adapters/codex-pretooluse\\.sh|bin/adapters/codex-session\\.sh|bin/sync\\.sh");
+    def session_hook(t): {hooks: [{type: "command", command: (. + "/bin/adapters/codex-session.sh"), timeout: t}]};
+    .hooks //= {} |
+    .hooks.PreToolUse = ((.hooks.PreToolUse // []) | map(select(ours | not))) + [$roots[] | {
+      matcher: "Bash|apply_patch",
+      hooks: [{type: "command", command: (. + "/bin/adapters/codex-pretooluse.sh"), timeout: 10}]
+    }] |
+    .hooks.SessionStart = ((.hooks.SessionStart // []) | map(select(ours | not))) + [$roots[] | {
+      hooks: [{type: "command", command: (. + "/bin/sync.sh pull"), timeout: 30}]
+    }] + [$roots[] | session_hook(10)] |
+    .hooks.SessionEnd = ((.hooks.SessionEnd // []) | map(select(ours | not))) + [$roots[] | session_hook(3)] |
+    reduce ("UserPromptSubmit", "PostToolUse", "PermissionRequest", "Stop", "PreCompact") as $ev (.;
+      .hooks[$ev] = ((.hooks[$ev] // []) | map(select(ours | not))) + [$roots[] | session_hook(10)])
+  ' "$CODEX_HOOKS" >"$CODEX_HOOKS.tmp" 2>/dev/null && mv "$CODEX_HOOKS.tmp" "$CODEX_HOOKS"; then
+    say "Codex hooks written; run /hooks in Codex once to trust them"
+  else
+    rm -f "$CODEX_HOOKS.tmp"
+    echo "error: could not merge hooks into $CODEX_HOOKS; it is unchanged" >&2
+  fi
+fi
+
 say "done"

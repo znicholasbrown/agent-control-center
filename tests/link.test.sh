@@ -118,4 +118,43 @@ check "global opencode AGENTS.md link removed" '[ ! -e "$HOMEDIR/.config/opencod
 check "global opencode guidelines removed, others kept" \
   '[ "$(jq -c .instructions "$HOMEDIR/.config/opencode/opencode.json")" = "[\"other.md\"]" ]'
 
+# --- Codex hooks (fake HOME with a user entry; real ~/.codex is never read) --
+H="$HOMEDIR/.codex/hooks.json"
+mkdir -p "$HOMEDIR/.codex"
+cat >"$H" <<'JSON'
+{"description":"mine","hooks":{"SubagentStart":[{"hooks":[{"type":"command","command":"echo user-hook"}]}]}}
+JSON
+HOME="$HOMEDIR" "$CENTER/bin/link.sh" >/dev/null 2>&1
+cnt() {  # event command-substring
+  jq --arg ev "$1" --arg c "$2" '[.hooks[$ev][]?.hooks[]? | select(.command | contains($c))] | length' "$H"
+}
+check "codex: user hook kept" '[ "$(cnt SubagentStart "echo user-hook")" = 1 ]'
+check "codex: top-level keys kept" '[ "$(jq -r .description "$H")" = mine ]'
+check "codex: PreToolUse matcher and guard" \
+  '[ "$(jq -r "[.hooks.PreToolUse[] | select(.matcher == \"Bash|apply_patch\") | .hooks[].command | select(. == \"$CENTER/bin/adapters/codex-pretooluse.sh\")] | length" "$H")" = 1 ]'
+check "codex: SessionStart pull with timeout 30" \
+  '[ "$(jq "[.hooks.SessionStart[].hooks[] | select(.command == \"$CENTER/bin/sync.sh pull\" and .timeout == 30)] | length" "$H")" = 1 ]'
+for ev in SessionStart UserPromptSubmit PostToolUse PermissionRequest Stop PreCompact SessionEnd; do
+  check "codex: session hook on $ev" '[ "$(cnt $ev "$CENTER/bin/adapters/codex-session.sh")" = 1 ]'
+done
+check "codex: SessionEnd timeout 3" \
+  '[ "$(jq "[.hooks.SessionEnd[].hooks[] | select(.command == \"$CENTER/bin/adapters/codex-session.sh\" and .timeout == 3)] | length" "$H")" = 1 ]'
+check "codex: no sync push" '[ "$(cnt SessionEnd "sync.sh push")" = 0 ]'
+cp "$H" "$TMP/codex-once.json"
+HOME="$HOMEDIR" "$CENTER/bin/link.sh" >/dev/null 2>&1
+check "codex: second run changes nothing" 'cmp -s "$H" "$TMP/codex-once.json"'
+
+# an unparseable hooks.json stays as it is; the other sections still run
+echo '{ not json' >"$H"
+rm -f "$HOMEDIR/.config/opencode/command/dummy.md"
+out="$(HOME="$HOMEDIR" "$CENTER/bin/link.sh" 2>&1)"; rc=$?
+check "codex: bad json leaves file unchanged" '[ "$(cat "$H")" = "{ not json" ]'
+check "codex: bad json prints an error" 'grep -q "^error: .*hooks.json" <<<"$out"'
+check "codex: bad json does not stop link.sh" '[ $rc = 0 ] && [ -f "$HOMEDIR/.config/opencode/command/dummy.md" ] && grep -q "link: done" <<<"$out"'
+
+# no ~/.codex: nothing is created
+rm -rf "$HOMEDIR/.codex"
+HOME="$HOMEDIR" "$CENTER/bin/link.sh" >/dev/null 2>&1
+check "codex: no ~/.codex, nothing created" '[ ! -e "$HOMEDIR/.codex" ]'
+
 exit $fail
