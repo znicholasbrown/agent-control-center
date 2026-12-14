@@ -108,7 +108,7 @@ async function runMain(args: string[], root: string): Promise<number> {
       return 2;
     }
   }
-  const m = target && /^([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)$/.exec(target);
+  const m = target && /^([A-Za-z0-9_-][A-Za-z0-9._-]*)\/([A-Za-z0-9_-][A-Za-z0-9._-]*)$/.exec(target);
   if (!m) {
     process.stderr.write(`${usage}\n`);
     return 2;
@@ -129,8 +129,15 @@ async function runMain(args: string[], root: string): Promise<number> {
   const wt = parseFrontmatter(fs.readFileSync(handoff, "utf8")).worktree;
   let cwd = projectDir;
   if (typeof wt === "string" && wt && wt !== "none") {
-    const dir = path.join(projectDir, wt);
-    if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) cwd = dir;
+    try {
+      // Resolve symlinks, then require the folder to stay inside the project.
+      const dir = fs.realpathSync(path.join(projectDir, wt));
+      const rel = path.relative(fs.realpathSync(projectDir), dir);
+      const inside = rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+      if (inside && fs.statSync(dir).isDirectory()) cwd = dir;
+    } catch {
+      // missing folder: use the project directory
+    }
   }
   const argv = harness.start(taskPrompt(project, task, handoff), model);
   const env = { ACC_TASK: `${project}/${task}`, ACC_MODE: "interactive" };

@@ -113,6 +113,8 @@ printf -- '---\nstatus: active\nworktree: code/repo/pushed-task\n---\nBody\n' >"
 printf -- '---\nstatus: active\n---\nBody\n' >"$H1/plain.md"
 printf -- '---\nstatus: active\nworktree: none\n---\nBody\n' >"$H1/none.md"
 printf -- '---\nstatus: active\nworktree: code/repo/gone\n---\nBody\n' >"$H1/gone.md"
+mkdir -p "$C/projects/other/code/x"
+printf -- '---\nstatus: active\nworktree: ../other/code/x\n---\nBody\n' >"$H1/escape.md"
 export STUB_OUT="$TMP/stub.out"
 WT="$(cd "$C/projects/demo/code/repo/pushed-task" && pwd -P)"
 DEMO="$(cd "$C/projects/demo" && pwd -P)"
@@ -132,6 +134,12 @@ runacc demo/none
 check "acc run with worktree none starts in the project" 'grep -qx "cwd=$DEMO" "$STUB_OUT"'
 runacc demo/gone
 check "acc run with a missing worktree folder starts in the project" 'grep -qx "cwd=$DEMO" "$STUB_OUT"'
+runacc demo/escape
+check "acc run ignores a worktree outside the project" 'grep -qx "cwd=$DEMO" "$STUB_OUT"'
+runacc ../x
+check "acc run rejects a dotted project name" '[ $rc = 2 ] && [ ! -e "$STUB_OUT" ] && grep -q "usage: acc run" "$TMP/run.err"'
+runacc demo/..
+check "acc run rejects a dotted task name" '[ $rc = 2 ] && grep -q "usage: acc run" "$TMP/run.err"'
 
 runacc demo/plain --model opus-x
 check "acc run --model passes --model to claude" '[ "$(grep "^arg=" "$STUB_OUT" | head -2 | paste -sd, -)" = "arg=--model,arg=opus-x" ]'
