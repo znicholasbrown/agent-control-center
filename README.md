@@ -139,6 +139,11 @@ Run these commands in any agent session:
 | `/resume-project <task>` | Does the same, then continues that task from its handoff. |
 | `/finish-project` | Checks that no work is unpushed, records the outcome, saves lasting lessons to global memory, and deletes the project's code. |
 
+`bin/link.sh` makes these commands available in each agent CLI. It
+links them into `~/.claude/skills` for Claude Code and writes command
+files for opencode. When `~/.codex` exists, it also links them into
+`~/.agents/skills`, where Codex reads personal skills.
+
 To start work on a repository, create a worktree for the task:
 
 ```sh
