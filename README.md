@@ -145,6 +145,37 @@ To start work on a repository, create a worktree for the task:
 bin/wt-new <repo> <task-slug>
 ```
 
+### The acc command
+
+`acc` is one entry point for the commands in `bin/`. The scripts in
+`bin/` still work on their own. Run `acc help` to list the commands.
+
+| Command | What it does |
+|---|---|
+| `acc status` | Shows every task, worktree, session, and release (same as `bin/status`). |
+| `acc run <project>/<task> [--agent claude\|codex] [--model <model>] [--dry-run]` | Pulls the docs, starts the agent in the task's worktree with a prompt that points at the handoff, then pushes the docs when the agent exits. `--dry-run` prints the command and starts nothing. |
+| `acc sessions [--json] [--all]` | Lists agent sessions that have not ended, with the command that resumes each one. `--all` includes ended sessions. |
+| `acc dashboard` | Starts, stops, or inspects the status page. |
+| `acc wt new\|ls\|prune` | Creates, lists, or prunes worktrees. |
+| `acc sync pull\|push` | Pulls or pushes the control-center documents. |
+| `acc link` | Wires this center into the agent CLIs. |
+| `acc bootstrap` | Sets up a new control center. |
+| `acc branch-status` | Reports whether a task branch has merged. |
+| `acc icons` | Manages custom project icons. |
+
+Examples:
+
+```
+acc run my-project/my-task
+acc run my-project/my-task --agent codex --model gpt-5
+```
+
+`bin/link.sh` also installs a global `acc` in
+`~/.config/agent-control-center/`. It links that file into
+`~/.local/bin` when that directory exists. The global `acc` runs the
+center that contains your current directory. Outside every center it
+prints `acc: not inside a control center`.
+
 ### See the state of all work
 
 The status page answers four questions across every project: which tasks

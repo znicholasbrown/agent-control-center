@@ -92,7 +92,7 @@ function fail(usage: string, msg: string): never {
   process.exit(2);
 }
 
-async function main(argv: string[]): Promise<number> {
+export async function statusMain(argv: string[]): Promise<number> {
   const a = parseArgs(argv, ["--json", "--no-network", "--archived"], ["--root", "--project"], USAGE);
   const center = new Center(a.root || process.env.CC_ROOT || defaultRoot());
   const project: string | null = a.project || null;
@@ -106,7 +106,7 @@ async function main(argv: string[]): Promise<number> {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main(process.argv.slice(2)).then((code) => process.exit(code), (e) => {
+  statusMain(process.argv.slice(2)).then((code) => process.exit(code), (e) => {
     console.error(e?.stack || String(e));
     process.exit(1);
   });

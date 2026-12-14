@@ -14,6 +14,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Obj } from "./util.ts";
 import { readSummary } from "./summarizer.ts";
+import { readSessionRecord } from "./session-record.ts";
 import {
   attachClone, cacheAttached, cachePath, ensureCache, fetchCache, lastCacheFetch, listCaches, updateFromCache,
 } from "./git-cache.ts";
@@ -839,59 +840,48 @@ export class Center {
     const projRe = new RegExp("^" + escapeRe(path.join(this.root, "projects")) + "/([^/]+)");
     const files = listDir(sdir).filter((n) => n.endsWith(".json")).map((n) => path.join(sdir, n));
     const rows = await Promise.all(files.map(async (f): Promise<Obj | null> => {
-      let s: any;
+      let raw: unknown;
       try {
-        s = JSON.parse(readText(f));
+        raw = JSON.parse(readText(f));
       } catch {
         return null;
       }
-      if (!s || typeof s !== "object" || Array.isArray(s)) return null;
-      const last = parseTime(get(s, "last_activity")) ?? mtime(f);
+      const s = readSessionRecord(raw, stem(f));
+      if (!s) return null;
+      const last = parseTime(s.last_activity) ?? mtime(f);
       if (last !== null && last < cutoff) return null;
-      const ended = parseTime(get(s, "ended_at"));
+      const ended = parseTime(s.ended_at);
       if (ended !== null && ended < now() - ENDED_KEEP_DAYS * DAY) return null;
       let alive: boolean | null = null;
-      if (truthy(get(s, "pid"))) {
-        let pid: number | null = null;
-        try {
-          pid = pyInt(s.pid);
-        } catch {
-          pid = null;
-        }
-        if (pid !== null) { // ps exits 1 with no output for a dead pid; anything else is unknown
-          const pp = await runRaw(["ps", "-o", "lstart=", "-p", String(pid)], { timeout: 5, env: process.env, limit: gitLimit });
-          const outS = pyStrip(pp.stdout.toString("utf8"));
-          if (pp.error === null && pp.code === 0 && outS) {
-            alive = !truthy(get(s, "pid_started")) || outS === pyStrip(pyStr(s.pid_started));
-          } else if (pp.error === null && pp.code === 1 && !outS) {
-            alive = false;
-          }
+      if (s.pid !== null) {
+        const pp = await runRaw(["ps", "-o", "lstart=", "-p", String(s.pid)], { timeout: 5, env: process.env, limit: gitLimit });
+        const outS = pyStrip(pp.stdout.toString("utf8"));
+        if (pp.error === null && pp.code === 0 && outS) { // ps exits 1 with no output for a dead pid; anything else is unknown
+          alive = s.pid_started === null || outS === pyStrip(s.pid_started);
+        } else if (pp.error === null && pp.code === 1 && !outS) {
+          alive = false;
         }
       }
-      const ev = get(s, "last_event");
       let state: string;
       if (ended !== null) state = "ended";
       else if (alive === false) state = "lost";
       else if (alive === null && (last === null || last < now() - 12 * 3600)) state = "lost";
-      else if (ev === "Notification") state = "needs-you";
-      else if (ev === "Stop") state = "waiting";
-      else if (ev === "UserPromptSubmit" || ev === "PreCompact" || ev === "PostToolUse") state = "working";
-      else state = "idle";
-      const cwd = realpath(String(or(get(s, "cwd"), "")));
+      else state = s.state;
+      const cwd = realpath(s.cwd);
       const hit = wtPaths.find(([p]) => cwd === p || cwd.startsWith(p + path.sep));
       const wt = hit ? hit[1] : null;
       const m = projRe.exec(cwd);
-      const id = or(get(s, "session_id"), stem(f));
+      const id = s.session_id;
       return {
-        id, agent: "agent" in s ? s.agent : "claude",
-        state, cwd: get(s, "cwd"), project: m ? m[1] : null,
+        id, agent: s.agent, mode: s.mode, task: s.task,
+        state, cwd: s.cwd, project: m ? m[1] : null,
         worktree_id: wt ? wt.id : null,
-        started_at: get(s, "started_at"), last_activity: iso(last), ended_at: get(s, "ended_at"),
-        end_reason: get(s, "end_reason"), last_event: ev, notification: get(s, "notification"),
-        first_prompt: get(s, "first_prompt"), last_prompt: get(s, "last_prompt"),
-        title: get(s, "title"), last_message: get(s, "last_message"), summary: summaryOf(this.root, String(id)),
-        compactions: get(s, "compactions", 0), turns: get(s, "turns", 0), turn_started: get(s, "turn_started"),
-        resume: `cd ${pyStr(get(s, "cwd"))} && claude --resume ${pyStr(id)}`,
+        started_at: s.started_at, last_activity: iso(last), ended_at: s.ended_at,
+        end_reason: s.end_reason, notification: s.notification,
+        first_prompt: s.first_prompt, last_prompt: s.last_prompt,
+        title: s.title, last_message: s.last_message, summary: summaryOf(this.root, String(id)),
+        compactions: s.compactions, turns: s.turns, turn_started: s.turn_started,
+        resume: s.resume_command,
       };
     }));
     const out = rows.filter((r): r is Obj => r !== null);

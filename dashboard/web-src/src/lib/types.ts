@@ -120,7 +120,11 @@ export interface Session {
   turns: number
   /** When the current turn started (the last prompt you sent); missing in records from before. */
   turn_started?: string | null
-  resume: string
+  mode: "interactive" | "dispatched"
+  /** "project/task" when the agent was started for a task. */
+  task: string | null
+  /** Null when the agent has no resume command. */
+  resume: string | null
 }
 
 export interface Clone {

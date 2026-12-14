@@ -13,7 +13,7 @@ agent-control-center/
 ├── skills/              ← lifecycle skills (/start-project, /resume-project, /finish-project), /add-icons
 ├── memory/              ← global memory (committed, syncs via git)
 ├── templates/           ← PROJECT.md, handoff, and notes templates
-├── bin/                 ← wt-new, wt-ls, wt-prune, status, dashboard, icons, guard-path.sh, sync.sh, bootstrap.sh
+├── bin/                 ← acc (one entry point), wt-new, wt-ls, wt-prune, status, dashboard, icons, guard-path.sh, sync.sh, bootstrap.sh
 ├── dashboard/           ← status scanner and the local status page (bin/status, bin/dashboard)
 ├── icons/               ← custom project icons copied from repos (bin/icons sync; optional)
 └── projects/            ← one directory per project

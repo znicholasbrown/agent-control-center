@@ -18,8 +18,8 @@ trap cleanup EXIT
 
 mkdir -p "$C/bin/adapters" "$C/projects/demo/handoffs" "$C/projects/demo/code" "$C/dashboard"
 cp -R "$ROOT/dashboard/server" "$ROOT/dashboard/web" "$C/dashboard/"
-cp "$ROOT/bin/status" "$C/bin/status"
-cp "$ROOT/bin/adapters/claude-session.sh" "$C/bin/adapters/"
+cp "$ROOT/bin/status" "$ROOT/bin/acc" "$C/bin/"
+cp "$ROOT/bin/adapters/claude-session.sh" "$ROOT/bin/adapters/session-record.sh" "$C/bin/adapters/"
 echo "name=sandbox" >"$C/.control-center"
 cat >"$C/projects/demo/PROJECT.md" <<'EOF'
 ---
@@ -107,10 +107,46 @@ EOF
 cat >"$C/.state/sessions/dead-1.json" <<EOF
 {"session_id":"dead-1","cwd":"$C/projects/demo/code/repo/local-task","last_event":"UserPromptSubmit","last_activity":"$now","started_at":"$now","pid":999999,"pid_started":"Mon Jan  1 00:00:00 2024"}
 EOF
+cat >"$C/.state/sessions/codex-1.json" <<EOF
+{"version":1,"session_id":"codex-1","agent":"codex","mode":"interactive","task":null,"state":"needs-you","cwd":"$C/projects/demo/code/repo/pushed-task","last_activity":"$now","started_at":"$now","pid":$$,"pid_started":"$(ps -o lstart= -p $$)","resume_command":"codex resume x1"}
+EOF
 # the hook itself: a session start inside the center writes a record
 jq -n --arg c "$C/projects/demo" '{session_id:"hook-1",cwd:$c,hook_event_name:"SessionStart",source:"startup"}' \
   | "$C/bin/adapters/claude-session.sh"
 jq -n '{session_id:"out-1",cwd:"/",hook_event_name:"SessionStart"}' | "$C/bin/adapters/claude-session.sh"
+# a full Claude event sequence for one session, through the translator
+HCWD="$C/projects/demo"
+hook() {  # event, extra jq object merged into the event
+  local x="${2:-}"; [ -n "$x" ] || x='{}'
+  jq -n --arg c "$HCWD" --arg e "$1" --argjson x "$x" \
+    '{session_id:"hook-2",cwd:$c,hook_event_name:$e} + $x' | "$C/bin/adapters/claude-session.sh"
+}
+rec() { jq -r "$1" "$C/.state/sessions/hook-2.json"; }
+ACC_TASK=demo/pushed-task ACC_MODE=dispatched hook SessionStart '{"source":"startup"}'
+hook UserPromptSubmit '{"prompt":"build it"}'
+HK_START="$(rec '[.version, .agent, .state, .turns, .first_prompt, .resume_command, .task, .mode] | map(tostring) | join("|")')"
+hook Notification '{"message":"Claude needs your permission to use Bash"}'
+HK_ASK="$(rec '[.state, .notification] | join("|")')"
+hook Notification '{"notification_type":"idle_prompt","message":"Claude is waiting for your input"}'
+HK_IDLE="$(rec '[.state, .notification] | join("|")')"
+hook Stop
+HK_STOP="$(rec '[.state, .notification] | map(tostring) | join("|")')"
+hook SessionEnd '{"reason":"prompt_input_exit"}'
+hook PostToolUse
+HK_END="$(rec '[.ended_at != null, .end_reason, .state] | map(tostring) | join("|")')"
+# an old-format record (no version) for the same session is upgraded in place
+cat >"$C/.state/sessions/hook-3.json" <<EOF
+{"session_id":"hook-3","cwd":"$HCWD","last_event":"Stop","started_at":"$now","turns":4,"compactions":2,"first_prompt":"old start"}
+EOF
+jq -n --arg c "$HCWD" '{session_id:"hook-3",cwd:$c,hook_event_name:"PostToolUse"}' | "$C/bin/adapters/claude-session.sh"
+HK_OLD="$(jq -r '[.version, .state, .turns, .compactions, .first_prompt, has("last_event")] | map(tostring) | join("|")' "$C/.state/sessions/hook-3.json")"
+# a late non-start event on an old-format ended record writes nothing
+cat >"$C/.state/sessions/hook-4.json" <<EOF
+{"session_id":"hook-4","cwd":"$HCWD","last_event":"SessionEnd","started_at":"$now","ended_at":"$now","end_reason":"other"}
+EOF
+cp "$C/.state/sessions/hook-4.json" "$TMP/hook-4.before"
+jq -n --arg c "$HCWD" '{session_id:"hook-4",cwd:$c,hook_event_name:"PostToolUse"}' | "$C/bin/adapters/claude-session.sh"
+HK_LATE="$(cmp -s "$C/.state/sessions/hook-4.json" "$TMP/hook-4.before" && echo same || echo changed)"
 
 # ---- two more projects for archive and clone removal ------------------------
 for p in old spare; do
@@ -175,9 +211,23 @@ check "demo clone is in use"             ".projects[] | select(.slug == \"demo\"
 echo "sessions"
 check "live session waits on you"        ".sessions[] | select(.id == \"live-1\") | .state" waiting
 check "live session maps to worktree"    ".sessions[] | select(.id == \"live-1\") | .worktree_id" demo/repo/pushed-task
+check "v1 record keeps its state"        ".sessions[] | select(.id == \"codex-1\") | .state" needs-you
+check "v1 record keeps its agent"        ".sessions[] | select(.id == \"codex-1\") | .agent" codex
+check "v1 record keeps its resume"       ".sessions[] | select(.id == \"codex-1\") | .resume" "codex resume x1"
 check "dead session is lost"             ".sessions[] | select(.id == \"dead-1\") | .state" lost
 check "hook wrote a record"              ".sessions[] | select(.id == \"hook-1\") | .project" demo
 check "hook ignores outside sessions"    "[.sessions[] | select(.id == \"out-1\")] | length" 0
+hcheck() {  # name got expected
+  if [ "$2" = "$3" ]; then echo "  ok      $1"
+  else echo "  FAIL    $1 (expected '$3', got '$2')"; fail=1; fi
+}
+hcheck "hook writes a v1 record"         "$HK_START" "1|claude|working|1|build it|cd $HCWD && claude --resume hook-2|demo/pushed-task|dispatched"
+hcheck "hook: permission ask needs you"  "$HK_ASK" "needs-you|Claude needs your permission to use Bash"
+hcheck "hook: idle reminder keeps state" "$HK_IDLE" "needs-you|Claude needs your permission to use Bash"
+hcheck "hook: stop waits"                "$HK_STOP" "waiting|null"
+hcheck "hook: end is not revived"        "$HK_END" "true|exited|waiting"
+hcheck "hook: old record is upgraded"     "$HK_OLD" "1|working|4|2|old start|false"
+hcheck "hook: late event on old ended record writes nothing" "$HK_LATE" "same"
 
 # ---- server actions ----------------------------------------------------------
 echo "server"

@@ -97,7 +97,7 @@ const html = (t: string) => renderMarkdown(t).html
           </div>
           <div class="flex flex-wrap items-center gap-3 pl-8 text-xs text-muted-foreground">
             <IconTip :icon="Hourglass" :label="`Waiting for ${since(s.last_activity)}`" icon-class="size-3.5 text-state-cleanup-foreground">{{ ago(s.last_activity) }}</IconTip>
-            <Button size="sm" variant="outline" class="ml-auto" @click="copy(s.resume)"><Copy />Copy resume command</Button>
+            <Button v-if="s.resume" size="sm" variant="outline" class="ml-auto" @click="copy(s.resume)"><Copy />Copy resume command</Button>
           </div>
         </section>
         <section v-else-if="working" class="relative flex flex-col gap-3 overflow-hidden rounded-lg border border-state-active-foreground/30 p-5">
@@ -175,7 +175,7 @@ const html = (t: string) => renderMarkdown(t).html
             <dt class="text-xs font-medium text-muted-foreground">How much</dt>
             <dd>{{ plural(s.turns || 0, "turn") }}<template v-if="s.compactions">, {{ plural(s.compactions, "compaction") }}</template></dd>
           </div>
-          <div class="flex flex-col gap-2">
+          <div v-if="s.resume" class="flex flex-col gap-2">
             <dt class="text-xs font-medium text-muted-foreground">Resume</dt>
             <dd class="flex items-start gap-2">
               <code class="min-w-0 flex-1 rounded-md border bg-muted px-2 py-1.5 font-mono text-xs [overflow-wrap:anywhere]">{{ s.resume }}</code>
