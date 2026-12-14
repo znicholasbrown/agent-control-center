@@ -104,7 +104,7 @@ function startSplit(e: PointerEvent) {
             <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
               <StateDot :mark="SESSION[s.state].mark" :label="SESSION[s.state].label" />
               <span v-if="sessionNeeds(s)" class="min-w-0 font-medium text-foreground [overflow-wrap:anywhere]">{{ sessionNeeds(s) }}</span>
-              <Button variant="ghost" size="xs" class="ml-auto" @click="copy(s.resume)"><Copy />Copy session resume command</Button>
+              <Button v-if="s.resume" variant="ghost" size="xs" class="ml-auto" @click="copy(s.resume)"><Copy />Copy session resume command</Button>
             </div>
             <p class="mt-1 text-xs text-muted-foreground">
               Started {{ ago(s.started_at) }}, last activity {{ ago(s.last_activity) }}<template v-if="s.ended_at">, ended {{ ago(s.ended_at) }}<template v-if="END_REASON[s.end_reason ?? '']"> ({{ END_REASON[s.end_reason ?? ''] }})</template></template>.
@@ -171,7 +171,7 @@ function startSplit(e: PointerEvent) {
           <template v-if="last"><dt>Updated</dt><dd>{{ ago(last.at) }} <span class="text-muted-foreground">({{ last.what.toLowerCase() }})</span></dd></template>
         </template>
         <template #actions>
-          <Button v-if="latestSession" variant="outline" size="sm" class="bg-background" :title="`From the session active ${ago(latestSession.last_activity)}`" @click="copy(latestSession.resume)"><Copy />Copy session resume command</Button>
+          <Button v-if="latestSession?.resume" variant="outline" size="sm" class="bg-background" :title="`From the session active ${ago(latestSession.last_activity)}`" @click="copy(latestSession.resume)"><Copy />Copy session resume command</Button>
         </template>
       </WorktreeFacts>
       <template v-else>
@@ -184,7 +184,7 @@ function startSplit(e: PointerEvent) {
           </template>
           <template v-if="last"><dt>Updated</dt><dd class="min-w-0">{{ ago(last.at) }} <span class="text-muted-foreground">({{ last.what.toLowerCase() }})</span></dd></template>
         </dl>
-        <div v-if="latestSession" class="flex flex-col items-start gap-2">
+        <div v-if="latestSession?.resume" class="flex flex-col items-start gap-2">
           <Button variant="outline" size="sm" class="bg-background" :title="`From the session active ${ago(latestSession.last_activity)}`" @click="copy(latestSession.resume)"><Copy />Copy session resume command</Button>
         </div>
       </template>

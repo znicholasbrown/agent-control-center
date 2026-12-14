@@ -47,7 +47,7 @@ const task = computed(() => tasks.value.find((t) => t.task && t.sessions.include
       <RowMenu :label="`More actions for session ${s.id.slice(0, 8)}`" :items="[
         { label: 'Open details', run: () => open('session', s.id) },
         ...(task ? [{ label: 'Open task', run: () => open('task', task!.id) }] : []),
-        { label: 'Copy resume command', run: () => copy(s.resume) },
+        ...(s.resume ? [{ label: 'Copy resume command', run: () => copy(s.resume!) }] : []),
         ...(s.state !== 'working' ? [{ label: 'Remove session', danger: true, run: () => removeSessions([s]) }] : []),
       ]" />
     </template>

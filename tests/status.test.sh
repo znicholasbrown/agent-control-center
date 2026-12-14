@@ -107,6 +107,9 @@ EOF
 cat >"$C/.state/sessions/dead-1.json" <<EOF
 {"session_id":"dead-1","cwd":"$C/projects/demo/code/repo/local-task","last_event":"UserPromptSubmit","last_activity":"$now","started_at":"$now","pid":999999,"pid_started":"Mon Jan  1 00:00:00 2024"}
 EOF
+cat >"$C/.state/sessions/codex-1.json" <<EOF
+{"version":1,"session_id":"codex-1","agent":"codex","mode":"interactive","task":null,"state":"needs-you","cwd":"$C/projects/demo/code/repo/pushed-task","last_activity":"$now","started_at":"$now","pid":$$,"pid_started":"$(ps -o lstart= -p $$)","resume_command":"codex resume x1"}
+EOF
 # the hook itself: a session start inside the center writes a record
 jq -n --arg c "$C/projects/demo" '{session_id:"hook-1",cwd:$c,hook_event_name:"SessionStart",source:"startup"}' \
   | "$C/bin/adapters/claude-session.sh"
@@ -175,6 +178,9 @@ check "demo clone is in use"             ".projects[] | select(.slug == \"demo\"
 echo "sessions"
 check "live session waits on you"        ".sessions[] | select(.id == \"live-1\") | .state" waiting
 check "live session maps to worktree"    ".sessions[] | select(.id == \"live-1\") | .worktree_id" demo/repo/pushed-task
+check "v1 record keeps its state"        ".sessions[] | select(.id == \"codex-1\") | .state" needs-you
+check "v1 record keeps its agent"        ".sessions[] | select(.id == \"codex-1\") | .agent" codex
+check "v1 record keeps its resume"       ".sessions[] | select(.id == \"codex-1\") | .resume" "codex resume x1"
 check "dead session is lost"             ".sessions[] | select(.id == \"dead-1\") | .state" lost
 check "hook wrote a record"              ".sessions[] | select(.id == \"hook-1\") | .project" demo
 check "hook ignores outside sessions"    "[.sessions[] | select(.id == \"out-1\")] | length" 0

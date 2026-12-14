@@ -5,6 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Center } from "../dashboard/server/scan.ts";
+import { readSessionRecord } from "../dashboard/server/session-record.ts";
 import {
   firstLine, iso, normalizeStatus, parseFrontmatter, parseTime, pySplitLines, pyStrip, section,
 } from "../dashboard/server/util.ts";
@@ -374,4 +375,49 @@ test("parseContext splits saved messages by speaker and keeps blank lines inside
     { who: "agent", text: "Which branch?" },
   ]);
   assert.deepEqual(parseContext(""), []);
+});
+
+test("readSessionRecord reads a version 1 record", () => {
+  const rec = {
+    version: 1, session_id: "c1", agent: "codex", mode: "dispatched", task: "demo/fix",
+    state: "needs-you", cwd: "/w", transcript_path: "/t.jsonl",
+    started_at: "2026-01-01T00:00:00Z", last_activity: "2026-01-01T00:01:00Z",
+    notification: "Approve?", turns: 4, turn_started: "2026-01-01T00:00:30Z",
+    first_prompt: "a", last_prompt: "b", last_message: "c", title: "T", compactions: 2,
+    pid: 123, pid_started: "Mon Jan  1 00:00:00 2026",
+    ended_at: null, end_reason: null, start_source: "startup", resume_command: "codex resume c1",
+  };
+  assert.deepEqual(readSessionRecord(rec, "other"), rec);
+});
+
+test("readSessionRecord maps old Claude records", () => {
+  const events: Record<string, string> = {
+    Notification: "needs-you", Stop: "waiting", UserPromptSubmit: "working",
+    PreCompact: "working", PostToolUse: "working", SessionStart: "idle",
+  };
+  for (const [ev, state] of Object.entries(events)) {
+    const r = readSessionRecord({ session_id: "s1", cwd: "/w", last_event: ev }, "x")!;
+    assert.equal(r.state, state, ev);
+    assert.equal(r.agent, "claude");
+    assert.equal(r.version, 1);
+    assert.equal(r.resume_command, "cd /w && claude --resume s1");
+  }
+  const reasons: Record<string, string> = { prompt_input_exit: "exited", clear: "cleared", logout: "logged-out", whatever: "other" };
+  for (const [old, neutral] of Object.entries(reasons)) {
+    assert.equal(readSessionRecord({ session_id: "s1", end_reason: old }, "x")!.end_reason, neutral, old);
+  }
+  assert.equal(readSessionRecord({ session_id: "s1", agent: "other" }, "x")!.agent, "other");
+});
+
+test("readSessionRecord rejects junk", () => {
+  assert.equal(readSessionRecord(null, "x"), null);
+  assert.equal(readSessionRecord([], "x"), null);
+  assert.equal(readSessionRecord("text", "x"), null);
+  assert.equal(readSessionRecord({ version: 1, session_id: "s1", state: "idle" }, "x"), null);
+  assert.equal(readSessionRecord({ version: 2, session_id: "s1", agent: "codex" }, "x"), null);
+});
+
+test("readSessionRecord takes the id from the file name when missing", () => {
+  assert.equal(readSessionRecord({ cwd: "/w" }, "from-file")!.session_id, "from-file");
+  assert.equal(readSessionRecord({ version: 1, agent: "codex" }, "from-file")!.session_id, "from-file");
 });

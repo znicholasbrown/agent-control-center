@@ -40,7 +40,7 @@ const clock = useSecondClock()
 const menu = computed(() => [
   { label: "Open details", run: () => open("session", s.value.id) },
   ...(task.value ? [{ label: "Open task", run: () => open("task", task.value!.id) }] : []),
-  { label: "Copy resume command", run: () => copy(s.value.resume) },
+  ...(s.value.resume ? [{ label: "Copy resume command", run: () => copy(s.value.resume!) }] : []),
   ...(s.value.state !== "working" ? [{ label: "Remove session", danger: true, run: () => removeSessions([s.value]) }] : []),
 ])
 </script>

@@ -155,9 +155,9 @@ export function lastEvent(
   return best
 }
 
-// Claude Code's SessionEnd reasons, in words. Unknown codes are left out.
+// Why a session ended, in words. "other" says nothing.
 export const END_REASON: Record<string, string> = {
-  prompt_input_exit: "exited", clear: "cleared", logout: "logged out", other: "",
+  exited: "exited", cleared: "cleared", "logged-out": "logged out", other: "",
 }
 export const lowerFirst = (s?: string) => (s ? s.charAt(0).toLowerCase() + s.slice(1) : "")
 // A worktree's local state, only what is there: "Clean" when nothing is uncommitted or unpushed.
