@@ -2,10 +2,14 @@
 //
 //   node dashboard/server/acc.ts <root> <command> [args]
 import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { statusMain } from "./cli.ts";
+import { HARNESSES, taskPrompt } from "./harness.ts";
 import { Center } from "./scan.ts";
+import { parseFrontmatter } from "./util.ts";
 
 export interface AccCommand {
   name: string;
@@ -52,9 +56,117 @@ async function sessionsMain(args: string[], root: string): Promise<number> {
   return 0;
 }
 
+function onPath(bin: string): boolean {
+  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
+    if (!dir) continue;
+    try {
+      const p = path.join(dir, bin);
+      if (fs.statSync(p).isFile()) {
+        fs.accessSync(p, fs.constants.X_OK);
+        return true;
+      }
+    } catch {
+      // not here; try the next directory
+    }
+  }
+  return false;
+}
+
+/** Starts the harness with inherited stdio and returns its exit code (128 + signal if it was killed). */
+function spawnHarness(argv: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<number> {
+  return new Promise((resolve) => {
+    const child = spawn(argv[0], argv.slice(1), { cwd, env, stdio: "inherit" });
+    child.on("error", (e) => {
+      process.stderr.write(`acc: cannot start ${argv[0]}: ${e.message}\n`);
+      resolve(127);
+    });
+    child.on("close", (code, signal) =>
+      resolve(code ?? (signal ? 128 + (os.constants.signals[signal] ?? 0) : 1)));
+  });
+}
+
+async function runMain(args: string[], root: string): Promise<number> {
+  const usage = "usage: acc run <project>/<task> [--agent claude|codex] [--model <model>] [--dry-run]";
+  let target: string | null = null;
+  let agent = "claude";
+  let model: string | null = null;
+  let dry = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--dry-run") dry = true;
+    else if (a === "--agent" || a === "--model") {
+      const v = args[++i];
+      if (v === undefined) {
+        process.stderr.write(`${usage}\n`);
+        return 2;
+      }
+      if (a === "--agent") agent = v;
+      else model = v;
+    } else if (!a.startsWith("-") && target === null) target = a;
+    else {
+      process.stderr.write(`${usage}\n`);
+      return 2;
+    }
+  }
+  const m = target && /^([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)$/.exec(target);
+  if (!m) {
+    process.stderr.write(`${usage}\n`);
+    return 2;
+  }
+  const [, project, task] = m;
+  const rel = `projects/${project}/handoffs/${task}.md`;
+  const handoff = path.join(root, rel);
+  if (!fs.existsSync(handoff)) {
+    process.stderr.write(`acc: no handoff ${rel}\n`);
+    return 2;
+  }
+  const harness = HARNESSES[agent];
+  if (!harness) {
+    process.stderr.write(`acc: unknown agent '${agent}' (known: ${Object.keys(HARNESSES).join(", ")})\n`);
+    return 2;
+  }
+  const projectDir = path.join(root, "projects", project);
+  const wt = parseFrontmatter(fs.readFileSync(handoff, "utf8")).worktree;
+  let cwd = projectDir;
+  if (typeof wt === "string" && wt && wt !== "none") {
+    const dir = path.join(projectDir, wt);
+    if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) cwd = dir;
+  }
+  const argv = harness.start(taskPrompt(project, task, handoff), model);
+  const env = { ACC_TASK: `${project}/${task}`, ACC_MODE: "interactive" };
+  if (dry) {
+    process.stdout.write(JSON.stringify({ cwd, argv, env }, null, 1) + "\n");
+    return 0;
+  }
+  if (!onPath(harness.bin)) {
+    process.stderr.write(`acc: ${harness.name} is not installed\n`);
+    return 127;
+  }
+  if (await runScript(root, "bin/sync.sh", ["pull"]) !== 0) {
+    process.stderr.write("acc: sync pull failed; continuing with the local docs\n");
+  }
+  // The terminal sends Ctrl-C and similar signals to the harness too.
+  // Stay alive so the push below still runs.
+  const ignore = () => {};
+  process.on("SIGINT", ignore);
+  process.on("SIGTERM", ignore);
+  let code: number;
+  try {
+    code = await spawnHarness(argv, cwd, { ...process.env, ...env });
+  } finally {
+    process.off("SIGINT", ignore);
+    process.off("SIGTERM", ignore);
+  }
+  if (await runScript(root, "bin/sync.sh", ["push"]) !== 0) {
+    process.stderr.write("acc: sync push failed; run 'acc sync push' to retry\n");
+  }
+  return code;
+}
+
 export const COMMANDS: AccCommand[] = [
   { name: "help", summary: "List the commands", run: async (_a, _r) => { process.stdout.write(helpText()); return 0; } },
   { name: "status", summary: "Show every task, worktree, session, and release", run: (a, r) => statusMain(["--root", r, ...a]) },
+  { name: "run", summary: "Start an agent on a task: run <project>/<task> [--agent claude|codex] [--model m] [--dry-run]", run: runMain },
   { name: "sessions", summary: "List agent sessions that have not ended (--all, --json)", run: sessionsMain },
   { name: "dashboard", summary: "Start, stop, or inspect the status page", run: script("bin/dashboard") },
   {
