@@ -63,6 +63,24 @@ say "registered '$NAME' -> $CC_ROOT"
 cp "$CC_ROOT/bin/resolve" "$CFG/resolve"
 chmod +x "$CFG/resolve"
 
+# ---- Global acc: runs the acc of the center you are inside ------------------
+# The file is the same for every center; it asks the resolver which center
+# applies. Outside every center it prints one line and exits 1.
+cat >"$CFG/acc" <<'ACC'
+#!/bin/sh
+# Runs bin/acc of the control center that contains the current directory.
+root="$("$HOME/.config/agent-control-center/resolve" 2>/dev/null)" \
+  || { echo "acc: not inside a control center" >&2; exit 1; }
+exec "$root/bin/acc" "$@"
+ACC
+chmod +x "$CFG/acc"
+if [ -d "$HOME/.local/bin" ]; then
+  ln -sfn "$CFG/acc" "$HOME/.local/bin/acc"
+  say "acc linked into ~/.local/bin"
+else
+  say "to use acc from any directory, add $CFG to your PATH, or link $CFG/acc into a directory on it"
+fi
+
 # ---- Claude Code: no global import ----------------------------------------
 # Each center's CLAUDE.md imports its own AGENTS.md, and Claude Code loads
 # it for any session inside the center. Remove the machine-wide import that
@@ -122,7 +140,13 @@ if command -v jq >/dev/null 2>&1; then
     .permissions //= {} |
     .permissions.allow = ((.permissions.allow // []) + [
       "Bash(~/.config/agent-control-center/resolve)",
-      "Bash(~/.config/agent-control-center/resolve *)"
+      "Bash(~/.config/agent-control-center/resolve *)",
+      "Bash(acc status)",
+      "Bash(acc status *)",
+      "Bash(acc sessions)",
+      "Bash(acc sessions *)",
+      "Bash(acc wt ls)",
+      "Bash(acc wt ls *)"
     ] + [$roots[] |
       "Bash(" + . + "/bin/wt-ls)",
       "Bash(" + . + "/bin/wt-ls *)",

@@ -18,7 +18,7 @@ trap cleanup EXIT
 
 mkdir -p "$C/bin/adapters" "$C/projects/demo/handoffs" "$C/projects/demo/code" "$C/dashboard"
 cp -R "$ROOT/dashboard/server" "$ROOT/dashboard/web" "$C/dashboard/"
-cp "$ROOT/bin/status" "$C/bin/status"
+cp "$ROOT/bin/status" "$ROOT/bin/acc" "$C/bin/"
 cp "$ROOT/bin/adapters/claude-session.sh" "$ROOT/bin/adapters/session-record.sh" "$C/bin/adapters/"
 echo "name=sandbox" >"$C/.control-center"
 cat >"$C/projects/demo/PROJECT.md" <<'EOF'

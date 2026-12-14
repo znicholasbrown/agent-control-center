@@ -24,7 +24,7 @@ command -v jq >/dev/null 2>&1 || { echo "  SKIP    jq missing"; exit $fail; }
 
 CENTER="$TMP/center"
 HOMEDIR="$TMP/home"
-mkdir -p "$CENTER/bin" "$CENTER/skills/dummy" "$HOMEDIR/.claude"
+mkdir -p "$CENTER/bin" "$CENTER/skills/dummy" "$HOMEDIR/.claude" "$HOMEDIR/.local/bin"
 cp "$ROOT/bin/link.sh" "$CENTER/bin/link.sh"
 cp "$ROOT/bin/resolve" "$CENTER/bin/resolve"
 echo "name=testcenter" >"$CENTER/.control-center"
@@ -67,6 +67,9 @@ want "Bash($CENTER/bin/wt-new *)"
 want "Bash($CENTER/bin/wt-prune)"
 want "Bash($CENTER/bin/sync.sh pull)"
 want "Bash(echo preserved)"
+for r in "acc status" "acc status *" "acc sessions" "acc sessions *" "acc wt ls" "acc wt ls *"; do
+  want "Bash($r)"
+done
 
 # never allowlist the mutating forms
 for bad in "Bash($CENTER/bin/wt-prune --apply)" "Bash($CENTER/bin/wt-prune *)" \
@@ -109,6 +112,8 @@ fi
 
 # --- no default center, no machine-wide rules ------------------------------
 check() { if eval "$2"; then echo "  ok      $1"; else echo "  FAIL    $1"; fail=1; fi; }
+check "global acc file is executable" '[ -x "$HOMEDIR/.config/agent-control-center/acc" ]'
+check "acc linked into ~/.local/bin" '[ "$(readlink "$HOMEDIR/.local/bin/acc")" = "$HOMEDIR/.config/agent-control-center/acc" ]'
 check "default pointer removed" '[ ! -e "$CFGDIR/default" ]'
 check "old name for this center pruned" '[ ! -e "$CFGDIR/centers/default" ]'
 check "center registered under its name" '[ "$(cat "$CFGDIR/centers/testcenter")" = "$CENTER" ]'
