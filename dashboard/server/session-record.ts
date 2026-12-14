@@ -20,6 +20,10 @@ export interface SessionRecord {
   resume_command: string | null;
 }
 
+// Quotes a folder for a shell command only when it needs it, so that plain
+// paths stay readable. Matches the adapters' jq filter.
+const shArg = (s: string): string => (/^[A-Za-z0-9_./+-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
+
 const STATES: readonly string[] = ["working", "needs-you", "waiting", "idle"];
 const END_REASONS: readonly string[] = ["exited", "cleared", "logged-out", "other"];
 
@@ -55,7 +59,7 @@ export function readSessionRecord(raw: unknown, fallbackId: string): SessionReco
     state = OLD_STATE[String(r.last_event)] ?? "idle";
     const er = str(r.end_reason);
     endReason = er === null ? null : OLD_END[er] ?? "other";
-    resume = `cd ${pyStr(r.cwd ?? null)} && claude --resume ${pyStr(id)}`;
+    resume = `cd ${shArg(pyStr(r.cwd ?? null))} && claude --resume ${pyStr(id)}`;
   } else {
     agent = str(r.agent);
     if (agent === null) return null;

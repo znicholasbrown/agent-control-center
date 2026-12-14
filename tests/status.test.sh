@@ -147,6 +147,24 @@ EOF
 cp "$C/.state/sessions/hook-4.json" "$TMP/hook-4.before"
 jq -n --arg c "$HCWD" '{session_id:"hook-4",cwd:$c,hook_event_name:"PostToolUse"}' | "$C/bin/adapters/claude-session.sh"
 HK_LATE="$(cmp -s "$C/.state/sessions/hook-4.json" "$TMP/hook-4.before" && echo same || echo changed)"
+# an old record upgraded by an event that keeps the state shows its old state
+cat >"$C/.state/sessions/hook-5.json" <<EOF
+{"session_id":"hook-5","cwd":"$HCWD","last_event":"Stop","started_at":"$now"}
+EOF
+jq -n --arg c "$HCWD" '{session_id:"hook-5",cwd:$c,hook_event_name:"Notification",notification_type:"idle_prompt",message:"waiting"}' \
+  | "$C/bin/adapters/claude-session.sh"
+HK_OLDSTATE="$(jq -r '[.version, .state] | map(tostring) | join("|")' "$C/.state/sessions/hook-5.json")"
+# a resume without ACC_TASK keeps the task; the mode follows the new start
+hook SessionStart '{"source":"resume"}'
+HK_RESUME="$(rec '[.task, .mode, .ended_at] | map(tostring) | join("|")')"
+# the agent process start time has no trailing padding
+jq -n --arg c "$HCWD" '{agent:"claude",session_id:"hook-6",cwd:$c,event:"start"}' \
+  | "$C/bin/adapters/session-record.sh" --procs 'bash' --from $$
+HK_PID="$(jq -r --argjson p $$ '(.pid_started | test("^\\S.*\\S$")) and (.pid == $p)' "$C/.state/sessions/hook-6.json")"
+# a folder with a space is quoted in the resume command
+jq -n --arg c "$HCWD/my dir" '{session_id:"hook-7",cwd:$c,hook_event_name:"SessionStart",source:"startup"}' \
+  | "$C/bin/adapters/claude-session.sh"
+HK_QUOTE="$(jq -r .resume_command "$C/.state/sessions/hook-7.json")"
 
 # ---- two more projects for archive and clone removal ------------------------
 for p in old spare; do
@@ -228,6 +246,10 @@ hcheck "hook: stop waits"                "$HK_STOP" "waiting|null"
 hcheck "hook: end is not revived"        "$HK_END" "true|exited|waiting"
 hcheck "hook: old record is upgraded"     "$HK_OLD" "1|working|4|2|old start|false"
 hcheck "hook: late event on old ended record writes nothing" "$HK_LATE" "same"
+hcheck "hook: upgraded old record keeps its state" "$HK_OLDSTATE" "1|waiting"
+hcheck "hook: resume without ACC_TASK keeps the task" "$HK_RESUME" "demo/pushed-task|interactive|null"
+hcheck "hook: pid_started has no padding" "$HK_PID" "true"
+hcheck "hook: folder with a space is quoted" "$HK_QUOTE" "cd '$HCWD/my dir' && claude --resume hook-7"
 
 # ---- server actions ----------------------------------------------------------
 echo "server"

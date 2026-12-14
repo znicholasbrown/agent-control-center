@@ -18,7 +18,8 @@
 #   from a dead one even after the pid is reused.
 #
 # Environment: ACC_TASK ("project/task") and ACC_MODE (interactive or
-# dispatched) set `task` and `mode` when the record is created or on `start`.
+# dispatched) set `task` and `mode` when the record is created or on `start`;
+# an empty ACC_TASK on `start` keeps the task the record already has.
 # ACC_SUMMARIZER set means the status page's summarizer is running: that run
 # is not a session to record.
 #
@@ -66,7 +67,7 @@ if [ -n "$procs" ] && { [ ! -f "$file" ] || [ "$event" = "start" ]; }; then
     [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null || break
     comm="$(ps -o comm= -p "$p" 2>/dev/null)"
     if [[ "$(basename -- "${comm:-x}")" =~ ^($procs)$ ]]; then
-      pid="$p"; started="$(ps -o lstart= -p "$p" 2>/dev/null)"; break
+      pid="$p"; started="$(ps -o lstart= -p "$p" 2>/dev/null | sed 's/[[:space:]]*$//')"; break
     fi
     p="$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')"
   done
@@ -100,7 +101,10 @@ jq --argjson prev "$prev" \
      | if (.version // null) == 1 or length == 0 then . else
          {started_at, turns, turn_started, first_prompt, last_prompt, last_message,
           title, compactions, pid, pid_started, ended_at, end_reason, start_source,
-          notification, transcript_path}
+          notification, transcript_path,
+          # The old hook kept the last Claude Code event name, not a state.
+          state: ({Notification: "needs-you", Stop: "waiting", UserPromptSubmit: "working",
+                   PreCompact: "working", PostToolUse: "working"}[.last_event // ""])}
          | with_entries(select(.value != null))
        end)
   # A late event after the session ended must not revive it; only a start does.
@@ -114,7 +118,8 @@ jq --argjson prev "$prev" \
   | .started_at //= $now
   | .last_activity = $now
   | (if $event == "start" or .mode == null
-     then .mode = $mode | .task = (if $task == "" then null else $task end)
+     # A resume without ACC_TASK keeps the task the session already had.
+     then .mode = $mode | .task = (if $task == "" then .task else $task end)
      else . end)
   | (if $pid != "" then .pid = ($pid | tonumber) | .pid_started = $started
      elif $event == "start" then .pid = null | .pid_started = null

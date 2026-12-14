@@ -97,7 +97,7 @@ for agent in claude codex; do
   echo "task=${ACC_TASK-}"
   echo "mode=${ACC_MODE-}"
 } >"$STUB_OUT"
-[ -n "${STUB_SIGINT-}" ] && { kill -INT $PPID; kill -INT $$; }
+[ -n "${STUB_SIGNAL-}" ] && { kill -"$STUB_SIGNAL" $PPID; kill -"$STUB_SIGNAL" $$; }
 exit "${STUB_EXIT:-0}"
 STUB
   chmod +x "$STUBS/$agent"
@@ -149,9 +149,14 @@ check "acc run --agent codex runs codex -m" '[ "$(grep "^arg=" "$STUB_OUT" | pas
 STUB_EXIT=3 runacc demo/plain
 check "acc run returns the harness exit code" '[ $rc = 3 ]'
 check "acc run still pushes after a failing harness" '[ "$(tail -1 "$TMP/sync.log")" = push ]'
-STUB_SIGINT=1 runacc demo/plain
-check "acc run survives SIGINT and exits 130" '[ $rc = 130 ]'
-check "acc run pushes after SIGINT" '[ "$(tail -1 "$TMP/sync.log")" = push ]'
+# The signal reaches acc (the stub's parent) and the harness, as a terminal
+# sends it to the whole process group.
+for sig in INT:130 TERM:143 HUP:129; do
+  rm -f "$TMP/sync.log"
+  STUB_SIGNAL="${sig%:*}" runacc demo/plain
+  check "acc run survives SIG${sig%:*} and exits ${sig#*:}" '[ $rc = "${sig#*:}" ]'
+  check "acc run pushes after SIG${sig%:*}" '[ "$(tail -1 "$TMP/sync.log")" = push ]'
+done
 
 SYNC_EXIT=1 runacc demo/plain
 check "acc run continues when pull fails" '[ $rc = 0 ] && [ -f "$STUB_OUT" ]'
@@ -194,5 +199,13 @@ check "global acc outside a center exits 1" '[ $rc = 1 ]'
 check "global acc outside a center message" '[ "$out" = "acc: not inside a control center" ]'
 out="$(cd "$C/projects/demo" && HOME="$H" "$G" help 2>&1)"; rc=$?
 check "global acc inside a center runs it" '[ $rc = 0 ] && grep -qw sessions <<<"$out"'
+# a center from before acc: one clear line, not a shell exec error
+OLD="$TMP/old-center"
+mkdir -p "$OLD/projects"
+echo "name=old" >"$OLD/.control-center"
+echo "$OLD" >"$H/.config/agent-control-center/centers/old"
+out="$(cd "$OLD/projects" && HOME="$H" "$G" help 2>&1)"; rc=$?
+check "global acc in a center without bin/acc exits 1" '[ $rc = 1 ]'
+check "global acc in a center without bin/acc message" '[ "$out" = "acc: $OLD has no bin/acc; update it from the template to use acc" ]'
 
 exit $fail

@@ -174,7 +174,7 @@ async function runMain(args: string[], root: string): Promise<number> {
 
 export const COMMANDS: AccCommand[] = [
   { name: "help", summary: "List the commands", run: async (_a, _r) => { process.stdout.write(helpText()); return 0; } },
-  { name: "status", summary: "Show every task, worktree, session, and release", run: (a, r) => statusMain(["--root", r, ...a]) },
+  { name: "status", summary: "Show every task, worktree, session, and release", run: (a, r) => statusMain(["--root", r, ...a], "acc status") },
   { name: "run", summary: "Start an agent on a task: run <project>/<task> [--agent claude|codex] [--model m] [--dry-run]", run: runMain },
   { name: "sessions", summary: "List agent sessions that have not ended (--all, --json)", run: sessionsMain },
   { name: "dashboard", summary: "Start, stop, or inspect the status page", run: script("bin/dashboard") },

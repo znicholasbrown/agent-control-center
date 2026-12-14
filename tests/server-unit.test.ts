@@ -407,6 +407,8 @@ test("readSessionRecord maps old Claude records", () => {
     assert.equal(readSessionRecord({ session_id: "s1", end_reason: old }, "x")!.end_reason, neutral, old);
   }
   assert.equal(readSessionRecord({ session_id: "s1", agent: "other" }, "x")!.agent, "other");
+  assert.equal(readSessionRecord({ session_id: "s1", cwd: "/my dir/it's" }, "x")!.resume_command,
+    "cd '/my dir/it'\\''s' && claude --resume s1");
 });
 
 test("readSessionRecord rejects junk", () => {

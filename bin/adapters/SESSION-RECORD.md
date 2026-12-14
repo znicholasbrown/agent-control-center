@@ -16,7 +16,7 @@ The shared writer fills each field that the adapter does not set.
 | `session_id` | string | The agent's own session id. Also the file name. | adapter |
 | `agent` | string | Agent name, for example `claude` or `codex`. Required. | adapter |
 | `mode` | `interactive` or `dispatched` | How the session started. Default `interactive`. | adapter |
-| `task` | string or null | `project/task` when the session runs for a task. | adapter |
+| `task` | string or null | `project/task` when the session runs for a task. A resume without `ACC_TASK` keeps it. | adapter |
 | `state` | state | Current state (see "State rules"). | shared writer |
 | `cwd` | string | Working directory of the session. | adapter |
 | `transcript_path` | string or null | Path of the agent's transcript file. | adapter |
@@ -31,11 +31,11 @@ The shared writer fills each field that the adapter does not set.
 | `title` | string or null | The agent's own name for the session. | adapter |
 | `compactions` | number | Count of context compactions. | shared writer |
 | `pid` | number or null | Process id of the agent. | adapter |
-| `pid_started` | string or null | Start time of that process (`ps -o lstart=`), to detect pid reuse. | adapter |
+| `pid_started` | string or null | Start time of that process (`ps -o lstart=`, trailing spaces removed), to detect pid reuse. | adapter |
 | `ended_at` | ISO time or null | Set when the session ends. | shared writer |
 | `end_reason` | end reason or null | Why the session ended. | adapter |
 | `start_source` | string or null | How the session started, for example `startup` or `resume`. | adapter |
-| `resume_command` | string or null | Shell command that resumes the session. Null when the agent has none. | adapter |
+| `resume_command` | string or null | Shell command that resumes the session. The folder is shell-quoted when it holds characters other than letters, digits, and `_./+-`. Null when the agent has none. | adapter |
 
 ## State rules
 
@@ -78,7 +78,8 @@ server maps it when it reads the file:
   `working`, and anything else is `idle`.
 - `end_reason` becomes `exited` (`prompt_input_exit`), `cleared`
   (`clear`), `logged-out` (`logout`), or `other`.
-- `resume_command` is `cd <cwd> && claude --resume <session_id>`.
+- `resume_command` is `cd <cwd> && claude --resume <session_id>`, with the
+  folder quoted as for version 1.
 
 A record with a `version` other than `1`, or a version 1 record with no
 `agent`, is ignored.

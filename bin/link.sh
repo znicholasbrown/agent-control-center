@@ -71,6 +71,8 @@ cat >"$CFG/acc" <<'ACC'
 # Runs bin/acc of the control center that contains the current directory.
 root="$("$HOME/.config/agent-control-center/resolve" 2>/dev/null)" \
   || { echo "acc: not inside a control center" >&2; exit 1; }
+[ -x "$root/bin/acc" ] \
+  || { echo "acc: $root has no bin/acc; update it from the template to use acc" >&2; exit 1; }
 exec "$root/bin/acc" "$@"
 ACC
 chmod +x "$CFG/acc"

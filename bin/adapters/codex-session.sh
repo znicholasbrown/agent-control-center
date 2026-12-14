@@ -33,7 +33,7 @@ input="$(cat)"
       message: (if $k == "stop" then .last_assistant_message else null end),
       source: .source, transcript_path: .transcript_path,
       reason: "other",
-      resume_command: ("cd " + (.cwd // "") + " && codex resume " + (.session_id // ""))})
+      resume_command: ("cd " + ((.cwd // "") | (if test("^[A-Za-z0-9_./+-]+$") then . else @sh end)) + " && codex resume " + (.session_id // ""))})
   | if type == "array" then @tsv else tojson end
 ' <<<"$input" 2>/dev/null)
 [ -n "$sid" ] && [ -n "$kind" ] || exit 0
