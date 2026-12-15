@@ -453,18 +453,29 @@ function parseAll(harness: string, name: string) {
 test("turn commands match the documented argv", () => {
   const c = HARNESSES.claude;
   assert.deepEqual(c.firstTurn("hi", null, "d1"),
-    ["claude", "-p", "--session-id", "d1", "--permission-mode", "auto", "--output-format", "stream-json", "--verbose", "hi"]);
+    ["claude", "-p", "--session-id", "d1", "--permission-mode", "auto", "--output-format", "stream-json", "--verbose", "--", "hi"]);
   assert.deepEqual(c.firstTurn("hi", "m", "d1"),
-    ["claude", "-p", "--session-id", "d1", "--permission-mode", "auto", "--output-format", "stream-json", "--verbose", "--model", "m", "hi"]);
+    ["claude", "-p", "--session-id", "d1", "--permission-mode", "auto", "--output-format", "stream-json", "--verbose", "--model", "m", "--", "hi"]);
   assert.deepEqual(c.nextTurn("s1", "more", null),
-    ["claude", "-p", "--resume", "s1", "--permission-mode", "auto", "--output-format", "stream-json", "--verbose", "more"]);
+    ["claude", "-p", "--resume", "s1", "--permission-mode", "auto", "--output-format", "stream-json", "--verbose", "--", "more"]);
   assert.deepEqual(c.nextTurn("s1", "more", "m"),
-    ["claude", "-p", "--resume", "s1", "--permission-mode", "auto", "--output-format", "stream-json", "--verbose", "--model", "m", "more"]);
+    ["claude", "-p", "--resume", "s1", "--permission-mode", "auto", "--output-format", "stream-json", "--verbose", "--model", "m", "--", "more"]);
   const x = HARNESSES.codex;
-  assert.deepEqual(x.firstTurn("hi", null, "d1"), ["codex", "exec", "--json", "--approve-for-me", "hi"]);
-  assert.deepEqual(x.firstTurn("hi", "m", "d1"), ["codex", "exec", "--json", "--approve-for-me", "-m", "m", "hi"]);
-  assert.deepEqual(x.nextTurn("s1", "more", null), ["codex", "exec", "--json", "--approve-for-me", "resume", "s1", "more"]);
-  assert.deepEqual(x.nextTurn("s1", "more", "m"), ["codex", "exec", "--json", "--approve-for-me", "-m", "m", "resume", "s1", "more"]);
+  assert.deepEqual(x.firstTurn("hi", null, "d1"), ["codex", "exec", "--json", "--approve-for-me", "--", "hi"]);
+  assert.deepEqual(x.firstTurn("hi", "m", "d1"), ["codex", "exec", "--json", "--approve-for-me", "-m", "m", "--", "hi"]);
+  assert.deepEqual(x.nextTurn("s1", "more", null), ["codex", "exec", "--json", "--approve-for-me", "resume", "s1", "--", "more"]);
+  assert.deepEqual(x.nextTurn("s1", "more", "m"), ["codex", "exec", "--json", "--approve-for-me", "-m", "m", "resume", "s1", "--", "more"]);
+});
+
+test("a message that starts with a dash comes after --, so no harness reads it as an option", () => {
+  for (const h of Object.values(HARNESSES)) {
+    for (const argv of [h.firstTurn("- fix the tests", null, "d1"), h.nextTurn("s1", "--help me", "m")]) {
+      const text = argv[argv.length - 1];
+      assert.match(text, /^-/);
+      assert.equal(argv[argv.length - 2], "--", `${h.name}: ${JSON.stringify(argv)}`);
+      assert.equal(argv.indexOf("--"), argv.length - 2);
+    }
+  }
 });
 
 test("claude parser reads the recorded turn", () => {

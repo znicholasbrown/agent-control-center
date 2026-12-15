@@ -124,7 +124,7 @@ check "items are user, tool, agent, turn_end" '[ "$(types "$id")" = "user,tool,a
 check "user item text is the message" '[ "$(jq -r "select(.type==\"user\").text" "$DD/$id/turns.jsonl")" = hello ]'
 check "items carry a time" '[ "$(jq -r "select(.at == null) | .type" "$DD/$id/turns.jsonl")" = "" ]'
 check "turn_end ok with tokens" 'jq -e "select(.type==\"turn_end\") | .ok == true and .exit_code == 0 and .tokens.output == 95" "$DD/$id/turns.jsonl" >/dev/null'
-want="$(jq -nc --arg id "$id" --arg p "$PROMPT"$'\n\nhello' '["-p","--session-id",$id,"--permission-mode","auto","--output-format","stream-json","--verbose",$p]')"
+want="$(jq -nc --arg id "$id" --arg p "$PROMPT"$'\n\nhello' '["-p","--session-id",$id,"--permission-mode","auto","--output-format","stream-json","--verbose","--",$p]')"
 check "stub argv is the first-turn line" '[ "$(jq -c .argv "$STUB_LOG")" = "$want" ]'
 check "harness runs in the project folder" '[ "$(jq -r .cwd "$STUB_LOG")" = "$DEMO" ]'
 check "env has ACC_MODE=dispatched and ACC_TASK" '[ "$(jq -r "[.mode,.task]|join(\",\")" "$STUB_LOG")" = "dispatched,demo/t1" ]'
@@ -138,9 +138,13 @@ first="$id"
 reset
 disp --id "$first" --wait "go on"
 check "--id prints the same id" '[ $rc = 0 ] && [ "$id" = "$first" ]'
-want="$(jq -nc --arg id "$first" '["-p","--resume",$id,"--permission-mode","auto","--output-format","stream-json","--verbose","go on"]')"
+want="$(jq -nc --arg id "$first" '["-p","--resume",$id,"--permission-mode","auto","--output-format","stream-json","--verbose","--","go on"]')"
 check "later Claude turn uses --resume" '[ "$(jq -c .argv "$STUB_LOG")" = "$want" ]'
 check "later turn appends user go on" '[ "$(jq -r "select(.type==\"user\").text" "$DD/$id/turns.jsonl" | tail -1)" = "go on" ]'
+reset
+disp --id "$first" --wait -- "- fix the tests"
+check "a message that starts with a dash: --wait exits 0" '[ $rc = 0 ]'
+check "a message that starts with a dash follows --" '[ "$(jq -c ".argv[-2:]" "$STUB_LOG")" = "[\"--\",\"- fix the tests\"]" ]'
 
 # --- no message --------------------------------------------------------------------
 reset
@@ -152,20 +156,20 @@ check "no message: prompt is the task prompt only" '[ "$(jq -r ".argv[-1]" "$STU
 # --- model --------------------------------------------------------------------------
 reset
 disp demo/t1 --model opus-x --wait hi
-check "--model goes before the prompt" '[ "$(jq -c ".argv[-3:-1]" "$STUB_LOG")" = "[\"--model\",\"opus-x\"]" ]'
+check "--model goes before the prompt" '[ "$(jq -c ".argv[-4:-2]" "$STUB_LOG")" = "[\"--model\",\"opus-x\"]" ]'
 
 # --- Codex -------------------------------------------------------------------------
 reset
 disp demo/t1 --agent codex --wait hello
 check "codex first turn exits 0" '[ $rc = 0 ]'
 check "codex meta session_id is the thread id" '[ "$(jq -r .session_id "$DD/$id/meta.json")" = 01a2771f-5993-75b3-ace7-616e0f506fd2 ]'
-want="$(jq -nc --arg p "$PROMPT"$'\n\nhello' '["exec","--json","--approve-for-me",$p]')"
+want="$(jq -nc --arg p "$PROMPT"$'\n\nhello' '["exec","--json","--approve-for-me","--",$p]')"
 check "codex first-turn argv" '[ "$(jq -c .argv "$STUB_LOG")" = "$want" ]'
 check "codex items" '[ "$(types "$id")" = "user,agent,tool,agent,turn_end" ]'
 codex_id="$id"
 reset
 disp --id "$codex_id" --wait again
-want='["exec","--json","--approve-for-me","resume","01a2771f-5993-75b3-ace7-616e0f506fd2","again"]'
+want='["exec","--json","--approve-for-me","resume","01a2771f-5993-75b3-ace7-616e0f506fd2","--","again"]'
 check "codex later turn resumes the thread" '[ $rc = 0 ] && [ "$(jq -c .argv "$STUB_LOG")" = "$want" ]'
 check "codex second turn_end ok" '[ "$(jq -r "select(.type==\"turn_end\").ok" "$DD/$id/turns.jsonl" | paste -sd, -)" = "true,true" ]'
 
@@ -240,7 +244,7 @@ check "the stopped turn pushed" '[ "$(tail -1 "$TMP/sync.log")" = push ]'
 check "--stop exits 1 when no turn runs" '[ $rc = 1 ]'
 reset
 disp --id "$stop" --wait more
-want="$(jq -nc --arg id "$stop" '["-p","--resume",$id,"--permission-mode","auto","--output-format","stream-json","--verbose","more"]')"
+want="$(jq -nc --arg id "$stop" '["-p","--resume",$id,"--permission-mode","auto","--output-format","stream-json","--verbose","--","more"]')"
 check "after a stopped first Claude turn, --id resumes the session" '[ $rc = 0 ] && [ "$(jq -c .argv "$STUB_LOG")" = "$want" ]'
 
 # --- stop a Codex first turn after the thread id arrived -----------------------------------
@@ -255,7 +259,7 @@ check "stopped Codex turn keeps the thread id" '[ "$(jq -r .session_id "$DD/$cst
 check "stopped Codex turn ends with stopped" '[ "$(jq -r .type "$DD/$cstop/turns.jsonl" | tail -1)" = stopped ]'
 reset
 disp --id "$cstop" --wait more
-want='["exec","--json","--approve-for-me","resume","01a2771f-5993-75b3-ace7-616e0f506fd2","more"]'
+want='["exec","--json","--approve-for-me","resume","01a2771f-5993-75b3-ace7-616e0f506fd2","--","more"]'
 check "after a stopped Codex turn, --id resumes the thread" '[ $rc = 0 ] && [ "$(jq -c .argv "$STUB_LOG")" = "$want" ]'
 
 # --- failure ------------------------------------------------------------------------------

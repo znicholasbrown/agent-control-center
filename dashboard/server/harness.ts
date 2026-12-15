@@ -9,7 +9,8 @@ export interface Harness {
   bin: string;
   // Interactive start, used by `acc run`.
   start(prompt: string, model: string | null): string[];
-  // Headless turns, used by `acc dispatch`.
+  // Headless turns, used by `acc dispatch`. The prompt or message comes
+  // after "--", so that a text that starts with "-" is not read as an option.
   firstTurn(prompt: string, model: string | null, dispatchId: string): string[];
   nextTurn(sessionId: string, message: string, model: string | null): string[];
   // Reads one output line of a headless turn. Never throws.
@@ -147,11 +148,11 @@ export const HARNESSES: Record<string, Harness> = {
     start: (prompt, model) => ["claude", ...(model ? ["--model", model] : []), prompt],
     firstTurn: (prompt, model, dispatchId) => [
       "claude", "-p", "--session-id", dispatchId, "--permission-mode", "auto",
-      "--output-format", "stream-json", "--verbose", ...(model ? ["--model", model] : []), prompt,
+      "--output-format", "stream-json", "--verbose", ...(model ? ["--model", model] : []), "--", prompt,
     ],
     nextTurn: (sessionId, message, model) => [
       "claude", "-p", "--resume", sessionId, "--permission-mode", "auto",
-      "--output-format", "stream-json", "--verbose", ...(model ? ["--model", model] : []), message,
+      "--output-format", "stream-json", "--verbose", ...(model ? ["--model", model] : []), "--", message,
     ],
     parseLine: parseClaude,
   },
@@ -160,11 +161,11 @@ export const HARNESSES: Record<string, Harness> = {
     bin: "codex",
     start: (prompt, model) => ["codex", ...(model ? ["-m", model] : []), prompt],
     firstTurn: (prompt, model) => [
-      "codex", "exec", "--json", "--approve-for-me", ...(model ? ["-m", model] : []), prompt,
+      "codex", "exec", "--json", "--approve-for-me", ...(model ? ["-m", model] : []), "--", prompt,
     ],
     nextTurn: (sessionId, message, model) => [
       "codex", "exec", "--json", "--approve-for-me", ...(model ? ["-m", model] : []),
-      "resume", sessionId, message,
+      "resume", sessionId, "--", message,
     ],
     parseLine: parseCodex,
   },
