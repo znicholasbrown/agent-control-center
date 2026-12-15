@@ -1105,17 +1105,29 @@ test("migrateDispatches from two processes makes one chat per task", async () =>
   const go = path.join(root, "go");
   const code = (n: number) => `import(${JSON.stringify(mod)}).then(({ migrateDispatches }) => {
     require("node:fs").writeFileSync(${JSON.stringify(path.join(root, `ready${n}`))}, "");
-    while (!require("node:fs").existsSync(${JSON.stringify(go)})) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1);
+    const until = Date.now() + 10000;
+    while (!require("node:fs").existsSync(${JSON.stringify(go)})) {
+      if (Date.now() > until) process.exit(3);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1);
+    }
     process.stdout.write(String(migrateDispatches(${JSON.stringify(root)})));
   });`;
+  let exited = false;
   const run = (n: number) => new Promise<{ code: number | null; out: string }>((res) => {
     const c = spawn("node", ["-e", code(n)], { stdio: ["ignore", "pipe", "inherit"] });
     let out = "";
     c.stdout.on("data", (d) => (out += d));
-    c.on("close", (code) => res({ code, out }));
+    c.on("close", (exitCode) => {
+      exited = true;
+      res({ code: exitCode, out });
+    });
   });
   const both = Promise.all([run(1), run(2)]);
+  // Fail, instead of hanging, when a child exits before it is ready or never gets ready.
+  const deadline = Date.now() + 10000;
   while (!fs.existsSync(path.join(root, "ready1")) || !fs.existsSync(path.join(root, "ready2"))) {
+    if (exited) assert.fail("a child exited before it was ready");
+    if (Date.now() > deadline) assert.fail("the children were not ready after 10 seconds");
     await new Promise((r) => setTimeout(r, 5));
   }
   fs.writeFileSync(go, "");
