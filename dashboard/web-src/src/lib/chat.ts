@@ -251,3 +251,66 @@ export function pendingTaskStep(hasRow: boolean, project: string, autoProject: s
   if (project !== autoProject) return "drop"
   return hasRow ? "apply" : "wait"
 }
+
+/** A model the picker offers: its id (passed to the harness) and the name it shows. */
+export interface ModelChoice { id: string; name: string }
+
+/**
+ * The models the picker lists for one harness, each once: the ones used in
+ * this chat (newest first), then the harness's catalog, then the names you
+ * typed before. A used or typed id that the catalog knows takes its name.
+ */
+export function modelChoices(catalog: ModelChoice[], used: string[], typed: string[]): { used: ModelChoice[]; catalog: ModelChoice[]; typed: ModelChoice[] } {
+  const known = new Map(catalog.map((m) => [m.id, m]))
+  const seen = new Set<string>()
+  const take = (ids: string[]) => ids.filter((id) => id && !seen.has(id) && seen.add(id)).map((id) => known.get(id) ?? { id, name: id })
+  const u = take(used)
+  const c = take(catalog.map((m) => m.id))
+  return { used: u, catalog: c, typed: take(typed) }
+}
+
+/** The name the picker shows for a model id: the catalog's name, else the id. */
+export function modelLabel(catalog: ModelChoice[], id: string): string {
+  return catalog.find((m) => m.id === id)?.name ?? id
+}
+
+const IMAGE_REF = /\[Image #(\d+)\]/g
+
+/** The image numbers a draft refers to, in order, each once. */
+export function imageRefs(text: string): number[] {
+  return [...new Set([...text.matchAll(IMAGE_REF)].map((m) => Number(m[1])))]
+}
+
+/** The draft without its references to image n, and without the spaces they leave behind. */
+export function dropImageRef(text: string, n: number): string {
+  // At the start of a line the space after it goes; elsewhere the space before it.
+  const t = `\\[Image #${n}\\]`
+  return text.replace(new RegExp(`^${t}[ \\t]?|[ \\t]?${t}`, "gm"), "")
+}
+
+/** The text with "[Image #n]" put in at the cursor, with a space before it where it needs one and a space after it. */
+export function insertImageRef(text: string, at: number, n: number): { text: string; caret: number } {
+  const before = text.slice(0, at), after = text.slice(at)
+  // A space always follows, so text typed next stays apart from the reference.
+  const token = `${before && !/\s$/.test(before) ? " " : ""}[Image #${n}]${/^\s/.test(after) ? "" : " "}`
+  return { text: before + token + after, caret: before.length + token.length }
+}
+
+const IMAGE_LINE = /^\[Image #(\d+)\]: (.*\/([0-9a-f]{64}\.(?:png|jpg|gif|webp)))$/
+
+/**
+ * A sent message split into its text and the images the server named at its
+ * end (server chat-images.ts: one "[Image #n]: <path>" line each).
+ */
+export function splitImages(text: string): { text: string; images: { n: number; name: string }[] } {
+  const lines = text.split("\n")
+  const images: { n: number; name: string }[] = []
+  while (lines.length) {
+    const m = IMAGE_LINE.exec(lines[lines.length - 1])
+    if (!m) break
+    images.unshift({ n: Number(m[1]), name: m[3] })
+    lines.pop()
+  }
+  if (!images.length) return { text, images }
+  return { text: lines.join("\n").replace(/\s+$/, ""), images }
+}

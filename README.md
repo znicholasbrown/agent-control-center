@@ -205,7 +205,23 @@ starts a chat with that task attached. The session panel of a
 dispatched session links to its chat (`Open chat`). A chat page shows
 the conversation, a `Stop` button while a turn runs, a `Show` filter
 for one harness, and the message box with a harness and model picker.
-Next to it is a panel with these tabs:
+The model picker lists the models each harness keeps in its local
+catalog (`~/.claude/cache/model-catalog/` for Claude Code,
+`~/.codex/models_cache.json` for Codex) and the models used in the
+chat. To use a model that is not listed, type its name and pick
+`Use <name>`; the picker then keeps that name for the harness.
+
+To add an image to a message, paste it into the message box. The
+control center stores the image in
+`${XDG_DATA_HOME:-~/.local/share}/agent-control-center/chat-images/`
+(set `ACC_IMAGE_DIR` to change the folder) and puts `[Image #n]` in the
+text at the cursor. A preview of each image shows under the text.
+Remove a preview, or delete every `[Image #n]` from the text, to remove
+the image. When you send, the message ends with one line per image
+with its file path, and the agent opens each file with its file tools.
+
+Next to the conversation is a panel with these tabs. The tab row does
+not scroll: the file tabs share its width.
 
 - `Context`: the attached tasks, the chat's sessions, related sessions,
   and the tasks' worktrees. Each session shows its token totals and a

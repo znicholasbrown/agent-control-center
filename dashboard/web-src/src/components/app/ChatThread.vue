@@ -7,6 +7,7 @@
 // session that runs a turn. Under a turn that edited files, a chip for each
 // file in the project; a click asks the page to open it (open-file). `show`
 // filters the turns by harness ("all", or one harness); attach lines always show.
+// A message's pasted images show as thumbnails under it; a click opens one.
 import { computed, ref, watch } from "vue"
 import { Bot, ChevronDown, ChevronRight, ChevronUp, CircleX, FileText, Info, Link2, Square, Unlink } from "@lucide/vue"
 import { Button } from "@/components/ui/button"
@@ -16,7 +17,8 @@ import WorkingRing from "./WorkingRing.vue"
 import { plural } from "@/lib/format"
 import { elapsed, useSecondClock } from "@/lib/clock"
 import { renderMarkdown } from "@/lib/markdown"
-import { agentLabel, chatEntries, type SessionLog } from "@/lib/chat"
+import { agentLabel, chatEntries, splitImages, type SessionLog } from "@/lib/chat"
+import { imageUrl } from "@/lib/chats"
 import { stopTurn } from "@/lib/dispatch"
 import { centerPath, fileName } from "@/lib/files"
 import type { ChatEvent } from "@/lib/types"
@@ -38,7 +40,7 @@ const LONG = 600
 // key: stable while the chat grows (a turn's key and its part of the turn),
 // so an open fold stays on its entry when a running turn above it gains items.
 type Entry = { key: string } & (
-  | { kind: "msg"; who: "user" | "agent"; text: string; harness: string; note?: string | null }
+  | { kind: "msg"; who: "user" | "agent"; text: string; harness: string; note?: string | null; images?: { n: number; name: string }[] }
   | { kind: "event"; event: ChatEvent }
   | { kind: "steps"; tools: { name: string; summary: string }[] }
   | { kind: "files"; paths: string[] }
@@ -56,7 +58,11 @@ const entries = computed<Entry[]>(() => {
     }
     const t = e.turn
     if (props.show !== "all" && t.harness !== props.show) continue
-    if (t.user) out.push({ key: `${t.key}:user`, kind: "msg", who: "user", text: t.user, harness: t.harness, note: t.note })
+    if (t.user) {
+      // Pasted images show as thumbnails, not as the file lines the agent got.
+      const u = splitImages(t.user)
+      out.push({ key: `${t.key}:user`, kind: "msg", who: "user", text: u.text, harness: t.harness, note: t.note, images: u.images })
+    }
     if (t.tools.length) out.push({ key: `${t.key}:steps`, kind: "steps", tools: t.tools })
     if (t.agent.length) out.push({ key: `${t.key}:agent`, kind: "msg", who: "agent", text: t.agent.join("\n\n"), harness: t.harness })
     const paths = [...new Set(t.edits.flatMap((p) => centerPath(p, t.cwd, props.project) ?? []))]
@@ -153,6 +159,14 @@ async function stop(did: string) {
               @click="open = flipped(open, m.key)">
               <component :is="open.has(m.key) ? ChevronUp : ChevronDown" class="size-3.5" aria-hidden="true" />{{ open.has(m.key) ? "Show less" : "Show more" }}
             </button>
+            <ul v-if="m.images?.length" class="mt-2 flex flex-wrap gap-2" aria-label="Pasted images">
+              <li v-for="i in m.images" :key="i.n" class="relative">
+                <a :href="imageUrl(i.name)" target="_blank" rel="noopener" class="block size-16 overflow-hidden rounded-md border bg-background outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                  <img :src="imageUrl(i.name)" :alt="`Image #${i.n}`" class="size-full object-cover" loading="lazy" />
+                </a>
+                <span class="pointer-events-none absolute bottom-0.5 left-0.5 rounded bg-background/85 px-1 font-mono text-[10px] leading-4">#{{ i.n }}</span>
+              </li>
+            </ul>
             <template v-if="m.note">
               <button type="button" :aria-expanded="notesOpen.has(m.key)"
                 class="mt-1.5 flex items-center gap-1 rounded-sm text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"

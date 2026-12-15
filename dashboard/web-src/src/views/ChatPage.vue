@@ -24,7 +24,7 @@ import ChatPanel from "@/components/app/ChatPanel.vue"
 import ChatThread from "@/components/app/ChatThread.vue"
 import ProjectIcon from "@/components/app/ProjectIcon.vue"
 import { AGENTS, agentLabel, logLoader } from "@/lib/chat"
-import { deleteChat, fetchChat, renameChat, sendChat } from "@/lib/chats"
+import { deleteChat, fetchChat, renameChat, sendChat, type MessageImage } from "@/lib/chats"
 import { ACTION_ICON } from "@/lib/icons"
 import { openFile } from "@/lib/open-files"
 import { chats, projectName, projects, sessions } from "@/lib/store"
@@ -152,9 +152,9 @@ async function removeChat() {
   await router.push(newChatTo())
 }
 
-async function send(b: { agent: string; model?: string; message: string }) {
+async function send(b: { agent: string; model?: string; message: string; images: MessageImage[] }) {
   const cid = id.value
-  await sendChat(cid, b.agent, b.message, b.model)
+  await sendChat(cid, b.agent, b.message, b.model, b.images)
   if (cid === id.value) await reload()
 }
 const onError = (m: string) => { error.value = m }
@@ -204,8 +204,8 @@ watch(log, async (l, old) => {
       <span class="ml-auto flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
         <label for="chat-show">Show</label>
         <Select v-model="show">
-          <SelectTrigger id="chat-show" size="sm" class="h-8 min-w-24 text-xs"><SelectValue /></SelectTrigger>
-          <SelectContent>
+          <SelectTrigger id="chat-show" variant="ghost" size="sm" class="min-w-20 text-xs"><SelectValue /></SelectTrigger>
+          <SelectContent position="popper" align="end">
             <SelectItem value="all">All</SelectItem>
             <SelectItem v-for="a in harnesses" :key="a" :value="a">{{ agentLabel(a) }}</SelectItem>
           </SelectContent>
@@ -213,7 +213,7 @@ watch(log, async (l, old) => {
       </span>
       <Tooltip>
         <TooltipTrigger as-child>
-          <Button variant="outline" size="icon-sm" :aria-label="panelOpen ? 'Hide panel' : 'Show panel'" @click="panelOpen = !panelOpen"><PanelRight /></Button>
+          <Button variant="ghost" size="icon-sm" :aria-label="panelOpen ? 'Hide panel' : 'Show panel'" @click="panelOpen = !panelOpen"><PanelRight /></Button>
         </TooltipTrigger>
         <TooltipContent>{{ panelOpen ? "Hide panel" : "Show panel" }}</TooltipContent>
       </Tooltip>

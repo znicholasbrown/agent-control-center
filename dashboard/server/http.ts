@@ -12,6 +12,7 @@
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,7 +25,9 @@ import { iconFile, readIndex } from "./icons.ts";
 import * as summarizer from "./summarizer.ts";
 import * as newProject from "./new-project.ts";
 import { attachedTasks, readChat } from "./chat.ts";
+import { IMAGE_MAX, imageDir, imageFile, saveImage, withImages } from "./chat-images.ts";
 import { chatWorktrees, projectDocs, recentFiles, resolveProjectPath, searchFiles } from "./chat-files.ts";
+import { harnessModels } from "./models.ts";
 import { chatDispatches, dispatchDir, isIsolated, lockState, readItems, readMeta } from "./dispatch.ts";
 import { ValueError, asciiJson, isFile, iso, now, pyStr, realpath, truthy } from "./util.ts";
 
@@ -34,7 +37,7 @@ const TYPES: Record<string, string> = {
   ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png",
   ".woff2": "font/woff2", ".json": "application/json; charset=utf-8", ".map": "application/json; charset=utf-8",
 };
-const CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:;"
+const CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data: blob:;"
   + " frame-ancestors 'none'";
 // Icon files come from other repos. Served alone, an SVG is a document at this
 // origin, so it gets no script and no outside loads even if the import check missed one.
@@ -44,6 +47,8 @@ const TASK_ID = /^([a-z0-9][a-z0-9._-]*)\/([A-Za-z0-9][A-Za-z0-9._-]*)$/;
 const FILE_MAX = 1 << 20;
 // A save carries the text as JSON, which can be several times its byte size.
 const SAVE_BODY_MAX = 8 << 20;
+// A pasted image comes as base64 in JSON: 4/3 of its size, plus a little.
+const IMAGE_BODY_MAX = Math.ceil(IMAGE_MAX / 3) * 4 + 4096;
 const PING_MS = 20_000;
 const CHANGE_CHECK_MS = 2_000;
 
@@ -453,6 +458,20 @@ export function makeServer(state: State, port: number, token: string): http.Serv
         running: lock === "running", stale: lock === "stale",
       });
     }
+    if (p === "/api/models") {
+      // The models each harness offers, from the catalogs the harnesses keep on disk. Read only.
+      return send(res, 200, harnessModels(os.homedir()));
+    }
+    if (p === "/api/chat/image") {
+      // A pasted image, for the previews and the conversation. The name is its hash: it never changes.
+      const f = imageFile(imageDir(), new URLSearchParams(query).get("name") ?? "");
+      if (!f) return send(res, 404, { error: "not found" });
+      res.statusCode = 200;
+      res.setHeader("Content-Type", f.type);
+      securityHeaders(res);
+      res.setHeader("Cache-Control", "private, max-age=31536000, immutable");
+      return res.end(fs.readFileSync(f.file));
+    }
     if (p === "/api/chat") {
       // One chat: its attached tasks and the log of each of its sessions, oldest first. Read only.
       const id = new URLSearchParams(query).get("id") ?? "";
@@ -543,7 +562,7 @@ export function makeServer(state: State, port: number, token: string): http.Serv
     const cl = req.headers["content-length"];
     if (cl !== undefined && !/^\s*[+-]?\d+\s*$/.test(cl)) return send(res, 400, { error: "body is not JSON" });
     const n = cl === undefined ? 0 : parseInt(cl, 10);
-    const limit = req.url === "/api/file/save" ? SAVE_BODY_MAX : 65536;
+    const limit = req.url === "/api/file/save" ? SAVE_BODY_MAX : req.url === "/api/chat/image" ? IMAGE_BODY_MAX : 65536;
     if (!(n >= 0 && n < limit)) return send(res, 400, { error: "bad Content-Length" });
     try {
       const raw = n ? await readBody(req, n) : Buffer.alloc(0);
@@ -556,6 +575,19 @@ export function makeServer(state: State, port: number, token: string): http.Serv
     }
     const p = req.url ?? "";
     const str = (k: string) => (k in body ? pyStr(body[k]) : "");
+    // The message with its pasted images named at the end (chat-images.ts), or an error.
+    const messageWithImages = (): { message: string } | { error: string } => {
+      const images = body.images === undefined ? [] : body.images;
+      if (!Array.isArray(images) || images.some((i: any) => !i || typeof i !== "object" || typeof i.name !== "string" || typeof i.n !== "number")) {
+        return { error: "bad images" };
+      }
+      try {
+        return { message: withImages(imageDir(), str("message"), images) };
+      } catch (e) {
+        if (e instanceof ValueError) return { error: e.message };
+        throw e;
+      }
+    };
     if (p === "/api/refresh") {
       state.wantNetwork = state.network || truthy(body.network);
       state.refreshNow = state.wantNetwork;
@@ -667,6 +699,17 @@ export function makeServer(state: State, port: number, token: string): http.Serv
       const id = str("id");
       return CHAT_ID.test(id) ? id : null;
     };
+    if (p === "/api/chat/image") {
+      // A pasted image: store it and return its name. Only the page's own token gets here.
+      const data = str("data");
+      if (!data || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) return send(res, 400, { error: "the image is not base64" });
+      try {
+        return send(res, 200, { name: saveImage(imageDir(), Buffer.from(data, "base64")) });
+      } catch (e) {
+        if (e instanceof ValueError) return send(res, 400, { error: e.message });
+        throw e;
+      }
+    }
     if (p === "/api/chat/new") {
       const project = str("project");
       const agent = str("agent");
@@ -679,6 +722,8 @@ export function makeServer(state: State, port: number, token: string): http.Serv
       }
       if (!agent || agent.startsWith("-") || model.startsWith("-")) return send(res, 400, { error: "bad agent or model" });
       if (!message.trim()) return send(res, 400, { error: "message is required" });
+      const full = messageWithImages();
+      if ("error" in full) return send(res, 400, { error: full.error });
       const created = await new Promise<{ id: string } | { code: number; error: string }>((resolve) => {
         const bin = path.join(state.center.root, "bin", "acc");
         execFile(bin, ["chat", "new", project, ...tasks.flatMap((t: string) => ["--task", t])],
@@ -696,7 +741,7 @@ export function makeServer(state: State, port: number, token: string): http.Serv
       // page can open it and the user can send again.
       const id = created.id;
       return accCmd("chat", 409, "chat-new", id,
-        ["send", id, "--agent", agent, ...(model ? ["--model", model] : []), "--", message], () => ({ id }), undefined, { id });
+        ["send", id, "--agent", agent, ...(model ? ["--model", model] : []), "--", full.message], () => ({ id }), undefined, { id });
     }
     if (p === "/api/chat/send") {
       const id = chatId();
@@ -706,8 +751,10 @@ export function makeServer(state: State, port: number, token: string): http.Serv
       const message = str("message");
       if (!agent || agent.startsWith("-") || model.startsWith("-")) return send(res, 400, { error: "bad agent or model" });
       if (!message.trim()) return send(res, 400, { error: "message is required" });
+      const full = messageWithImages();
+      if ("error" in full) return send(res, 400, { error: full.error });
       return accCmd("chat", 409, "chat-send", id,
-        ["send", id, "--agent", agent, ...(model ? ["--model", model] : []), "--", message], () => ({ id }));
+        ["send", id, "--agent", agent, ...(model ? ["--model", model] : []), "--", full.message], () => ({ id }));
     }
     if (p === "/api/chat/attach" || p === "/api/chat/detach") {
       const id = chatId();

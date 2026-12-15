@@ -7,7 +7,7 @@
 // When the chat was created but its first message failed, the chat opens
 // anyway with the error under its message box, so you can send again.
 import { computed, ref, watch } from "vue"
-import { X } from "@lucide/vue"
+import { FolderClosed, X } from "@lucide/vue"
 import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { SidebarTrigger } from "@/components/ui/sidebar"
@@ -17,7 +17,7 @@ import ChatComposer from "@/components/app/ChatComposer.vue"
 import ProjectIcon from "@/components/app/ProjectIcon.vue"
 import { ApiError, activeTasks, chats, projectName, projects, taskById } from "@/lib/store"
 import { pendingTaskStep } from "@/lib/chat"
-import { newChat } from "@/lib/chats"
+import { newChat, type MessageImage } from "@/lib/chats"
 import { chatTo, newChatTask, router } from "@/lib/ui"
 
 const openProjects = computed(() => projects.value.filter((p) => p.status !== "done").sort((a, b) => a.name.localeCompare(b.name)))
@@ -63,9 +63,10 @@ const attach = (t: string) => { if (!attached.value.includes(t)) attached.value 
 const detach = (t: string) => { attached.value = attached.value.filter((x) => x !== t) }
 
 const error = ref<string | null>(null)
-async function start(b: { agent: string; model?: string; message: string }) {
+const chosen = computed(() => openProjects.value.find((p) => p.slug === project.value) ?? null)
+async function start(b: { agent: string; model?: string; message: string; images: MessageImage[] }) {
   try {
-    const id = await newChat({ project: project.value, tasks: attached.value, agent: b.agent, model: b.model, message: b.message })
+    const id = await newChat({ project: project.value, tasks: attached.value, agent: b.agent, model: b.model, message: b.message, images: b.images })
     void router.push(chatTo(id))
   } catch (e) {
     if (e instanceof ApiError && e.id) {
@@ -98,16 +99,22 @@ async function start(b: { agent: string; model?: string; message: string }) {
         </template>
         <template #start>
           <Select v-model="project">
-            <SelectTrigger size="sm" class="h-8 max-w-56" aria-label="Project">
-              <SelectValue placeholder="Project" />
+            <SelectTrigger variant="ghost" size="sm" class="max-w-56" aria-label="Project">
+              <SelectValue placeholder="Project">
+                <span class="flex min-w-0 items-center gap-1.5">
+                  <ProjectIcon v-if="chosen" :project="chosen" />
+                  <FolderClosed v-else aria-hidden="true" />
+                  <span class="truncate">{{ chosen?.name ?? "Project" }}</span>
+                </span>
+              </SelectValue>
             </SelectTrigger>
-            <SelectContent>
+            <SelectContent position="popper" align="start" class="max-h-80">
               <SelectItem v-for="p in openProjects" :key="p.slug" :value="p.slug">
                 <ProjectIcon :project="p" />{{ p.name }}
               </SelectItem>
             </SelectContent>
           </Select>
-          <AttachTaskButton :project="project || null" :attached="attached" @pick="attach" />
+          <AttachTaskButton variant="ghost" :project="project || null" :attached="attached" @pick="attach" />
         </template>
       </ChatComposer>
       <section v-if="project && suggestions.length" aria-labelledby="new-chat-active-h" class="flex flex-col gap-2">

@@ -9,7 +9,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { plain } from "@/lib/format"
 import { activeTasks } from "@/lib/store"
 
-const props = defineProps<{ project: string | null; attached: string[]; disabled?: boolean }>()
+const props = withDefaults(defineProps<{ project: string | null; attached: string[]; disabled?: boolean; variant?: "outline" | "ghost" }>(), { variant: "outline" })
 const emit = defineEmits<{ pick: [task: string] }>()
 const open = ref(false)
 const choices = computed(() => (props.project ? activeTasks(props.project).filter((t) => !props.attached.includes(t.id)) : []))
@@ -22,7 +22,7 @@ function pick(id: string) {
 <template>
   <Popover v-model:open="open">
     <PopoverTrigger as-child>
-      <Button type="button" variant="outline" size="sm" :disabled="disabled || !project"><Plus />Attach task</Button>
+      <Button type="button" :variant="variant" size="sm" :class="variant === 'ghost' && 'text-muted-foreground'" :disabled="disabled || !project"><Plus />Attach task</Button>
     </PopoverTrigger>
     <PopoverContent class="w-80 p-0" align="start">
       <Command>
