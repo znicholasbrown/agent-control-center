@@ -404,8 +404,12 @@ async function turnMain(root: string, id: string): Promise<number> {
     if (await runScript(root, "bin/sync.sh", ["pull"]) !== 0) {
       process.stderr.write("acc: sync pull failed; continuing with the local docs\n");
     }
-    // A Codex dispatch without a thread id cannot resume; start it again.
-    const first = meta.session_id === null || !readItems(root, id).some((i) => i.type === "turn_end");
+    // Claude: the dispatch id names the session, and any earlier turn, even a
+    // stopped one, started it. Codex: the thread id arrives in the stream, and
+    // without one there is no thread to resume.
+    const first = meta.agent === "claude"
+      ? !readItems(root, id).some((i) => i.type === "user")
+      : meta.session_id === null;
     appendItems(root, id, [{ type: "user", text: message || STARTED_FROM_HANDOFF, at: stamp() }]);
     const harness = HARNESSES[meta.agent];
     if (!harness) {
@@ -427,8 +431,10 @@ async function turnMain(root: string, id: string): Promise<number> {
       appendItems(root, id, [{ type: "stopped", at: stamp() }]);
       return 0;
     }
-    await new Promise<void>((resolve) => {
+    await new Promise<void>((resolve, reject) => {
       let error: string | undefined;
+      // An exception in a stream handler stops the harness and fails the turn.
+      let failure: unknown;
       let tokens: Tokens | null = null;
       const errLines: string[] = [];
       let done = false;
@@ -438,14 +444,29 @@ async function turnMain(root: string, id: string): Promise<number> {
         stdio: ["ignore", "pipe", "pipe"],
       });
       harnessChild = child;
+      const guard = <A extends unknown[]>(fn: (...a: A) => void) => (...a: A) => {
+        try {
+          fn(...a);
+        } catch (e) {
+          if (failure === undefined) {
+            failure = e;
+            child.kill("SIGTERM");
+          }
+        }
+      };
       const finish = (item: ChatItem) => {
         if (done) return;
         done = true;
         harnessChild = null;
-        appendItems(root, id, [stopping ? { type: "stopped", at: stamp() } : item]);
-        resolve();
+        if (failure !== undefined) return reject(failure);
+        try {
+          appendItems(root, id, [stopping ? { type: "stopped", at: stamp() } : item]);
+          resolve();
+        } catch (e) {
+          reject(e);
+        }
       };
-      eachLine(child.stdout!, (line) => {
+      eachLine(child.stdout!, guard((line: string) => {
         const u = harness.parseLine(line);
         appendItems(root, id, u.items.map((i) => ({ ...i, at: stamp() }) as ChatItem));
         if (u.sessionId && meta.session_id === null) {
@@ -454,11 +475,11 @@ async function turnMain(root: string, id: string): Promise<number> {
         }
         if (u.tokens) tokens = u.tokens;
         if (u.error) error = u.error;
-      });
-      eachLine(child.stderr!, (line) => {
+      }));
+      eachLine(child.stderr!, guard((line: string) => {
         errLines.push(line);
         if (errLines.length > STDERR_KEEP) errLines.shift();
-      });
+      }));
       child.on("error", (e) => {
         // Only a failed spawn has no 'close' event to wait for.
         if (child.pid === undefined) {
@@ -475,6 +496,14 @@ async function turnMain(root: string, id: string): Promise<number> {
         finish(end);
       });
     });
+  } catch (e: any) {
+    // Without a turn_end the chat would show the message with no answer.
+    const msg = e?.message ?? String(e);
+    try {
+      appendItems(root, id, [{ type: "turn_end", at: stamp(), ok: false, exit_code: null, tokens: null, error: msg }]);
+    } catch (e2: any) {
+      process.stderr.write(`acc: the turn failed (${msg}) and the failure was not recorded: ${e2?.message ?? e2}\n`);
+    }
   } finally {
     if (await runScript(root, "bin/sync.sh", ["push"]) !== 0) {
       process.stderr.write("acc: sync push failed; run 'acc sync push' to retry\n");

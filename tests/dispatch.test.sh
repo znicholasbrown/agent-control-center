@@ -33,12 +33,6 @@ argv="\$(printf '%s\\0' "\$@" | jq -Rsc 'split("\\u0000")[:-1]')"
 jq -nc --arg name "$agent" --arg cwd "\$(pwd -P)" --arg mode "\${ACC_MODE-}" --arg task "\${ACC_TASK-}" \\
   --argjson argv "\$argv" '{name: \$name, argv: \$argv, cwd: \$cwd, mode: \$mode, task: \$task}' >>"\$STUB_LOG"
 echo "STUB_ARGV=\$*" >>"\$STUB_LOG.argv"
-if [ -n "\${STUB_SLEEP-}" ]; then
-  # sleep must not hold stdout open after this script is killed
-  sleep "\$STUB_SLEEP" </dev/null >/dev/null 2>&1 &
-  wait \$!
-fi
-echo "this line is not JSON"
 fixture="\${STUB_FIXTURE-}"
 if [ -z "\$fixture" ]; then
   case "$agent \$*" in
@@ -47,7 +41,16 @@ if [ -z "\$fixture" ]; then
     *) fixture="$FIX/codex-turn.jsonl" ;;
   esac
 fi
-cat "\$fixture"
+# STUB_EARLY: print that many fixture lines before the sleep
+early="\${STUB_EARLY:-0}"
+[ "\$early" -gt 0 ] && head -n "\$early" "\$fixture"
+if [ -n "\${STUB_SLEEP-}" ]; then
+  # sleep must not hold stdout open after this script is killed
+  sleep "\$STUB_SLEEP" </dev/null >/dev/null 2>&1 &
+  wait \$!
+fi
+echo "this line is not JSON"
+tail -n +\$((early + 1)) "\$fixture"
 [ -n "\${STUB_ERR-}" ] && echo "\$STUB_ERR" >&2
 exit "\${STUB_EXIT:-0}"
 STUB
@@ -235,6 +238,25 @@ check "a stopped turn has no turn_end" '! grep -q turn_end "$DD/$stop/turns.json
 check "the stopped turn pushed" '[ "$(tail -1 "$TMP/sync.log")" = push ]'
 "$ACC" dispatch --stop "$stop" 2>/dev/null; rc=$?
 check "--stop exits 1 when no turn runs" '[ $rc = 1 ]'
+reset
+disp --id "$stop" --wait more
+want="$(jq -nc --arg id "$stop" '["-p","--resume",$id,"--permission-mode","auto","--output-format","stream-json","--verbose","more"]')"
+check "after a stopped first Claude turn, --id resumes the session" '[ $rc = 0 ] && [ "$(jq -c .argv "$STUB_LOG")" = "$want" ]'
+
+# --- stop a Codex first turn after the thread id arrived -----------------------------------
+reset
+STUB_EARLY=1 STUB_SLEEP=5 disp demo/t1 --agent codex hello
+cstop="$id"
+wait_for 5 '[ "$(jq -r .session_id "$DD/$cstop/meta.json")" != null ]'
+"$ACC" dispatch --stop "$cstop" 2>"$TMP/err"; rc=$?
+check "--stop a Codex turn exits 0" '[ $rc = 0 ]'
+wait_for 10 'unlocked "$cstop"'
+check "stopped Codex turn keeps the thread id" '[ "$(jq -r .session_id "$DD/$cstop/meta.json")" = 01a2771f-5993-75b3-ace7-616e0f506fd2 ]'
+check "stopped Codex turn ends with stopped" '[ "$(jq -r .type "$DD/$cstop/turns.jsonl" | tail -1)" = stopped ]'
+reset
+disp --id "$cstop" --wait more
+want='["exec","--json","--approve-for-me","resume","01a2771f-5993-75b3-ace7-616e0f506fd2","more"]'
+check "after a stopped Codex turn, --id resumes the thread" '[ $rc = 0 ] && [ "$(jq -c .argv "$STUB_LOG")" = "$want" ]'
 
 # --- failure ------------------------------------------------------------------------------
 reset
@@ -253,5 +275,15 @@ check "stale: the next turn runs" '[ $rc = 0 ]'
 got="$(tail -n +$((n + 1)) "$DD/$first/turns.jsonl" | jq -r '[.type, (.error // .text // "")] | join(":")' | head -2 | paste -sd'|' -)"
 check "stale: a turn_end with the stale error comes before the new user item" '[ "$got" = "turn_end:The turn stopped without finishing|user:next" ]'
 check "stale: one stale turn_end" '[ "$(grep -c "The turn stopped without finishing" "$DD/$first/turns.jsonl")" = 1 ]'
+
+# --- an exception in the runner still ends the turn ------------------------------------------
+# A number as the folder makes the harness spawn throw inside the runner.
+reset
+jq '.cwd = 5' "$DD/$first/meta.json" >"$TMP/meta.json" && mv "$TMP/meta.json" "$DD/$first/meta.json"
+disp --id "$first" --wait crash
+check "runner exception: --wait exits 1" '[ $rc = 1 ]'
+check "runner exception: the last item is a failed turn_end with the message" 'tail -1 "$DD/$first/turns.jsonl" | jq -e ".type == \"turn_end\" and .ok == false and .exit_code == null and .tokens == null and (.error | contains(\"options.cwd\"))" >/dev/null'
+check "runner exception: no stub ran" '[ ! -e "$STUB_LOG" ]'
+check "runner exception: lock released and pushed" 'unlocked "$first" && [ "$(tail -1 "$TMP/sync.log")" = push ]'
 
 exit $fail
