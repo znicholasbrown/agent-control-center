@@ -126,7 +126,7 @@ export interface Session {
   /** Null when the agent has no resume command. */
   resume: string | null
   /** Set when the page started the session without a terminal (a dispatch). */
-  dispatch?: { id: string; running: boolean; failed: boolean; tokens: Tokens; agent?: string; isolated?: boolean } | null
+  dispatch?: { id: string; running: boolean; failed: boolean; tokens: Tokens; agent?: string; isolated?: boolean; chat_id?: string | null } | null
 }
 
 /** Token counts of a dispatched session, summed over its turns. */
@@ -144,7 +144,7 @@ export type ChatItem =
 
 /** GET /api/dispatch/log: the chat of one dispatch. */
 export interface DispatchLog {
-  meta: { dispatch_id: string; agent: string; model: string | null; task: string; cwd: string; session_id: string | null; created_at: string; isolated?: boolean }
+  meta: { dispatch_id: string; agent: string; model: string | null; task?: string; chat_id?: string; cwd: string; session_id: string | null; created_at: string; isolated?: boolean }
   items: ChatItem[]
   running: boolean
   /** The turn's runner died: a last turn without an end failed. */
@@ -153,6 +153,30 @@ export interface DispatchLog {
 
 /** GET /api/dispatch/log?task=: the chat of every dispatch of a task, oldest first. */
 export interface TaskLog { sessions: DispatchLog[] }
+
+/** One line of the chat list in the snapshot (server scan.ts chats()). */
+export interface ChatSummary {
+  id: string
+  project: string
+  title: string
+  created_at: string
+  /** The newest dispatch activity, else created_at. */
+  last_at: string
+  state: "working" | "needs-you" | "waiting"
+  /** "project/task" ids now attached. */
+  tasks: string[]
+  agents: string[]
+}
+
+/** An attach or detach, as stored in the chat (server chat.ts). */
+export interface ChatEvent { type: "attach" | "detach"; task: string; by: string; at: string }
+
+/** GET /api/chat?id=: one chat, its attached tasks, and the log of each session, oldest first. */
+export interface ChatLog {
+  chat: { chat_id: string; project: string; title: string; created_at: string; events: ChatEvent[] }
+  tasks: { task: string; by: string; at: string }[]
+  sessions: DispatchLog[]
+}
 
 export interface Clone {
   repo: string
@@ -196,6 +220,7 @@ export interface Snapshot {
   worktrees: Worktree[]
   tasks: Task[]
   sessions: Session[]
+  chats: ChatSummary[]
   counts: Record<string, number>
 }
 

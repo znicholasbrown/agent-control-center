@@ -23,7 +23,8 @@ import * as actions from "./actions.ts";
 import { iconFile, readIndex } from "./icons.ts";
 import * as summarizer from "./summarizer.ts";
 import * as newProject from "./new-project.ts";
-import { dispatchDir, isIsolated, lockState, readItems, readMeta, taskDispatches } from "./dispatch.ts";
+import { attachedTasks, readChat } from "./chat.ts";
+import { chatDispatches, dispatchDir, isIsolated, lockState, readItems, readMeta, taskDispatches } from "./dispatch.ts";
 import { ValueError, asciiJson, isFile, iso, now, pyStr, realpath, truthy } from "./util.ts";
 
 const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "web");
@@ -37,6 +38,7 @@ const CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 's
 // Icon files come from other repos. Served alone, an SVG is a document at this
 // origin, so it gets no script and no outside loads even if the import check missed one.
 const ICON_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox";
+const CHAT_ID = /^[0-9a-f-]{36}$/;
 const TASK_ID = /^([a-z0-9][a-z0-9._-]*)\/([A-Za-z0-9][A-Za-z0-9._-]*)$/;
 const PING_MS = 20_000;
 const CHANGE_CHECK_MS = 2_000;
@@ -453,6 +455,18 @@ export function makeServer(state: State, port: number, token: string): http.Serv
         running: lock === "running", stale: lock === "stale",
       });
     }
+    if (p === "/api/chat") {
+      // One chat: its attached tasks and the log of each of its sessions, oldest first. Read only.
+      const id = new URLSearchParams(query).get("id") ?? "";
+      if (!CHAT_ID.test(id)) return send(res, 400, { error: "bad chat id" });
+      const root = state.center.root;
+      const chat = readChat(root, id);
+      if (!chat) return send(res, 404, { error: "no such chat" });
+      const sessions = chatDispatches(root, id)
+        .sort((a, b) => (a.meta.created_at < b.meta.created_at ? -1 : a.meta.created_at > b.meta.created_at ? 1 : 0))
+        .map((v) => ({ meta: v.meta, items: readItems(root, v.id), running: v.running, stale: v.stale }));
+      return send(res, 200, { chat, tasks: attachedTasks(chat), sessions });
+    }
     if (p === "/api/handoff") {
       const q: Record<string, string> = {};
       for (const part of query.split("&")) {
@@ -545,10 +559,13 @@ export function makeServer(state: State, port: number, token: string): http.Serv
 
     // The dispatch POSTs run `bin/acc dispatch` (no shell). A message goes after `--`, so
     // that one starting with "-" is still a message.
-    const acc = (kind: string, target: string, args: string[], answer: (out: string) => object, onExit1?: object) => {
+    // `prefix` is the acc command: "dispatch" or "chat". `badCode` is the HTTP status of exit 2
+    // (the CLI refused the request): 409 for a busy dispatch, 400 for a bad chat argument.
+    const accCmd = (prefix: string, badCode: number, kind: string, target: string, args: string[],
+      answer: (out: string) => object, onExit1?: object) => {
       const bin = path.join(state.center.root, "bin", "acc");
       return new Promise<void>((resolve) => {
-        execFile(bin, ["dispatch", ...args], { timeout: 15000, encoding: "utf8" }, (err, stdout, stderr) => {
+        execFile(bin, [prefix, ...args], { timeout: 15000, encoding: "utf8" }, (err, stdout, stderr) => {
           const line = String(stderr).trim().split("\n").filter(Boolean).pop() ?? "";
           if (err && (err as any).code === 1 && onExit1) {
             // an expected race: the turn ended just before the request
@@ -558,7 +575,7 @@ export function makeServer(state: State, port: number, token: string): http.Serv
             const code = (err as any).code;
             const msg = line || errText(err);
             state.record(kind, target, false, msg);
-            send(res, code === 2 ? 409 : 500, { error: msg });
+            send(res, code === 2 ? badCode : 500, { error: msg });
           } else {
             state.record(kind, target, true, `${kind} ${target}`);
             state.assembled = null;
@@ -570,6 +587,8 @@ export function makeServer(state: State, port: number, token: string): http.Serv
         });
       });
     };
+    const acc = (kind: string, target: string, args: string[], answer: (out: string) => object, onExit1?: object) =>
+      accCmd("dispatch", 409, kind, target, args, answer, onExit1);
     const dispatchId = (): string | null => {
       const id = str("id");
       try {
@@ -598,6 +617,67 @@ export function makeServer(state: State, port: number, token: string): http.Serv
       const model = str("model");
       if (model.startsWith("-")) return send(res, 400, { error: "bad model" });
       return acc("dispatch-send", id, ["--id", id, ...(model ? ["--model", model] : []), "--", message], () => ({ id }));
+    }
+    // Chats. Ids and strings that become arguments are checked here; the CLI checks the rest.
+    const chatId = (): string | null => {
+      const id = str("id");
+      return CHAT_ID.test(id) ? id : null;
+    };
+    if (p === "/api/chat/new") {
+      const project = str("project");
+      const agent = str("agent");
+      const model = str("model");
+      const message = str("message");
+      const tasks = body.tasks === undefined ? [] : body.tasks;
+      if (!project || project.startsWith("-")) return send(res, 400, { error: "project is required" });
+      if (!Array.isArray(tasks) || tasks.some((t) => typeof t !== "string" || !t || t.startsWith("-"))) {
+        return send(res, 400, { error: "bad task" });
+      }
+      if (!agent || agent.startsWith("-") || model.startsWith("-")) return send(res, 400, { error: "bad agent or model" });
+      if (!message.trim()) return send(res, 400, { error: "message is required" });
+      const created = await new Promise<{ id: string } | { code: number; error: string }>((resolve) => {
+        const bin = path.join(state.center.root, "bin", "acc");
+        execFile(bin, ["chat", "new", project, ...tasks.flatMap((t: string) => ["--task", t])],
+          { timeout: 15000, encoding: "utf8" }, (err, stdout, stderr) => {
+            if (!err) return resolve({ id: String(stdout).trim() });
+            const line = String(stderr).trim().split("\n").filter(Boolean).pop() ?? "";
+            resolve({ code: (err as any).code === 2 ? 400 : 500, error: line || errText(err) });
+          });
+      });
+      if ("error" in created) {
+        state.record("chat-new", project, false, created.error);
+        return send(res, created.code, { error: created.error });
+      }
+      // The chat now exists. When the send fails the chat stays, and the user can send again.
+      const id = created.id;
+      return accCmd("chat", 409, "chat-new", id,
+        ["send", id, "--agent", agent, ...(model ? ["--model", model] : []), "--", message], () => ({ id }));
+    }
+    if (p === "/api/chat/send") {
+      const id = chatId();
+      if (!id) return send(res, 400, { error: "bad chat id" });
+      const agent = str("agent");
+      const model = str("model");
+      const message = str("message");
+      if (!agent || agent.startsWith("-") || model.startsWith("-")) return send(res, 400, { error: "bad agent or model" });
+      if (!message.trim()) return send(res, 400, { error: "message is required" });
+      return accCmd("chat", 409, "chat-send", id,
+        ["send", id, "--agent", agent, ...(model ? ["--model", model] : []), "--", message], () => ({ id }));
+    }
+    if (p === "/api/chat/attach" || p === "/api/chat/detach") {
+      const id = chatId();
+      if (!id) return send(res, 400, { error: "bad chat id" });
+      const task = str("task");
+      if (!task || task.startsWith("-")) return send(res, 400, { error: "task is required" });
+      const verb = p === "/api/chat/attach" ? "attach" : "detach";
+      return accCmd("chat", 400, `chat-${verb}`, id, [verb, id, task], () => ({ ok: true }));
+    }
+    if (p === "/api/chat/rename") {
+      const id = chatId();
+      if (!id) return send(res, 400, { error: "bad chat id" });
+      const title = str("title").trim();
+      if (!title) return send(res, 400, { error: "title is required" });
+      return accCmd("chat", 400, "chat-rename", id, ["rename", id, "--", title], () => ({ ok: true }));
     }
     if (p === "/api/dispatch/isolate") {
       const id = dispatchId();

@@ -1209,3 +1209,32 @@ test("migrateDispatches from two processes makes one chat per task", async () =>
   assert.equal(listChats(root).length, 2);
   assert.equal(readMeta(root, rows[0][0])!.chat_id, readMeta(root, rows[1][0])!.chat_id);
 });
+
+test("a scan of a sandbox lists a chat with its agents, tasks, and state", () => {
+  withStore((root) => {
+    const chat = createChat(root, "p", "Two agents");
+    updateChat(root, chat.chat_id, (m) => {
+      m.events.push({ type: "attach", task: "p/t", by: "user", at: "2026-12-15T09:00:00Z" });
+    });
+    createChat(root, "p", "Empty");
+    createDispatch(root, { ...metaFor(ID_A), chat_id: chat.chat_id, agent: "claude", created_at: "2026-12-15T10:00:00Z" });
+    createDispatch(root, { ...metaFor(ID_B), chat_id: chat.chat_id, agent: "codex", created_at: "2026-12-15T11:00:00Z" });
+    appendItems(root, ID_A, [{ type: "user", text: "a", at: "2026-12-15T10:00:01Z" },
+      { type: "turn_end", at: "2026-12-15T10:00:02Z", ok: true, exit_code: 0, tokens: null }]);
+    appendItems(root, ID_B, [{ type: "user", text: "b", at: "2026-12-15T11:00:01Z" },
+      { type: "turn_end", at: "2026-12-15T11:00:02Z", ok: false, exit_code: 1, tokens: null }]);
+    const chats = new Center(root).chats();
+    assert.equal(chats.length, 2);
+    const two = chats.find((c) => c.id === chat.chat_id)!;
+    assert.equal(two.project, "p");
+    assert.equal(two.title, "Two agents");
+    assert.deepEqual(two.tasks, ["p/t"]);
+    assert.deepEqual([...two.agents].sort(), ["claude", "codex"]);
+    assert.equal(two.state, "needs-you");
+    assert.equal(two.last_at, listDispatches(root).map((v) => v.last_at).sort().pop()); // the newest dispatch
+    const empty = chats.find((c) => c.id !== chat.chat_id)!;
+    assert.equal(empty.state, "waiting");
+    assert.equal(empty.last_at, empty.created_at);
+    assert.ok(chats[0].last_at >= chats[1].last_at); // the newest activity first
+  });
+});
