@@ -1,0 +1,199 @@
+// The on-disk store for one dispatched chat: .state/dispatch/<id>/ holds
+// meta.json, turns.jsonl (one ChatItem per line), and turn.lock (present
+// while a turn runs).
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import type { ChatItem, Tokens } from "./dispatch-types.ts";
+import { isDir, iso, mtime, now, parseTime, ValueError } from "./util.ts";
+
+export interface DispatchMeta {
+  dispatch_id: string; agent: string; model: string | null; task: string; cwd: string;
+  session_id: string | null; created_at: string;
+}
+export interface Lock { pid: number; started: string; at: string }
+export interface DispatchView {
+  id: string; meta: DispatchMeta; running: boolean; failed: boolean; stale: boolean; last_at: string; tokens: Tokens;
+}
+
+export const STALE_TURN_ERROR = "The turn stopped without finishing";
+
+// A lock file that exists but cannot be parsed is a writer in mid-write for
+// this long; after that it is a damaged lock.
+const PARTIAL_LOCK_SECONDS = 5;
+
+const ID_RE = /^[0-9a-f-]{36}$/;
+
+export function dispatchDir(root: string, id: string): string {
+  if (!ID_RE.test(id)) throw new ValueError(`bad dispatch id: ${id}`);
+  return path.join(root, ".state", "dispatch", id);
+}
+
+const file = (root: string, id: string, name: string) => path.join(dispatchDir(root, id), name);
+
+export function createDispatch(root: string, meta: DispatchMeta): void {
+  fs.mkdirSync(dispatchDir(root, meta.dispatch_id), { recursive: true });
+  writeMeta(root, meta);
+}
+
+export function readMeta(root: string, id: string): DispatchMeta | null {
+  try {
+    return JSON.parse(fs.readFileSync(file(root, id, "meta.json"), "utf8"));
+  } catch (e) {
+    if (e instanceof ValueError) throw e;
+    return null;
+  }
+}
+
+export function writeMeta(root: string, meta: DispatchMeta): void {
+  const target = file(root, meta.dispatch_id, "meta.json");
+  const tmp = `${target}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify(meta, null, 2) + "\n");
+  fs.renameSync(tmp, target);
+}
+
+export function appendItems(root: string, id: string, items: ChatItem[]): void {
+  if (!items.length) return;
+  fs.appendFileSync(file(root, id, "turns.jsonl"), items.map((i) => JSON.stringify(i) + "\n").join(""));
+}
+
+export function readItems(root: string, id: string): ChatItem[] {
+  let text: string;
+  try {
+    text = fs.readFileSync(file(root, id, "turns.jsonl"), "utf8");
+  } catch (e) {
+    if (e instanceof ValueError) throw e;
+    return [];
+  }
+  const items: ChatItem[] = [];
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      const v = JSON.parse(line);
+      if (v && typeof v === "object" && typeof v.type === "string") items.push(v);
+    } catch {
+      // a torn or damaged line: skip it
+    }
+  }
+  return items;
+}
+
+/** The process start time, in the form session records store; null when the process is gone. */
+export function processStart(pid: number): string | null {
+  const r = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8" });
+  if (r.status !== 0) return null;
+  const out = r.stdout.replace(/\s+$/, "");
+  return out === "" ? null : out;
+}
+
+export function readLock(root: string, id: string): Lock | null {
+  try {
+    const v = JSON.parse(fs.readFileSync(file(root, id, "turn.lock"), "utf8"));
+    return v && typeof v.pid === "number" ? v : null;
+  } catch (e) {
+    if (e instanceof ValueError) throw e;
+    return null;
+  }
+}
+
+export function lockState(root: string, id: string): "free" | "running" | "stale" {
+  const p = file(root, id, "turn.lock");
+  const at = mtime(p);
+  if (at === null) return "free";
+  const lock = readLock(root, id);
+  if (!lock) return now() - at < PARTIAL_LOCK_SECONDS ? "running" : "stale";
+  const started = processStart(lock.pid);
+  return started !== null && started === lock.started ? "running" : "stale";
+}
+
+function lockText(pid: number): string {
+  const lock: Lock = { pid, started: processStart(pid) ?? "", at: iso(now()) as string };
+  return JSON.stringify(lock);
+}
+
+/** Take the turn lock. False when a turn is running. A stale lock is replaced. */
+export function takeLock(root: string, id: string, pid: number): boolean {
+  const p = file(root, id, "turn.lock");
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const fd = fs.openSync(p, "wx");
+      try {
+        fs.writeSync(fd, lockText(pid));
+      } finally {
+        fs.closeSync(fd);
+      }
+      return true;
+    } catch (e: any) {
+      if (e.code !== "EEXIST") throw e;
+      if (lockState(root, id) !== "stale") return false;
+      fs.rmSync(p, { force: true });
+    }
+  }
+  return false;
+}
+
+/** Replace the lock content, for example to name the harness pid after the spawn. */
+export function writeLock(root: string, id: string, pid: number): void {
+  const p = file(root, id, "turn.lock");
+  const tmp = `${p}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, lockText(pid));
+  fs.renameSync(tmp, p);
+}
+
+export function releaseLock(root: string, id: string, pid: number): void {
+  if (readLock(root, id)?.pid === pid) fs.rmSync(file(root, id, "turn.lock"), { force: true });
+}
+
+/** End a turn whose runner died: record the failure and remove the lock. True if it did. */
+export function closeStale(root: string, id: string): boolean {
+  if (lockState(root, id) !== "stale") return false;
+  appendItems(root, id, [{
+    type: "turn_end", at: iso(now()) as string, ok: false, exit_code: null, tokens: null, error: STALE_TURN_ERROR,
+  }]);
+  fs.rmSync(file(root, id, "turn.lock"), { force: true });
+  return true;
+}
+
+export function viewDispatch(root: string, id: string): DispatchView | null {
+  const meta = readMeta(root, id);
+  if (!meta) return null;
+  const state = lockState(root, id);
+  const items = readItems(root, id);
+  const ends = items.filter((i): i is Extract<ChatItem, { type: "turn_end" }> => i.type === "turn_end");
+  const tokens: Tokens = { input: 0, output: 0, cache_read: 0 };
+  for (const e of ends) {
+    if (!e.tokens) continue;
+    tokens.input += e.tokens.input;
+    tokens.output += e.tokens.output;
+    tokens.cache_read += e.tokens.cache_read;
+  }
+  const times = [
+    mtime(file(root, id, "turns.jsonl")), mtime(file(root, id, "turn.lock")), parseTime(meta.created_at),
+  ].filter((t): t is number => t !== null);
+  return {
+    id, meta,
+    running: state === "running",
+    failed: state !== "running" && (state === "stale" || ends[ends.length - 1]?.ok === false),
+    stale: state === "stale",
+    last_at: iso(Math.max(...times, 0)) as string,
+    tokens,
+  };
+}
+
+function dispatchIds(root: string): string[] {
+  const base = path.join(root, ".state", "dispatch");
+  if (!isDir(base)) return [];
+  return fs.readdirSync(base).filter((n) => ID_RE.test(n));
+}
+
+export function listDispatches(root: string): DispatchView[] {
+  const views = dispatchIds(root).map((id) => viewDispatch(root, id)).filter((v): v is DispatchView => v !== null);
+  return views.sort((a, b) => (a.last_at < b.last_at ? 1 : a.last_at > b.last_at ? -1 : 0));
+}
+
+export function pruneDispatches(root: string, days: number): void {
+  const cutoff = iso(now() - days * 86400) as string;
+  for (const v of listDispatches(root)) {
+    if (!v.running && v.last_at < cutoff) fs.rmSync(dispatchDir(root, v.id), { recursive: true, force: true });
+  }
+}

@@ -1,10 +1,16 @@
 // Unit tests for the pure functions of dashboard/server.
 // Run: tests/server-unit.test.sh (node --test tests/server-unit.test.ts)
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import {
+  appendItems, closeStale, createDispatch, dispatchDir, listDispatches, lockState, processStart, pruneDispatches,
+  readItems, readLock, readMeta, releaseLock, takeLock, viewDispatch, writeLock, writeMeta,
+} from "../dashboard/server/dispatch.ts";
+import type { DispatchMeta } from "../dashboard/server/dispatch.ts";
 import { HARNESSES } from "../dashboard/server/harness.ts";
 import { Center } from "../dashboard/server/scan.ts";
 import { readSessionRecord } from "../dashboard/server/session-record.ts";
@@ -511,4 +517,178 @@ test("codex parser handles failures, started items, and other item types", () =>
 
 test("parsers ignore lines that are not JSON", () => {
   for (const h of Object.values(HARNESSES)) assert.deepEqual(h.parseLine("not json"), { items: [] });
+});
+
+// ---------------------------------------------------------------------------
+// dispatch folder store
+
+const ID_A = "11111111-1111-4111-8111-111111111111";
+const ID_B = "22222222-2222-4222-8222-222222222222";
+
+function metaFor(id: string, created_at = "2026-12-14T10:00:00+00:00"): DispatchMeta {
+  return { dispatch_id: id, agent: "claude", model: null, task: "p/t", cwd: "/x", session_id: null, created_at };
+}
+
+function withStore(fn: (root: string) => void) {
+  const tmp = path.join(ROOT, ".tmp");
+  fs.mkdirSync(tmp, { recursive: true });
+  const root = fs.mkdtempSync(path.join(tmp, "dispatch-"));
+  try {
+    fn(root);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+function deadPid(): number {
+  const r = spawnSync("true");
+  return r.pid;
+}
+
+test("dispatchDir rejects ids that are not 36 hex or dash characters", () => {
+  withStore((root) => {
+    assert.throws(() => dispatchDir(root, "../x"));
+    assert.throws(() => dispatchDir(root, "short"));
+    assert.equal(dispatchDir(root, ID_A), path.join(root, ".state", "dispatch", ID_A));
+  });
+});
+
+test("dispatch meta can be created, read, and replaced", () => {
+  withStore((root) => {
+    assert.equal(readMeta(root, ID_A), null);
+    createDispatch(root, metaFor(ID_A));
+    assert.deepEqual(readMeta(root, ID_A), metaFor(ID_A));
+    writeMeta(root, { ...metaFor(ID_A), session_id: "s1" });
+    assert.equal(readMeta(root, ID_A)?.session_id, "s1");
+    assert.deepEqual(fs.readdirSync(dispatchDir(root, ID_A)).filter((n) => n.includes("tmp")), []);
+  });
+});
+
+test("dispatch items are read in order and a corrupt line is skipped", () => {
+  withStore((root) => {
+    createDispatch(root, metaFor(ID_A));
+    assert.deepEqual(readItems(root, ID_B), []);
+    appendItems(root, ID_A, [{ type: "user", text: "a", at: "t1" }]);
+    fs.appendFileSync(path.join(dispatchDir(root, ID_A), "turns.jsonl"), "{not json\n");
+    appendItems(root, ID_A, [{ type: "agent", text: "b", at: "t2" }, { type: "stopped", at: "t3" }]);
+    assert.deepEqual(readItems(root, ID_A).map((i) => i.type), ["user", "agent", "stopped"]);
+  });
+});
+
+test("processStart gives a start time for a live pid and null for a dead one", () => {
+  assert.match(processStart(process.pid) ?? "", /\d{4}/);
+  assert.equal(processStart(process.pid), processStart(process.pid)?.trim());
+  assert.equal(processStart(deadPid()), null);
+});
+
+test("takeLock lets one caller win, and writeLock and releaseLock edit the lock", () => {
+  withStore((root) => {
+    createDispatch(root, metaFor(ID_A));
+    assert.equal(lockState(root, ID_A), "free");
+    assert.equal(takeLock(root, ID_A, process.pid), true);
+    assert.equal(takeLock(root, ID_A, process.pid), false);
+    assert.equal(lockState(root, ID_A), "running");
+    assert.equal(readLock(root, ID_A)?.pid, process.pid);
+    writeLock(root, ID_A, process.pid);
+    assert.equal(readLock(root, ID_A)?.started, processStart(process.pid));
+    releaseLock(root, ID_A, 1);
+    assert.equal(lockState(root, ID_A), "running");
+    releaseLock(root, ID_A, process.pid);
+    assert.equal(lockState(root, ID_A), "free");
+    assert.equal(readLock(root, ID_A), null);
+  });
+});
+
+test("a lock that names a dead pid is stale and takeLock replaces it", () => {
+  withStore((root) => {
+    createDispatch(root, metaFor(ID_A));
+    fs.writeFileSync(path.join(dispatchDir(root, ID_A), "turn.lock"),
+      JSON.stringify({ pid: deadPid(), started: "old", at: "t" }));
+    assert.equal(lockState(root, ID_A), "stale");
+    assert.equal(takeLock(root, ID_A, process.pid), true);
+    assert.equal(lockState(root, ID_A), "running");
+  });
+});
+
+test("a lock with a live pid but another start time is stale", () => {
+  withStore((root) => {
+    createDispatch(root, metaFor(ID_A));
+    fs.writeFileSync(path.join(dispatchDir(root, ID_A), "turn.lock"),
+      JSON.stringify({ pid: process.pid, started: "not the start time", at: "t" }));
+    assert.equal(lockState(root, ID_A), "stale");
+  });
+});
+
+test("closeStale ends a stale turn once and the view shows it as failed", () => {
+  withStore((root) => {
+    createDispatch(root, metaFor(ID_A));
+    appendItems(root, ID_A, [
+      { type: "turn_end", at: "t1", ok: true, exit_code: 0, tokens: { input: 1, output: 2, cache_read: 3 } },
+    ]);
+    assert.equal(closeStale(root, ID_A), false);
+    fs.writeFileSync(path.join(dispatchDir(root, ID_A), "turn.lock"),
+      JSON.stringify({ pid: deadPid(), started: "old", at: "t" }));
+    let v = viewDispatch(root, ID_A);
+    assert.equal(v?.stale, true);
+    assert.equal(v?.failed, true);
+    assert.equal(v?.running, false);
+    assert.equal(closeStale(root, ID_A), true);
+    const ends = readItems(root, ID_A).filter((i) => i.type === "turn_end");
+    assert.equal(ends.length, 2);
+    const last = ends[1];
+    assert.equal(last.type === "turn_end" && last.ok, false);
+    assert.equal(last.type === "turn_end" && last.error, "The turn stopped without finishing");
+    assert.equal(lockState(root, ID_A), "free");
+    assert.equal(closeStale(root, ID_A), false);
+    v = viewDispatch(root, ID_A);
+    assert.equal(v?.failed, true);
+    assert.equal(v?.stale, false);
+    assert.equal(readItems(root, ID_A).filter((i) => i.type === "turn_end").length, 2);
+  });
+});
+
+test("viewDispatch sums tokens over turns and reports running", () => {
+  withStore((root) => {
+    assert.equal(viewDispatch(root, ID_A), null);
+    createDispatch(root, metaFor(ID_A));
+    appendItems(root, ID_A, [
+      { type: "turn_end", at: "t1", ok: true, exit_code: 0, tokens: { input: 1, output: 2, cache_read: 3 } },
+      { type: "turn_end", at: "t2", ok: true, exit_code: 0, tokens: { input: 10, output: 20, cache_read: 30 } },
+      { type: "turn_end", at: "t3", ok: true, exit_code: 0, tokens: null },
+    ]);
+    let v = viewDispatch(root, ID_A);
+    assert.deepEqual(v?.tokens, { input: 11, output: 22, cache_read: 33 });
+    assert.equal(v?.failed, false);
+    assert.equal(v?.running, false);
+    takeLock(root, ID_A, process.pid);
+    v = viewDispatch(root, ID_A);
+    assert.equal(v?.running, true);
+    assert.equal(v?.failed, false);
+  });
+});
+
+test("listDispatches sorts by last activity and skips folders without meta", () => {
+  withStore((root) => {
+    createDispatch(root, metaFor(ID_A));
+    createDispatch(root, { ...metaFor(ID_B), created_at: "2026-12-14T11:00:00+00:00" });
+    fs.mkdirSync(dispatchDir(root, "33333333-3333-4333-8333-333333333333"), { recursive: true });
+    appendItems(root, ID_A, [{ type: "user", text: "a", at: "t" }]);
+    const old = new Date("2026-01-01T00:00:00Z");
+    fs.utimesSync(path.join(dispatchDir(root, ID_B), "meta.json"), old, old);
+    const ids = listDispatches(root).map((d) => d.id);
+    assert.deepEqual(ids, [ID_A, ID_B]);
+  });
+});
+
+test("pruneDispatches removes old folders and keeps fresh ones", () => {
+  withStore((root) => {
+    createDispatch(root, metaFor(ID_A, "2025-01-01T00:00:00+00:00"));
+    createDispatch(root, metaFor(ID_B));
+    appendItems(root, ID_A, [{ type: "user", text: "a", at: "t" }]);
+    const old = new Date(Date.now() - 31 * DAY * 1000);
+    for (const n of fs.readdirSync(dispatchDir(root, ID_A))) fs.utimesSync(path.join(dispatchDir(root, ID_A), n), old, old);
+    pruneDispatches(root, 30);
+    assert.equal(fs.existsSync(dispatchDir(root, ID_A)), false);
+    assert.equal(fs.existsSync(dispatchDir(root, ID_B)), true);
+  });
 });
