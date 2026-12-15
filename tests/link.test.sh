@@ -149,6 +149,15 @@ cp "$H" "$TMP/codex-once.json"
 HOME="$HOMEDIR" "$CENTER/bin/link.sh" >/dev/null 2>&1
 check "codex: second run changes nothing" 'cmp -s "$H" "$TMP/codex-once.json"'
 
+# --- Codex skills: links in ~/.agents/skills, user folders kept ------------
+AS="$HOMEDIR/.agents/skills"
+check "codex: skill linked into ~/.agents/skills" '[ "$(readlink "$AS/dummy")" = "$CENTER/skills/dummy" ]'
+rm "$AS/dummy"; mkdir "$AS/dummy"; echo mine >"$AS/dummy/SKILL.md"
+out="$(HOME="$HOMEDIR" "$CENTER/bin/link.sh" 2>&1)"
+check "codex: user skill folder kept" '[ ! -L "$AS/dummy" ] && [ "$(cat "$AS/dummy/SKILL.md")" = mine ]'
+check "codex: skip line printed for user skill" 'grep -q "SKIPPED Codex skill dummy" <<<"$out"'
+rm -rf "$AS/dummy"
+
 # an unparseable hooks.json stays as it is; the other sections still run
 echo '{ not json' >"$H"
 rm -f "$HOMEDIR/.config/opencode/command/dummy.md"
@@ -181,8 +190,8 @@ check "no ~/.local/bin: nothing created" '[ ! -e "$HOMEDIR/.local/bin" ]'
 mv "$HOMEDIR/.local/bin.off" "$HOMEDIR/.local/bin"
 
 # no ~/.codex: nothing is created
-rm -rf "$HOMEDIR/.codex"
+rm -rf "$HOMEDIR/.codex" "$HOMEDIR/.agents"
 HOME="$HOMEDIR" "$CENTER/bin/link.sh" >/dev/null 2>&1
-check "codex: no ~/.codex, nothing created" '[ ! -e "$HOMEDIR/.codex" ]'
+check "codex: no ~/.codex, nothing created" '[ ! -e "$HOMEDIR/.codex" ] && [ ! -e "$HOMEDIR/.agents" ]'
 
 exit $fail

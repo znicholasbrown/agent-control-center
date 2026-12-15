@@ -51,6 +51,9 @@ R="$C/.state/sessions/cx-1.json"
 check "record has agent codex" '[ "$(jq -r .agent "$R")" = codex ]'
 check "record has last_message" '[ "$(jq -r .last_message "$R")" = "Done." ]'
 check "record has resume command" '[ "$(jq -r .resume_command "$R")" = "cd $DEMO && codex resume cx-1" ]'
+jq -nc --arg c "$DEMO/my dir" '{session_id:"cx-3",cwd:$c,hook_event_name:"SessionStart",source:"startup"}' | "$SESS"
+check "resume command quotes a folder with a space" \
+  '[ "$(jq -r .resume_command "$C/.state/sessions/cx-3.json")" = "cd '"'"'$DEMO/my dir'"'"' && codex resume cx-3" ]'
 check "context file" '[ "$(cat "$C/.state/session-context/cx-1.txt")" = "$(printf "User: fix it\n\nAgent: Done.")" ]'
 ev '{hook_event_name:"SessionEnd",reason:"other"}'
 check "SessionEnd records end reason other" '[ "$(jq -r .end_reason "$R")" = other ] && [ "$(jq -r .ended_at "$R")" != null ]'

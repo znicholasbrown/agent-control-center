@@ -54,7 +54,7 @@ export function defaultRoot(): string {
   return path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 }
 
-const USAGE = "usage: cli.ts [-h] [--root ROOT] [--project PROJECT] [--json] [--no-network] [--archived]";
+const STATUS_ARGS = "[-h] [--root ROOT] [--project PROJECT] [--json] [--no-network] [--archived]";
 
 /** A small argparse: --flag, --opt value, and --opt=value. Exits 2 on a bad argument. */
 export function parseArgs(argv: string[], flags: string[], opts: string[], usage: string): Obj {
@@ -87,13 +87,16 @@ export function parseArgs(argv: string[], flags: string[], opts: string[], usage
   return a;
 }
 
+// The program name in an error line is the one the usage line shows, such as
+// "acc status" when acc runs this command.
 function fail(usage: string, msg: string): never {
-  process.stderr.write(`${usage}\n${path.basename(process.argv[1] ?? "cli.ts")}: error: ${msg}\n`);
+  const prog = usage.replace(/^usage: /, "").split(" [")[0] || path.basename(process.argv[1] ?? "cli.ts");
+  process.stderr.write(`${usage}\n${prog}: error: ${msg}\n`);
   process.exit(2);
 }
 
-export async function statusMain(argv: string[]): Promise<number> {
-  const a = parseArgs(argv, ["--json", "--no-network", "--archived"], ["--root", "--project"], USAGE);
+export async function statusMain(argv: string[], prog = "cli.ts"): Promise<number> {
+  const a = parseArgs(argv, ["--json", "--no-network", "--archived"], ["--root", "--project"], `usage: ${prog} ${STATUS_ARGS}`);
   const center = new Center(a.root || process.env.CC_ROOT || defaultRoot());
   const project: string | null = a.project || null;
   if (!a.no_network) await center.networkRefresh(center.projects().filter((p) => !project || p.slug === project));

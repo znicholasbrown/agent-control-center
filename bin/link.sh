@@ -71,6 +71,8 @@ cat >"$CFG/acc" <<'ACC'
 # Runs bin/acc of the control center that contains the current directory.
 root="$("$HOME/.config/agent-control-center/resolve" 2>/dev/null)" \
   || { echo "acc: not inside a control center" >&2; exit 1; }
+[ -x "$root/bin/acc" ] \
+  || { echo "acc: $root has no bin/acc; update it from the template to use acc" >&2; exit 1; }
 exec "$root/bin/acc" "$@"
 ACC
 chmod +x "$CFG/acc"
@@ -102,18 +104,22 @@ fi
 
 # ---- Claude Code: skills ---------------------------------------------------
 # Skills are center-agnostic (they resolve $CC contextually), so one link
-# per skill name serves every center. Last center linked wins.
-mkdir -p "$CLAUDE_DIR/skills"
-for skill_dir in "$CC_ROOT"/skills/*/; do
-  name="$(basename "$skill_dir")"
-  dest="$CLAUDE_DIR/skills/$name"
-  if [ -L "$dest" ] || [ ! -e "$dest" ]; then
-    ln -sfn "${skill_dir%/}" "$dest"
-    say "skill linked: $name"
-  else
-    say "SKIPPED skill $name — $dest exists and is not a symlink"
-  fi
-done
+# per skill name serves every center. Last center linked wins. A skill
+# folder that the user made (not a symlink) is never replaced.
+link_skills() {  # <skills dir> <label for messages>
+  mkdir -p "$1"
+  for skill_dir in "$CC_ROOT"/skills/*/; do
+    name="$(basename "$skill_dir")"
+    dest="$1/$name"
+    if [ -L "$dest" ] || [ ! -e "$dest" ]; then
+      ln -sfn "${skill_dir%/}" "$dest"
+      say "$2 linked: $name"
+    else
+      say "SKIPPED $2 $name — $dest exists and is not a symlink"
+    fi
+  done
+}
+link_skills "$CLAUDE_DIR/skills" "skill"
 
 # ---- Claude Code: hooks for EVERY registered center -----------------------
 SETTINGS="$CLAUDE_DIR/settings.json"
@@ -220,6 +226,12 @@ say "opencode command shims written"
 # session's pull and `acc run` push instead.
 CODEX_DIR="$HOME/.codex"
 CODEX_HOOKS="$CODEX_DIR/hooks.json"
+
+# ---- Codex: skills -----------------------------------------------------------
+# Codex reads personal skills from ~/.agents/skills (the shared Agent Skills
+# folder), not from ~/.codex. It follows symlinks there, so one link per skill
+# serves every center, the same as for Claude Code.
+[ -d "$CODEX_DIR" ] && link_skills "$HOME/.agents/skills" "Codex skill"
 if [ -d "$CODEX_DIR" ] && command -v jq >/dev/null 2>&1; then
   # A missing, empty, or whitespace-only file counts as {}.
   [ -n "$(tr -d '[:space:]' <"$CODEX_HOOKS" 2>/dev/null)" ] || echo '{}' >"$CODEX_HOOKS"

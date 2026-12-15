@@ -9,6 +9,7 @@
 // Security: binds 127.0.0.1 only; rejects requests whose Host or Origin is
 // not this server; every POST needs the per-process token that is written
 // into the page. No sign-in, because only this machine can connect.
+import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -22,6 +23,7 @@ import * as actions from "./actions.ts";
 import { iconFile, readIndex } from "./icons.ts";
 import * as summarizer from "./summarizer.ts";
 import * as newProject from "./new-project.ts";
+import { dispatchDir, lockState, readItems, readMeta } from "./dispatch.ts";
 import { ValueError, asciiJson, isFile, iso, now, pyStr, realpath, truthy } from "./util.ts";
 
 const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "web");
@@ -424,6 +426,20 @@ export function makeServer(state: State, port: number, token: string): http.Serv
       if (!isFile(f)) return send(res, 404, { error: "no messages saved for this session" });
       return send(res, 200, { messages: summarizer.parseContext(fs.readFileSync(f, "utf8")), at: iso(fs.statSync(f).mtimeMs / 1000) });
     }
+    if (p === "/api/dispatch/log") {
+      // The chat of one dispatch. Read only: a stale lock is reported, never repaired here.
+      const id = new URLSearchParams(query).get("id") ?? "";
+      const root = state.center.root;
+      try {
+        dispatchDir(root, id);
+      } catch {
+        return send(res, 400, { error: "bad dispatch id" });
+      }
+      const meta = readMeta(root, id);
+      if (!meta) return send(res, 404, { error: "no such dispatch" });
+      const lock = lockState(root, id);
+      return send(res, 200, { meta, items: readItems(root, id), running: lock === "running", stale: lock === "stale" });
+    }
     if (p === "/api/handoff") {
       const q: Record<string, string> = {};
       for (const part of query.split("&")) {
@@ -513,6 +529,66 @@ export function makeServer(state: State, port: number, token: string): http.Serv
       void state.checkChanged();
       return send(res, 200, { ok: true, message: msg });
     };
+
+    // The dispatch POSTs run `bin/acc dispatch` (no shell). A message goes after `--`, so
+    // that one starting with "-" is still a message.
+    const acc = (kind: string, target: string, args: string[], answer: (out: string) => object, onExit1?: object) => {
+      const bin = path.join(state.center.root, "bin", "acc");
+      return new Promise<void>((resolve) => {
+        execFile(bin, ["dispatch", ...args], { timeout: 15000, encoding: "utf8" }, (err, stdout, stderr) => {
+          const line = String(stderr).trim().split("\n").filter(Boolean).pop() ?? "";
+          if (err && (err as any).code === 1 && onExit1) {
+            // an expected race: the turn ended just before the request
+            state.record(kind, target, true, `${kind} ${target}: no turn was running`);
+            send(res, 200, onExit1);
+          } else if (err) {
+            const code = (err as any).code;
+            const msg = line || errText(err);
+            state.record(kind, target, false, msg);
+            send(res, code === 2 ? 409 : 500, { error: msg });
+          } else {
+            state.record(kind, target, true, `${kind} ${target}`);
+            state.assembled = null;
+            state.wake();
+            void state.checkChanged();
+            send(res, 200, answer(String(stdout).trim()));
+          }
+          resolve();
+        });
+      });
+    };
+    const dispatchId = (): string | null => {
+      const id = str("id");
+      try {
+        dispatchDir(state.center.root, id);
+        return id;
+      } catch {
+        return null;
+      }
+    };
+    if (p === "/api/dispatch/start") {
+      const task = str("task");
+      if (!task || task.startsWith("-")) return send(res, 400, { error: "task is required" });
+      const agent = str("agent");
+      const model = str("model");
+      const message = str("message");
+      if (agent.startsWith("-") || model.startsWith("-")) return send(res, 400, { error: "bad agent or model" });
+      const args = [task, ...(agent ? ["--agent", agent] : []), ...(model ? ["--model", model] : [])];
+      if (message.trim()) args.push("--", message);
+      return acc("dispatch", task, args, (out) => ({ id: out }));
+    }
+    if (p === "/api/dispatch/send") {
+      const id = dispatchId();
+      if (!id) return send(res, 400, { error: "bad dispatch id" });
+      const message = str("message");
+      if (!message.trim()) return send(res, 400, { error: "message is required" });
+      return acc("dispatch-send", id, ["--id", id, "--", message], () => ({ id }));
+    }
+    if (p === "/api/dispatch/stop") {
+      const id = dispatchId();
+      if (!id) return send(res, 400, { error: "bad dispatch id" });
+      return acc("dispatch-stop", id, ["--stop", id], () => ({ ok: true }), { ok: true, running: false });
+    }
 
     const ign: string[] | null = Array.isArray(body.ignored) ? body.ignored : null;
     if (p === "/api/worktree/remove") {

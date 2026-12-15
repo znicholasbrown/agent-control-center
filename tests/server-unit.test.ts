@@ -1,9 +1,17 @@
 // Unit tests for the pure functions of dashboard/server.
 // Run: tests/server-unit.test.sh (node --test tests/server-unit.test.ts)
 import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import {
+  appendItems, closeStale, createDispatch, dispatchDir, listDispatches, lockState, processStart, pruneDispatches,
+  readItems, readLock, readMeta, releaseLock, takeLock, viewDispatch, writeLock, writeMeta,
+} from "../dashboard/server/dispatch.ts";
+import type { DispatchMeta } from "../dashboard/server/dispatch.ts";
+import { HARNESSES } from "../dashboard/server/harness.ts";
 import { Center } from "../dashboard/server/scan.ts";
 import { readSessionRecord } from "../dashboard/server/session-record.ts";
 import {
@@ -407,6 +415,8 @@ test("readSessionRecord maps old Claude records", () => {
     assert.equal(readSessionRecord({ session_id: "s1", end_reason: old }, "x")!.end_reason, neutral, old);
   }
   assert.equal(readSessionRecord({ session_id: "s1", agent: "other" }, "x")!.agent, "other");
+  assert.equal(readSessionRecord({ session_id: "s1", cwd: "/my dir/it's" }, "x")!.resume_command,
+    "cd '/my dir/it'\\''s' && claude --resume s1");
 });
 
 test("readSessionRecord rejects junk", () => {
@@ -420,4 +430,413 @@ test("readSessionRecord rejects junk", () => {
 test("readSessionRecord takes the id from the file name when missing", () => {
   assert.equal(readSessionRecord({ cwd: "/w" }, "from-file")!.session_id, "from-file");
   assert.equal(readSessionRecord({ version: 1, agent: "codex" }, "from-file")!.session_id, "from-file");
+});
+
+function fixtureLines(name: string): string[] {
+  return fs.readFileSync(path.join(ROOT, "tests/fixtures/dispatch", name), "utf8").split("\n").filter(Boolean);
+}
+
+function parseAll(harness: string, name: string) {
+  const h = HARNESSES[harness];
+  const items: unknown[] = [];
+  let sessionId: string | undefined;
+  let tokens: unknown;
+  for (const l of fixtureLines(name)) {
+    const u = h.parseLine(l);
+    items.push(...u.items);
+    sessionId = u.sessionId ?? sessionId;
+    tokens = u.tokens ?? tokens;
+  }
+  return { items, sessionId, tokens };
+}
+
+test("turn commands match the documented argv", () => {
+  const c = HARNESSES.claude;
+  assert.deepEqual(c.firstTurn("hi", null, "d1"),
+    ["claude", "-p", "--session-id", "d1", "--permission-mode", "auto", "--output-format", "stream-json", "--verbose", "--", "hi"]);
+  assert.deepEqual(c.firstTurn("hi", "m", "d1"),
+    ["claude", "-p", "--session-id", "d1", "--permission-mode", "auto", "--output-format", "stream-json", "--verbose", "--model", "m", "--", "hi"]);
+  assert.deepEqual(c.nextTurn("s1", "more", null),
+    ["claude", "-p", "--resume", "s1", "--permission-mode", "auto", "--output-format", "stream-json", "--verbose", "--", "more"]);
+  assert.deepEqual(c.nextTurn("s1", "more", "m"),
+    ["claude", "-p", "--resume", "s1", "--permission-mode", "auto", "--output-format", "stream-json", "--verbose", "--model", "m", "--", "more"]);
+  const x = HARNESSES.codex;
+  assert.deepEqual(x.firstTurn("hi", null, "d1"), ["codex", "exec", "--json", "--approve-for-me", "--", "hi"]);
+  assert.deepEqual(x.firstTurn("hi", "m", "d1"), ["codex", "exec", "--json", "--approve-for-me", "-m", "m", "--", "hi"]);
+  assert.deepEqual(x.nextTurn("s1", "more", null), ["codex", "exec", "--json", "--approve-for-me", "resume", "s1", "--", "more"]);
+  assert.deepEqual(x.nextTurn("s1", "more", "m"), ["codex", "exec", "--json", "--approve-for-me", "-m", "m", "resume", "s1", "--", "more"]);
+});
+
+test("a message that starts with a dash comes after --, so no harness reads it as an option", () => {
+  for (const h of Object.values(HARNESSES)) {
+    for (const argv of [h.firstTurn("- fix the tests", null, "d1"), h.nextTurn("s1", "--help me", "m")]) {
+      const text = argv[argv.length - 1];
+      assert.match(text, /^-/);
+      assert.equal(argv[argv.length - 2], "--", `${h.name}: ${JSON.stringify(argv)}`);
+      assert.equal(argv.indexOf("--"), argv.length - 2);
+    }
+  }
+});
+
+test("claude parser reads the recorded turn", () => {
+  const r = parseAll("claude", "claude-turn.jsonl");
+  assert.equal(r.sessionId, "baedc373-3de0-4990-83d3-bcd699566a7b");
+  assert.deepEqual(r.items, [
+    { type: "tool", name: "Bash", summary: "echo sample-ok" },
+    { type: "agent", text: "The command ran and printed `sample-ok`." },
+  ]);
+  assert.deepEqual(r.tokens, { input: 4 + 44386, output: 95, cache_read: 67891 });
+});
+
+test("claude parser reports an error result and summarizes tools", () => {
+  const h = HARNESSES.claude;
+  assert.equal(h.parseLine(JSON.stringify({ type: "result", is_error: true, result: "Boom" })).error, "Boom");
+  const tool = (input: unknown) => (h.parseLine(JSON.stringify({
+    type: "assistant", message: { content: [{ type: "tool_use", name: "T", input }] },
+  })).items[0] as { summary: string }).summary;
+  assert.equal(tool({ file_path: "/a/b", pattern: "x" }), "/a/b");
+  assert.equal(tool({ pattern: "x*" }), "x*");
+  assert.equal(tool({ n: 1, other: "first" }), "first");
+  assert.equal(tool({ n: 1 }), "");
+  assert.equal(tool({ command: "a\nb" }), "a");
+  assert.equal(tool({ command: "x".repeat(300) }).length, 120);
+});
+
+test("codex parser reads the recorded turns", () => {
+  const r = parseAll("codex", "codex-turn.jsonl");
+  assert.equal(r.sessionId, "01a2771f-5993-75b3-ace7-616e0f506fd2");
+  assert.deepEqual(r.items, [
+    { type: "agent", text: "I\u2019ll run the command." },
+    { type: "tool", name: "Shell", summary: "echo sample-ok" },
+    { type: "agent", text: "The command printed `sample-ok`." },
+  ]);
+  assert.deepEqual(r.tokens, { input: 34318 - 22329, output: 47, cache_read: 22329 });
+  assert.equal(parseAll("codex", "codex-resume.jsonl").items.length, 3);
+});
+
+test("codex parser handles failures, started items, and other item types", () => {
+  const h = HARNESSES.codex;
+  assert.equal(h.parseLine(JSON.stringify({ type: "turn.failed", error: { message: "nope" } })).error, "nope");
+  assert.equal(h.parseLine(JSON.stringify({ type: "error", message: "bad" })).error, "bad");
+  assert.deepEqual(h.parseLine(JSON.stringify({ type: "item.started", item: { type: "command_execution", command: "ls" } })).items, []);
+  assert.deepEqual(h.parseLine(JSON.stringify({
+    type: "item.completed", item: { type: "file_change", changes: [{ path: "a.ts" }, { path: "b.ts" }] },
+  })).items, [{ type: "tool", name: "Edit", summary: "a.ts, b.ts" }]);
+  assert.deepEqual(h.parseLine(JSON.stringify({ type: "item.completed", item: { type: "web_search" } })).items,
+    [{ type: "tool", name: "web_search", summary: "" }]);
+});
+
+test("parsers ignore lines that are not JSON", () => {
+  for (const h of Object.values(HARNESSES)) assert.deepEqual(h.parseLine("not json"), { items: [] });
+});
+
+// ---------------------------------------------------------------------------
+// dispatch folder store
+
+const ID_A = "11111111-1111-4111-8111-111111111111";
+const ID_B = "22222222-2222-4222-8222-222222222222";
+
+function metaFor(id: string, created_at = "2026-12-14T10:00:00+00:00"): DispatchMeta {
+  return { dispatch_id: id, agent: "claude", model: null, task: "p/t", cwd: "/x", session_id: null, created_at };
+}
+
+function withStore(fn: (root: string) => void) {
+  const tmp = path.join(ROOT, ".tmp");
+  fs.mkdirSync(tmp, { recursive: true });
+  const root = fs.mkdtempSync(path.join(tmp, "dispatch-"));
+  try {
+    fn(root);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+function deadPid(): number {
+  const r = spawnSync("true");
+  return r.pid;
+}
+
+test("dispatchDir rejects ids that are not 36 hex or dash characters", () => {
+  withStore((root) => {
+    assert.throws(() => dispatchDir(root, "../x"));
+    assert.throws(() => dispatchDir(root, "short"));
+    assert.equal(dispatchDir(root, ID_A), path.join(root, ".state", "dispatch", ID_A));
+  });
+});
+
+test("dispatch meta can be created, read, and replaced", () => {
+  withStore((root) => {
+    assert.equal(readMeta(root, ID_A), null);
+    createDispatch(root, metaFor(ID_A));
+    assert.deepEqual(readMeta(root, ID_A), metaFor(ID_A));
+    writeMeta(root, { ...metaFor(ID_A), session_id: "s1" });
+    assert.equal(readMeta(root, ID_A)?.session_id, "s1");
+    assert.deepEqual(fs.readdirSync(dispatchDir(root, ID_A)).filter((n) => n.includes("tmp")), []);
+  });
+});
+
+test("dispatch items are read in order and a corrupt line is skipped", () => {
+  withStore((root) => {
+    createDispatch(root, metaFor(ID_A));
+    assert.deepEqual(readItems(root, ID_B), []);
+    appendItems(root, ID_A, [{ type: "user", text: "a", at: "t1" }]);
+    fs.appendFileSync(path.join(dispatchDir(root, ID_A), "turns.jsonl"), "{not json\n");
+    appendItems(root, ID_A, [{ type: "agent", text: "b", at: "t2" }, { type: "stopped", at: "t3" }]);
+    assert.deepEqual(readItems(root, ID_A).map((i) => i.type), ["user", "agent", "stopped"]);
+  });
+});
+
+test("an item appended after a torn last line starts on its own line", () => {
+  withStore((root) => {
+    createDispatch(root, metaFor(ID_A));
+    appendItems(root, ID_A, [{ type: "user", text: "a", at: "t1" }]);
+    fs.appendFileSync(path.join(dispatchDir(root, ID_A), "turns.jsonl"), '{"type":"agent","te');
+    appendItems(root, ID_A, [{ type: "turn_end", at: "t2", ok: false, exit_code: null, tokens: null, error: "x" }]);
+    assert.deepEqual(readItems(root, ID_A).map((i) => i.type), ["user", "turn_end"]);
+  });
+});
+
+test("processStart gives a start time for a live pid and null for a dead one", () => {
+  assert.match(processStart(process.pid) ?? "", /\d{4}/);
+  assert.equal(processStart(process.pid), processStart(process.pid)?.trim());
+  assert.equal(processStart(deadPid()), null);
+});
+
+test("takeLock lets one caller win, and writeLock and releaseLock edit the lock", () => {
+  withStore((root) => {
+    createDispatch(root, metaFor(ID_A));
+    assert.equal(lockState(root, ID_A), "free");
+    assert.equal(takeLock(root, ID_A, process.pid), true);
+    assert.equal(takeLock(root, ID_A, process.pid), false);
+    assert.equal(lockState(root, ID_A), "running");
+    assert.equal(readLock(root, ID_A)?.pid, process.pid);
+    writeLock(root, ID_A, process.pid);
+    assert.equal(readLock(root, ID_A)?.started, processStart(process.pid));
+    releaseLock(root, ID_A, 1);
+    assert.equal(lockState(root, ID_A), "running");
+    releaseLock(root, ID_A, process.pid);
+    assert.equal(lockState(root, ID_A), "free");
+    assert.equal(readLock(root, ID_A), null);
+  });
+});
+
+test("a lock that names a dead pid is stale and takeLock replaces it", () => {
+  withStore((root) => {
+    createDispatch(root, metaFor(ID_A));
+    fs.writeFileSync(path.join(dispatchDir(root, ID_A), "turn.lock"),
+      JSON.stringify({ pid: deadPid(), started: "old", at: "t" }));
+    assert.equal(lockState(root, ID_A), "stale");
+    assert.equal(takeLock(root, ID_A, process.pid), true);
+    assert.equal(lockState(root, ID_A), "running");
+  });
+});
+
+test("a lock with a live pid but another start time is stale", () => {
+  withStore((root) => {
+    createDispatch(root, metaFor(ID_A));
+    fs.writeFileSync(path.join(dispatchDir(root, ID_A), "turn.lock"),
+      JSON.stringify({ pid: process.pid, started: "not the start time", at: "t" }));
+    assert.equal(lockState(root, ID_A), "stale");
+  });
+});
+
+// Put a stub `ps` first on PATH. It fails the first `fails` calls (all
+// calls when fails is null), then runs the real ps.
+function withStubPs(root: string, fails: number | null, fn: () => void) {
+  const bin = path.join(root, "stub-bin");
+  fs.mkdirSync(bin, { recursive: true });
+  const count = path.join(bin, "count");
+  fs.writeFileSync(path.join(bin, "ps"), [
+    "#!/bin/sh",
+    `n=$(cat "${count}" 2>/dev/null || echo 0); echo $((n + 1)) >"${count}"`,
+    fails === null ? "exit 1" : `[ "$n" -lt ${fails} ] && exit 1`,
+    'exec /bin/ps "$@"',
+  ].join("\n") + "\n", { mode: 0o755 });
+  const old = process.env.PATH;
+  process.env.PATH = `${bin}${path.delimiter}${old}`;
+  try {
+    fn();
+  } finally {
+    process.env.PATH = old;
+  }
+}
+
+test("a lock whose live pid ps cannot see stays running", () => {
+  withStore((root) => {
+    createDispatch(root, metaFor(ID_A));
+    const lockFile = path.join(dispatchDir(root, ID_A), "turn.lock");
+    fs.writeFileSync(lockFile, JSON.stringify({ pid: process.pid, started: processStart(process.pid), at: "t" }));
+    withStubPs(root, null, () => {
+      assert.equal(lockState(root, ID_A), "running");
+      assert.equal(closeStale(root, ID_A), false);
+      assert.equal(takeLock(root, ID_A, process.pid), false);
+      // pid 1 belongs to another user: kill(1, 0) fails with EPERM, and the process lives.
+      fs.writeFileSync(lockFile, JSON.stringify({ pid: 1, started: "x", at: "t" }));
+      assert.equal(lockState(root, ID_A), "running");
+      fs.writeFileSync(lockFile, JSON.stringify({ pid: deadPid(), started: "x", at: "t" }));
+      assert.equal(lockState(root, ID_A), "stale");
+    });
+    assert.equal(readItems(root, ID_A).length, 0);
+  });
+});
+
+test("takeLock retries ps once and never writes a lock without a start time", () => {
+  withStore((root) => {
+    createDispatch(root, metaFor(ID_A));
+    withStubPs(root, 1, () => {
+      assert.equal(takeLock(root, ID_A, process.pid), true);
+    });
+    assert.equal(readLock(root, ID_A)?.started, processStart(process.pid));
+    releaseLock(root, ID_A, process.pid);
+    fs.rmSync(path.join(root, "stub-bin"), { recursive: true });
+    withStubPs(root, null, () => {
+      assert.throws(() => takeLock(root, ID_A, process.pid), /start time/);
+      assert.equal(readLock(root, ID_A), null);
+      assert.equal(lockState(root, ID_A), "free");
+    });
+  });
+});
+
+test("closeStale ends a stale turn once and the view shows it as failed", () => {
+  withStore((root) => {
+    createDispatch(root, metaFor(ID_A));
+    appendItems(root, ID_A, [
+      { type: "turn_end", at: "t1", ok: true, exit_code: 0, tokens: { input: 1, output: 2, cache_read: 3 } },
+    ]);
+    assert.equal(closeStale(root, ID_A), false);
+    fs.writeFileSync(path.join(dispatchDir(root, ID_A), "turn.lock"),
+      JSON.stringify({ pid: deadPid(), started: "old", at: "t" }));
+    let v = viewDispatch(root, ID_A);
+    assert.equal(v?.stale, true);
+    assert.equal(v?.failed, true);
+    assert.equal(v?.running, false);
+    assert.equal(closeStale(root, ID_A), true);
+    const ends = readItems(root, ID_A).filter((i) => i.type === "turn_end");
+    assert.equal(ends.length, 2);
+    const last = ends[1];
+    assert.equal(last.type === "turn_end" && last.ok, false);
+    assert.equal(last.type === "turn_end" && last.error, "The turn stopped without finishing");
+    assert.equal(lockState(root, ID_A), "free");
+    assert.equal(closeStale(root, ID_A), false);
+    v = viewDispatch(root, ID_A);
+    assert.equal(v?.failed, true);
+    assert.equal(v?.stale, false);
+    assert.equal(readItems(root, ID_A).filter((i) => i.type === "turn_end").length, 2);
+  });
+});
+
+test("viewDispatch sums tokens over turns and reports running", () => {
+  withStore((root) => {
+    assert.equal(viewDispatch(root, ID_A), null);
+    createDispatch(root, metaFor(ID_A));
+    appendItems(root, ID_A, [
+      { type: "turn_end", at: "t1", ok: true, exit_code: 0, tokens: { input: 1, output: 2, cache_read: 3 } },
+      { type: "turn_end", at: "t2", ok: true, exit_code: 0, tokens: { input: 10, output: 20, cache_read: 30 } },
+      { type: "turn_end", at: "t3", ok: true, exit_code: 0, tokens: null },
+    ]);
+    let v = viewDispatch(root, ID_A);
+    assert.deepEqual(v?.tokens, { input: 11, output: 22, cache_read: 33 });
+    assert.equal(v?.failed, false);
+    assert.equal(v?.running, false);
+    takeLock(root, ID_A, process.pid);
+    v = viewDispatch(root, ID_A);
+    assert.equal(v?.running, true);
+    assert.equal(v?.failed, false);
+  });
+});
+
+test("listDispatches sorts by last activity and skips folders without meta", () => {
+  withStore((root) => {
+    createDispatch(root, metaFor(ID_A));
+    createDispatch(root, { ...metaFor(ID_B), created_at: "2026-12-14T11:00:00+00:00" });
+    fs.mkdirSync(dispatchDir(root, "33333333-3333-4333-8333-333333333333"), { recursive: true });
+    appendItems(root, ID_A, [{ type: "user", text: "a", at: "t" }]);
+    const old = new Date("2026-01-01T00:00:00Z");
+    fs.utimesSync(path.join(dispatchDir(root, ID_B), "meta.json"), old, old);
+    const ids = listDispatches(root).map((d) => d.id);
+    assert.deepEqual(ids, [ID_A, ID_B]);
+  });
+});
+
+test("pruneDispatches removes old folders and keeps fresh ones", () => {
+  withStore((root) => {
+    createDispatch(root, metaFor(ID_A, "2025-01-01T00:00:00+00:00"));
+    createDispatch(root, metaFor(ID_B));
+    appendItems(root, ID_A, [{ type: "user", text: "a", at: "t" }]);
+    const old = new Date(Date.now() - 31 * DAY * 1000);
+    for (const n of fs.readdirSync(dispatchDir(root, ID_A))) fs.utimesSync(path.join(dispatchDir(root, ID_A), n), old, old);
+    pruneDispatches(root, 30);
+    assert.equal(fs.existsSync(dispatchDir(root, ID_A)), false);
+    assert.equal(fs.existsSync(dispatchDir(root, ID_B)), true);
+  });
+});
+
+// Run `fn` in two node processes at the same moment against one dispatch folder.
+// Each prints its result as JSON, then stays alive briefly so a lock naming it stays live.
+async function raceTwo(root: string, call: string): Promise<unknown[]> {
+  const script = path.join(root, "race.ts");
+  fs.writeFileSync(script, [
+    `import { takeLock, closeStale } from ${JSON.stringify(path.join(ROOT, "dashboard/server/dispatch.ts"))};`,
+    `const [root, id, at] = process.argv.slice(2);`,
+    `while (Date.now() < Number(at)) {}`,
+    `const r = ${call};`,
+    `console.log(JSON.stringify(r));`,
+    `setTimeout(() => {}, 700);`,
+  ].join("\n"));
+  const at = String(Date.now() + 600);
+  const run = () => new Promise<unknown>((resolve, reject) => {
+    const c = spawn("node", [script, root, ID_A, at], { stdio: ["ignore", "pipe", "inherit"] });
+    let out = "";
+    c.stdout.on("data", (d) => (out += d));
+    c.on("error", reject);
+    c.on("close", () => resolve(JSON.parse(out)));
+  });
+  return Promise.all([run(), run()]);
+}
+
+test("two processes racing for a stale lock: exactly one takeLock wins", async () => {
+  const tmp = path.join(ROOT, ".tmp");
+  fs.mkdirSync(tmp, { recursive: true });
+  const root = fs.mkdtempSync(path.join(tmp, "dispatch-"));
+  try {
+    createDispatch(root, metaFor(ID_A));
+    fs.writeFileSync(path.join(dispatchDir(root, ID_A), "turn.lock"),
+      JSON.stringify({ pid: deadPid(), started: "old", at: "t" }));
+    const results = await raceTwo(root, "takeLock(root, id, process.pid)");
+    assert.deepEqual([...results].sort(), [false, true]);
+    assert.equal(fs.existsSync(path.join(dispatchDir(root, ID_A), "turn.guard")), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("two processes racing to close a stale turn: exactly one turn_end", async () => {
+  const tmp = path.join(ROOT, ".tmp");
+  fs.mkdirSync(tmp, { recursive: true });
+  const root = fs.mkdtempSync(path.join(tmp, "dispatch-"));
+  try {
+    createDispatch(root, metaFor(ID_A));
+    fs.writeFileSync(path.join(dispatchDir(root, ID_A), "turn.lock"),
+      JSON.stringify({ pid: deadPid(), started: "old", at: "t" }));
+    const results = await raceTwo(root, "closeStale(root, id)");
+    assert.deepEqual([...results].sort(), [false, true]);
+    assert.equal(readItems(root, ID_A).filter((i) => i.type === "turn_end").length, 1);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("closeStale leaves a live lock alone, and an old guard from a dead holder is broken", () => {
+  withStore((root) => {
+    createDispatch(root, metaFor(ID_A));
+    takeLock(root, ID_A, process.pid);
+    assert.equal(closeStale(root, ID_A), false);
+    assert.equal(lockState(root, ID_A), "running");
+    releaseLock(root, ID_A, process.pid);
+    const g = path.join(dispatchDir(root, ID_A), "turn.guard");
+    fs.writeFileSync(g, "");
+    const old = new Date(Date.now() - 60000);
+    fs.utimesSync(g, old, old);
+    assert.equal(takeLock(root, ID_A, process.pid), true);
+  });
 });

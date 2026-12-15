@@ -1,15 +1,21 @@
 // bin/acc: one entry point for the control-center commands.
 //
 //   node dashboard/server/acc.ts <root> <command> [args]
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { statusMain } from "./cli.ts";
-import { HARNESSES, taskPrompt } from "./harness.ts";
+import {
+  appendItems, closeStale, createDispatch, type DispatchMeta, dispatchDir, lockState, pruneDispatches, readItems,
+  readLock, readMeta, releaseLock, takeLock, writeLock, writeMeta,
+} from "./dispatch.ts";
+import type { ChatItem, Tokens } from "./dispatch-types.ts";
+import { codexHooksTrusted, HARNESSES, taskPrompt } from "./harness.ts";
 import { Center } from "./scan.ts";
-import { parseFrontmatter } from "./util.ts";
+import { iso, now, parseFrontmatter } from "./util.ts";
 
 export interface AccCommand {
   name: string;
@@ -85,6 +91,42 @@ function spawnHarness(argv: string[], cwd: string, env: NodeJS.ProcessEnv): Prom
   });
 }
 
+const TASK_RE = /^([A-Za-z0-9_-][A-Za-z0-9._-]*)\/([A-Za-z0-9_-][A-Za-z0-9._-]*)$/;
+
+export interface ResolvedTask { project: string; task: string; handoff: string; cwd: string }
+
+/**
+ * Find the handoff of <project>/<task> and the folder the agent works in: the
+ * bound worktree when it exists inside the project, else the project folder.
+ * Returns the error line when the target is not a task.
+ */
+export function resolveTask(root: string, target: string): ResolvedTask | string {
+  const m = TASK_RE.exec(target);
+  if (!m) return `acc: '${target}' is not <project>/<task>`;
+  const [, project, task] = m;
+  const rel = `projects/${project}/handoffs/${task}.md`;
+  const handoff = path.join(root, rel);
+  if (!fs.existsSync(handoff)) return `acc: no handoff ${rel}`;
+  const projectDir = path.join(root, "projects", project);
+  const wt = parseFrontmatter(fs.readFileSync(handoff, "utf8")).worktree;
+  let cwd = projectDir;
+  if (typeof wt === "string" && wt && wt !== "none") {
+    try {
+      // Resolve symlinks, then require the folder to stay inside the project.
+      const dir = fs.realpathSync(path.join(projectDir, wt));
+      const r = path.relative(fs.realpathSync(projectDir), dir);
+      const inside = r !== "" && !r.startsWith("..") && !path.isAbsolute(r);
+      if (inside && fs.statSync(dir).isDirectory()) cwd = dir;
+    } catch {
+      // missing folder: use the project directory
+    }
+  }
+  return { project, task, handoff, cwd };
+}
+
+const unknownAgent = (agent: string) =>
+  `acc: unknown agent '${agent}' (known: ${Object.keys(HARNESSES).join(", ")})`;
+
 async function runMain(args: string[], root: string): Promise<number> {
   const usage = "usage: acc run <project>/<task> [--agent claude|codex] [--model <model>] [--dry-run]";
   let target: string | null = null;
@@ -108,36 +150,20 @@ async function runMain(args: string[], root: string): Promise<number> {
       return 2;
     }
   }
-  const m = target && /^([A-Za-z0-9_-][A-Za-z0-9._-]*)\/([A-Za-z0-9_-][A-Za-z0-9._-]*)$/.exec(target);
-  if (!m) {
+  if (!target || !TASK_RE.test(target)) {
     process.stderr.write(`${usage}\n`);
     return 2;
   }
-  const [, project, task] = m;
-  const rel = `projects/${project}/handoffs/${task}.md`;
-  const handoff = path.join(root, rel);
-  if (!fs.existsSync(handoff)) {
-    process.stderr.write(`acc: no handoff ${rel}\n`);
+  const t = resolveTask(root, target);
+  if (typeof t === "string") {
+    process.stderr.write(`${t}\n`);
     return 2;
   }
+  const { project, task, handoff, cwd } = t;
   const harness = HARNESSES[agent];
   if (!harness) {
-    process.stderr.write(`acc: unknown agent '${agent}' (known: ${Object.keys(HARNESSES).join(", ")})\n`);
+    process.stderr.write(`${unknownAgent(agent)}\n`);
     return 2;
-  }
-  const projectDir = path.join(root, "projects", project);
-  const wt = parseFrontmatter(fs.readFileSync(handoff, "utf8")).worktree;
-  let cwd = projectDir;
-  if (typeof wt === "string" && wt && wt !== "none") {
-    try {
-      // Resolve symlinks, then require the folder to stay inside the project.
-      const dir = fs.realpathSync(path.join(projectDir, wt));
-      const rel = path.relative(fs.realpathSync(projectDir), dir);
-      const inside = rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
-      if (inside && fs.statSync(dir).isDirectory()) cwd = dir;
-    } catch {
-      // missing folder: use the project directory
-    }
   }
   const argv = harness.start(taskPrompt(project, task, handoff), model);
   const env = { ACC_TASK: `${project}/${task}`, ACC_MODE: "interactive" };
@@ -172,10 +198,384 @@ async function runMain(args: string[], root: string): Promise<number> {
   return code;
 }
 
+// --- acc dispatch ----------------------------------------------------------
+// A dispatched task runs without a terminal: each message starts one turn of
+// the harness in a detached runner process (`acc dispatch --turn <id>`), which
+// writes the chat to .state/dispatch/<id>/. The status page runs these
+// commands and maps exit 2 with its stderr line to HTTP 409.
+
+const DISPATCH_USAGE = "usage: acc dispatch <project>/<task> [--agent claude|codex] [--model <model>] [--wait] [<message>]"
+  + " | --id <dispatch_id> [--wait] <message> | --stop <dispatch_id>";
+const BUSY = "acc: a turn is already running for this dispatch";
+const CODEX_UNTRUSTED = "acc: Codex hooks are not trusted yet. Run /hooks in Codex once, then dispatch again.";
+const STARTED_FROM_HANDOFF = "Started from the handoff";
+const MESSAGE_FILE = "next-message.txt";
+const STDERR_KEEP = 20;
+const DISPATCH_KEEP_DAYS = 30;
+// The runner waits this long for the parent to name it in the lock.
+const OWNER_WAIT_MS = 5000;
+const WAIT_POLL_MS = 100;
+// A stop sends SIGTERM to the harness's process group, and SIGKILL this
+// long after if the turn has not ended.
+const STOP_KILL_MS = 10_000;
+// After the harness exits, read its remaining output for at most this long.
+// A child that the harness left running can hold the pipes open for ever.
+const EXIT_DRAIN_MS = 2000;
+const ACC_TS = fileURLToPath(import.meta.url);
+
+const stamp = () => iso(now()) as string;
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const writeOut = (text: string) => new Promise<void>((resolve) => process.stdout.write(text, () => resolve()));
+
+function errorLine(line: string, code = 2): number {
+  process.stderr.write(`${line}\n`);
+  return code;
+}
+
+/** The meta of an existing dispatch, or null for an unknown or malformed id. */
+function findDispatch(root: string, id: string): DispatchMeta | null {
+  try {
+    return readMeta(root, id);
+  } catch {
+    return null;
+  }
+}
+
+function codexRefused(agent: string): boolean {
+  return agent === "codex" && !codexHooksTrusted(os.homedir());
+}
+
+async function dispatchMain(args: string[], root: string): Promise<number> {
+  const opts: Record<string, string> = {};
+  const positional: string[] = [];
+  let wait = false;
+  let rest = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (rest || !a.startsWith("-")) positional.push(a);
+    else if (a === "--") rest = true;
+    else if (a === "--wait") wait = true;
+    else if (["--agent", "--model", "--id", "--stop", "--turn"].includes(a) && args[i + 1] !== undefined) {
+      opts[a.slice(2)] = args[++i];
+    } else return errorLine(DISPATCH_USAGE);
+  }
+  const has = (...keys: string[]) => keys.some((k) => k in opts);
+  if (opts.turn !== undefined) {
+    if (has("agent", "model", "id", "stop") || wait || positional.length) return errorLine(DISPATCH_USAGE);
+    return turnMain(root, opts.turn);
+  }
+  if (opts.stop !== undefined) {
+    if (has("agent", "model", "id") || wait || positional.length) return errorLine(DISPATCH_USAGE);
+    return stopTurn(root, opts.stop);
+  }
+  if (opts.id !== undefined) {
+    if (has("agent", "model") || positional.length !== 1 || !positional[0]) return errorLine(DISPATCH_USAGE);
+    const id = opts.id;
+    const meta = findDispatch(root, id);
+    if (!meta) return errorLine(`acc: no dispatch ${id}`);
+    if (codexRefused(meta.agent)) return errorLine(CODEX_UNTRUSTED);
+    try {
+      closeStale(root, id);
+    } catch (e: any) {
+      return errorLine(`acc: ${e.message}`);
+    }
+    if (lockState(root, id) === "running") return errorLine(BUSY);
+    return startTurn(root, id, positional[0], wait);
+  }
+  if (positional.length < 1 || positional.length > 2 || !TASK_RE.test(positional[0])) return errorLine(DISPATCH_USAGE);
+  const t = resolveTask(root, positional[0]);
+  if (typeof t === "string") return errorLine(t);
+  const agent = opts.agent ?? "claude";
+  if (!HARNESSES[agent]) return errorLine(unknownAgent(agent));
+  if (codexRefused(agent)) return errorLine(CODEX_UNTRUSTED);
+  const id = crypto.randomUUID();
+  createDispatch(root, {
+    dispatch_id: id, agent, model: opts.model ?? null, task: `${t.project}/${t.task}`, cwd: t.cwd,
+    // Claude takes the session id we give it; Codex names its thread in the stream.
+    session_id: agent === "claude" ? id : null, created_at: stamp(),
+  });
+  return startTurn(root, id, positional[1] ?? "", wait);
+}
+
+/** Lock the dispatch, start the detached runner, and print the id. */
+async function startTurn(root: string, id: string, message: string, wait: boolean): Promise<number> {
+  let took: boolean;
+  try {
+    took = takeLock(root, id, process.pid);
+  } catch (e: any) {
+    return errorLine(`acc: ${e.message}`);
+  }
+  if (!took) return errorLine(BUSY);
+  const dir = dispatchDir(root, id);
+  const before = readItems(root, id).length;
+  fs.writeFileSync(path.join(dir, MESSAGE_FILE), message);
+  const log = fs.openSync(path.join(dir, "runner.log"), "a");
+  let child: ChildProcess;
+  try {
+    // Detached in its own process group, so that the end of this command or
+    // a restart of the status page does not stop the turn.
+    child = spawn(process.execPath, [ACC_TS, root, "dispatch", "--turn", id], {
+      cwd: root, detached: true, stdio: ["ignore", log, log],
+    });
+  } finally {
+    fs.closeSync(log);
+  }
+  child.on("error", () => {});
+  if (child.pid === undefined) {
+    releaseLock(root, id, process.pid);
+    return errorLine("acc: cannot start the turn runner", 1);
+  }
+  child.unref();
+  try {
+    writeLock(root, id, child.pid);
+  } catch {
+    // ps gave no start time: the runner names itself in the lock after OWNER_WAIT_MS
+  }
+  await writeOut(`${id}\n`);
+  if (!wait) return 0;
+  for (;;) {
+    const state = lockState(root, id);
+    if (state === "free") break;
+    if (state === "stale") {
+      try {
+        closeStale(root, id);
+      } catch {
+        // the guard is busy; try again on the next poll
+      }
+    }
+    await sleep(WAIT_POLL_MS);
+  }
+  const ends = readItems(root, id).slice(before).filter((i) => i.type === "turn_end");
+  const last = ends[ends.length - 1];
+  return last && last.type === "turn_end" && last.ok ? 0 : 1;
+}
+
+function stopTurn(root: string, id: string): number {
+  if (!findDispatch(root, id)) return errorLine(`acc: no dispatch ${id}`);
+  const lock = lockState(root, id) === "running" ? readLock(root, id) : null;
+  if (!lock) return errorLine("acc: no turn is running for this dispatch", 1);
+  try {
+    process.kill(lock.pid, "SIGTERM");
+  } catch {
+    return errorLine("acc: no turn is running for this dispatch", 1);
+  }
+  return 0;
+}
+
+/**
+ * Call fn with each line of a stream, including a last line without a
+ * newline. Returns a function that ends the reading early: it passes the
+ * last partial line to fn and ignores any later data.
+ */
+function eachLine(stream: NodeJS.ReadableStream, fn: (line: string) => void): () => void {
+  let buf = "";
+  let ended = false;
+  const end = () => {
+    if (ended) return;
+    ended = true;
+    if (buf) fn(buf);
+    buf = "";
+  };
+  stream.setEncoding("utf8");
+  stream.on("data", (d: string) => {
+    if (ended) return;
+    buf += d;
+    for (let i = buf.indexOf("\n"); i >= 0; i = buf.indexOf("\n")) {
+      fn(buf.slice(0, i).replace(/\r$/, ""));
+      buf = buf.slice(i + 1);
+    }
+  });
+  stream.on("end", end);
+  return end;
+}
+
+/** Send a signal to the process group that pid leads. False when the group is gone. */
+function killGroup(pid: number, signal: NodeJS.Signals): boolean {
+  try {
+    process.kill(-pid, signal);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The runner: one turn of the harness, written to the dispatch folder. */
+async function turnMain(root: string, id: string): Promise<number> {
+  const meta = findDispatch(root, id);
+  if (!meta) return errorLine(`acc: no dispatch ${id}`);
+  let stopping = false;
+  let harnessChild: ChildProcess | null = null;
+  let killTimer: NodeJS.Timeout | undefined;
+  // The harness leads its own process group, so that the stop also reaches
+  // the tools it started. SIGKILL follows if the turn does not end.
+  const stop = () => {
+    stopping = true;
+    const pid = harnessChild?.pid;
+    if (pid === undefined || killTimer) return;
+    killGroup(pid, "SIGTERM");
+    killTimer = setTimeout(() => {
+      if (harnessChild?.pid === pid) killGroup(pid, "SIGKILL");
+    }, STOP_KILL_MS);
+  };
+  process.on("SIGTERM", stop);
+  process.on("SIGINT", stop);
+  process.on("SIGHUP", () => {});
+  // The parent names this process in the lock right after the spawn. Wait
+  // for that write, so that it cannot land after the release at the end.
+  const deadline = Date.now() + OWNER_WAIT_MS;
+  while (readLock(root, id)?.pid !== process.pid && Date.now() < deadline) await sleep(20);
+  if (readLock(root, id)?.pid !== process.pid) writeLock(root, id, process.pid);
+  try {
+    const msgFile = path.join(dispatchDir(root, id), MESSAGE_FILE);
+    let message = "";
+    try {
+      message = fs.readFileSync(msgFile, "utf8");
+    } catch {
+      // no message file: the turn starts from the handoff
+    }
+    fs.rmSync(msgFile, { force: true });
+    try {
+      pruneDispatches(root, DISPATCH_KEEP_DAYS);
+    } catch (e: any) {
+      process.stderr.write(`acc: cannot remove old dispatches: ${e.message}\n`);
+    }
+    if (await runScript(root, "bin/sync.sh", ["pull"]) !== 0) {
+      process.stderr.write("acc: sync pull failed; continuing with the local docs\n");
+    }
+    // Claude: the dispatch id names the session, and any earlier turn, even a
+    // stopped one, started it. Codex: the thread id arrives in the stream, and
+    // without one there is no thread to resume.
+    const first = meta.agent === "claude"
+      ? !readItems(root, id).some((i) => i.type === "user")
+      : meta.session_id === null;
+    appendItems(root, id, [{ type: "user", text: message || STARTED_FROM_HANDOFF, at: stamp() }]);
+    const harness = HARNESSES[meta.agent];
+    if (!harness) {
+      appendItems(root, id, [{
+        type: "turn_end", at: stamp(), ok: false, exit_code: null, tokens: null, error: unknownAgent(meta.agent),
+      }]);
+      return 0;
+    }
+    let argv: string[];
+    if (first) {
+      const [project, task] = meta.task.split("/");
+      const handoff = path.join(root, "projects", project, "handoffs", `${task}.md`);
+      const prompt = taskPrompt(project, task, handoff);
+      argv = harness.firstTurn(message ? `${prompt}\n\n${message}` : prompt, meta.model, id);
+    } else {
+      argv = harness.nextTurn(meta.session_id as string, message, meta.model);
+    }
+    if (stopping) {
+      appendItems(root, id, [{ type: "stopped", at: stamp() }]);
+      return 0;
+    }
+    await new Promise<void>((resolve, reject) => {
+      let error: string | undefined;
+      // An exception in a stream handler stops the harness and fails the turn.
+      let failure: unknown;
+      let tokens: Tokens | null = null;
+      const errLines: string[] = [];
+      let done = false;
+      let drainTimer: NodeJS.Timeout | undefined;
+      const child = spawn(argv[0], argv.slice(1), {
+        cwd: meta.cwd,
+        env: { ...process.env, ACC_MODE: "dispatched", ACC_TASK: meta.task },
+        stdio: ["ignore", "pipe", "pipe"],
+        detached: true,
+      });
+      harnessChild = child;
+      const guard = <A extends unknown[]>(fn: (...a: A) => void) => (...a: A) => {
+        try {
+          fn(...a);
+        } catch (e) {
+          if (failure === undefined) {
+            failure = e;
+            if (child.pid !== undefined) killGroup(child.pid, "SIGTERM");
+          }
+        }
+      };
+      const finish = (item: ChatItem) => {
+        if (done) return;
+        done = true;
+        harnessChild = null;
+        clearTimeout(killTimer);
+        clearTimeout(drainTimer);
+        if (failure !== undefined) return reject(failure);
+        try {
+          appendItems(root, id, [stopping ? { type: "stopped", at: stamp() } : item]);
+          resolve();
+        } catch (e) {
+          reject(e);
+        }
+      };
+      const endOut = eachLine(child.stdout!, guard((line: string) => {
+        const u = harness.parseLine(line);
+        appendItems(root, id, u.items.map((i) => ({ ...i, at: stamp() }) as ChatItem));
+        if (u.sessionId && meta.session_id === null) {
+          meta.session_id = u.sessionId;
+          writeMeta(root, meta);
+        }
+        if (u.tokens) tokens = u.tokens;
+        if (u.error) error = u.error;
+      }));
+      const endErr = eachLine(child.stderr!, guard((line: string) => {
+        errLines.push(line);
+        if (errLines.length > STDERR_KEEP) errLines.shift();
+      }));
+      child.on("error", (e) => {
+        // Only a failed spawn has no 'close' event to wait for.
+        if (child.pid === undefined) {
+          finish({
+            type: "turn_end", at: stamp(), ok: false, exit_code: null, tokens: null,
+            error: `acc: cannot start ${argv[0]}: ${e.message}`,
+          });
+        }
+      });
+      const endTurn = (code: number | null) => {
+        if (done) return;
+        endOut();
+        endErr();
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        const ok = code === 0 && error === undefined;
+        const end: ChatItem = { type: "turn_end", at: stamp(), ok, exit_code: code, tokens };
+        if (!ok) end.error = error ?? (errLines.join("\n") || `${argv[0]} exited with code ${code}`);
+        finish(end);
+      };
+      // 'close' waits for every process that holds the pipes. A child that
+      // the harness left running can hold them, so the turn also ends a
+      // short time after the harness itself exits.
+      child.on("exit", (code) => {
+        drainTimer = setTimeout(() => endTurn(code), EXIT_DRAIN_MS);
+      });
+      child.on("close", (code) => endTurn(code));
+    });
+  } catch (e: any) {
+    // Without a turn_end the chat would show the message with no answer.
+    const msg = e?.message ?? String(e);
+    try {
+      appendItems(root, id, [{ type: "turn_end", at: stamp(), ok: false, exit_code: null, tokens: null, error: msg }]);
+    } catch (e2: any) {
+      process.stderr.write(`acc: the turn failed (${msg}) and the failure was not recorded: ${e2?.message ?? e2}\n`);
+    }
+  } finally {
+    if (await runScript(root, "bin/sync.sh", ["push"]) !== 0) {
+      process.stderr.write("acc: sync push failed; run 'acc sync push' to retry\n");
+    }
+    releaseLock(root, id, process.pid);
+  }
+  return 0;
+}
+
 export const COMMANDS: AccCommand[] = [
   { name: "help", summary: "List the commands", run: async (_a, _r) => { process.stdout.write(helpText()); return 0; } },
-  { name: "status", summary: "Show every task, worktree, session, and release", run: (a, r) => statusMain(["--root", r, ...a]) },
+  { name: "status", summary: "Show every task, worktree, session, and release", run: (a, r) => statusMain(["--root", r, ...a], "acc status") },
   { name: "run", summary: "Start an agent on a task: run <project>/<task> [--agent claude|codex] [--model m] [--dry-run]", run: runMain },
+  {
+    name: "dispatch",
+    summary: "Run a task without a terminal: dispatch <project>/<task> [--agent a] [--model m] [message], or --id <id> <message>",
+    run: dispatchMain,
+  },
   { name: "sessions", summary: "List agent sessions that have not ended (--all, --json)", run: sessionsMain },
   { name: "dashboard", summary: "Start, stop, or inspect the status page", run: script("bin/dashboard") },
   {

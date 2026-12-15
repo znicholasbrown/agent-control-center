@@ -38,7 +38,7 @@ input="$(cat)"
       prompt: .prompt, notification: (if $k == "ask" then .message else null end),
       source: .source, transcript_path: .transcript_path,
       reason: ({prompt_input_exit: "exited", clear: "cleared", logout: "logged-out"}[.reason // ""] // "other"),
-      resume_command: ("cd " + (.cwd // "") + " && claude --resume " + (.session_id // ""))})
+      resume_command: ("cd " + ((.cwd // "") | (if test("^[A-Za-z0-9_./+-]+$") then . else @sh end)) + " && claude --resume " + (.session_id // ""))})
   | if type == "array" then @tsv else tojson end
 ' <<<"$input" 2>/dev/null)
 [ -n "$sid" ] && [ -n "$kind" ] || exit 0

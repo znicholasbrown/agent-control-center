@@ -1,0 +1,7 @@
+{"type":"thread.started","thread_id":"01a2771f-5993-75b3-ace7-616e0f506fd2"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"I’ll run the command.","phase":"commentary"}}
+{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"/bin/zsh -lc 'echo resume-ok'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"/bin/zsh -lc 'echo resume-ok'","aggregated_output":"resume-ok\n","exit_code":0,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"The command printed `resume-ok`.","phase":"final_answer"}}
+{"type":"turn.completed","usage":{"input_tokens":75897,"cached_input_tokens":59191,"cache_write_input_tokens":0,"output_tokens":94,"reasoning_output_tokens":0}}

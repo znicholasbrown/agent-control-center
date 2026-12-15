@@ -110,6 +110,29 @@ EOF
 cat >"$C/.state/sessions/codex-1.json" <<EOF
 {"version":1,"session_id":"codex-1","agent":"codex","mode":"interactive","task":null,"state":"needs-you","cwd":"$C/projects/demo/code/repo/pushed-task","last_activity":"$now","started_at":"$now","pid":$$,"pid_started":"$(ps -o lstart= -p $$)","resume_command":"codex resume x1"}
 EOF
+# dispatched sessions: a folder per dispatch in .state/dispatch/
+WT="$C/projects/demo/code/repo/pushed-task"
+dispatch() {  # id session_id
+  mkdir -p "$C/.state/dispatch/$1"
+  jq -n --arg id "$1" --arg s "$2" --arg c "$WT" --arg t "$now" \
+    '{dispatch_id:$id,agent:"claude",model:null,task:"demo/pushed-task",cwd:$c,session_id:(if $s == "" then null else $s end),created_at:$t}' \
+    >"$C/.state/dispatch/$1/meta.json"
+  printf '{"type":"user","text":"go","at":"%s"}\n' "$now" >"$C/.state/dispatch/$1/turns.jsonl"
+}
+drecord() {  # session_id
+  cat >"$C/.state/sessions/$1.json" <<EOF
+{"version":1,"session_id":"$1","agent":"claude","mode":"dispatched","task":"demo/pushed-task","state":"idle","cwd":"$WT","last_activity":"$now","started_at":"$now","pid":999999,"pid_started":"Mon Jan  1 00:00:00 2024","ended_at":"$now","end_reason":"exited"}
+EOF
+}
+DA=aaaaaaaa-0000-0000-0000-00000000000a; DB=aaaaaaaa-0000-0000-0000-00000000000b
+DC=aaaaaaaa-0000-0000-0000-00000000000c; DD=aaaaaaaa-0000-0000-0000-00000000000d
+dispatch $DA disp-a; drecord disp-a   # a live lock
+jq -n --argjson p $$ --arg s "$(ps -o lstart= -p $$ | sed 's/[[:space:]]*$//')" --arg t "$now" '{pid:$p,started:$s,at:$t}' >"$C/.state/dispatch/$DA/turn.lock"
+dispatch $DB disp-b; drecord disp-b   # no lock, last turn ended ok
+printf '{"type":"turn_end","at":"%s","ok":true,"exit_code":0,"tokens":{"input":5,"output":7,"cache_read":1}}\n' "$now" >>"$C/.state/dispatch/$DB/turns.jsonl"
+dispatch $DC disp-c; drecord disp-c   # a lock naming a dead process
+printf '{"pid":999999,"started":"Mon Jan  1 00:00:00 2024","at":"%s"}' "$now" >"$C/.state/dispatch/$DC/turn.lock"
+dispatch $DD ""                       # no session record, no session id yet
 # the hook itself: a session start inside the center writes a record
 jq -n --arg c "$C/projects/demo" '{session_id:"hook-1",cwd:$c,hook_event_name:"SessionStart",source:"startup"}' \
   | "$C/bin/adapters/claude-session.sh"
@@ -147,6 +170,24 @@ EOF
 cp "$C/.state/sessions/hook-4.json" "$TMP/hook-4.before"
 jq -n --arg c "$HCWD" '{session_id:"hook-4",cwd:$c,hook_event_name:"PostToolUse"}' | "$C/bin/adapters/claude-session.sh"
 HK_LATE="$(cmp -s "$C/.state/sessions/hook-4.json" "$TMP/hook-4.before" && echo same || echo changed)"
+# an old record upgraded by an event that keeps the state shows its old state
+cat >"$C/.state/sessions/hook-5.json" <<EOF
+{"session_id":"hook-5","cwd":"$HCWD","last_event":"Stop","started_at":"$now"}
+EOF
+jq -n --arg c "$HCWD" '{session_id:"hook-5",cwd:$c,hook_event_name:"Notification",notification_type:"idle_prompt",message:"waiting"}' \
+  | "$C/bin/adapters/claude-session.sh"
+HK_OLDSTATE="$(jq -r '[.version, .state] | map(tostring) | join("|")' "$C/.state/sessions/hook-5.json")"
+# a resume without ACC_TASK keeps the task; the mode follows the new start
+hook SessionStart '{"source":"resume"}'
+HK_RESUME="$(rec '[.task, .mode, .ended_at] | map(tostring) | join("|")')"
+# the agent process start time has no trailing padding
+jq -n --arg c "$HCWD" '{agent:"claude",session_id:"hook-6",cwd:$c,event:"start"}' \
+  | "$C/bin/adapters/session-record.sh" --procs 'bash' --from $$
+HK_PID="$(jq -r --argjson p $$ '(.pid_started | test("^\\S.*\\S$")) and (.pid == $p)' "$C/.state/sessions/hook-6.json")"
+# a folder with a space is quoted in the resume command
+jq -n --arg c "$HCWD/my dir" '{session_id:"hook-7",cwd:$c,hook_event_name:"SessionStart",source:"startup"}' \
+  | "$C/bin/adapters/claude-session.sh"
+HK_QUOTE="$(jq -r .resume_command "$C/.state/sessions/hook-7.json")"
 
 # ---- two more projects for archive and clone removal ------------------------
 for p in old spare; do
@@ -215,6 +256,14 @@ check "v1 record keeps its state"        ".sessions[] | select(.id == \"codex-1\
 check "v1 record keeps its agent"        ".sessions[] | select(.id == \"codex-1\") | .agent" codex
 check "v1 record keeps its resume"       ".sessions[] | select(.id == \"codex-1\") | .resume" "codex resume x1"
 check "dead session is lost"             ".sessions[] | select(.id == \"dead-1\") | .state" lost
+check "dispatch with a live lock works"   ".sessions[] | select(.id == \"disp-a\") | [.state, .mode, .dispatch.running, .dispatch.failed] | join(\"|\")" "working|dispatched|true|false"
+check "dispatch row keeps its worktree"  ".sessions[] | select(.id == \"disp-a\") | .worktree_id" demo/repo/pushed-task
+check "finished dispatch waits"           ".sessions[] | select(.id == \"disp-b\") | [.state, .dispatch.running, .dispatch.failed, .dispatch.tokens.output] | join(\"|\")" "waiting|false|false|7"
+check "finished dispatch is not lost"     "[.tasks[].reasons[]? | select(.code == \"session-lost\") | .text | select(contains(\"disp-b\"))] | length" 0
+check "dead lock needs you"               ".sessions[] | select(.id == \"disp-c\") | [.state, .dispatch.failed] | join(\"|\")" "needs-you|true"
+check "dispatch without a record is a row" "[.sessions[] | select(.id == \"$DD\")] | length" 1
+check "that row is dispatched"            ".sessions[] | select(.id == \"$DD\") | [.mode, .task, .project, .resume, .state, .dispatch.id] | map(tostring) | join(\"|\")" "dispatched|demo/pushed-task|demo|null|waiting|$DD"
+check "ordinary session has no dispatch"  ".sessions[] | select(.id == \"live-1\") | .dispatch" null
 check "hook wrote a record"              ".sessions[] | select(.id == \"hook-1\") | .project" demo
 check "hook ignores outside sessions"    "[.sessions[] | select(.id == \"out-1\")] | length" 0
 hcheck() {  # name got expected
@@ -228,6 +277,10 @@ hcheck "hook: stop waits"                "$HK_STOP" "waiting|null"
 hcheck "hook: end is not revived"        "$HK_END" "true|exited|waiting"
 hcheck "hook: old record is upgraded"     "$HK_OLD" "1|working|4|2|old start|false"
 hcheck "hook: late event on old ended record writes nothing" "$HK_LATE" "same"
+hcheck "hook: upgraded old record keeps its state" "$HK_OLDSTATE" "1|waiting"
+hcheck "hook: resume without ACC_TASK keeps the task" "$HK_RESUME" "demo/pushed-task|interactive|null"
+hcheck "hook: pid_started has no padding" "$HK_PID" "true"
+hcheck "hook: folder with a space is quoted" "$HK_QUOTE" "cd '$HCWD/my dir' && claude --resume hook-7"
 
 # ---- server actions ----------------------------------------------------------
 echo "server"

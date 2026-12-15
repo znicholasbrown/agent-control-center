@@ -125,6 +125,28 @@ export interface Session {
   task: string | null
   /** Null when the agent has no resume command. */
   resume: string | null
+  /** Set when the page started the session without a terminal (a dispatch). */
+  dispatch?: { id: string; running: boolean; failed: boolean; tokens: Tokens } | null
+}
+
+/** Token counts of a dispatched session, summed over its turns. */
+export interface Tokens { input: number; output: number; cache_read: number }
+
+/** One stored item of a dispatched chat (server dispatch-types.ts). */
+export type ChatItem =
+  | { type: "user"; text: string; at: string }
+  | { type: "agent"; text: string; at: string }
+  | { type: "tool"; name: string; summary: string; at: string }
+  | { type: "turn_end"; at: string; ok: boolean; exit_code: number | null; tokens: Tokens | null; error?: string }
+  | { type: "stopped"; at: string }
+
+/** GET /api/dispatch/log: the chat of one dispatch. */
+export interface DispatchLog {
+  meta: { dispatch_id: string; agent: string; model: string | null; task: string; cwd: string; session_id: string | null; created_at: string }
+  items: ChatItem[]
+  running: boolean
+  /** The turn's runner died: a last turn without an end failed. */
+  stale: boolean
 }
 
 export interface Clone {
