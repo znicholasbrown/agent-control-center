@@ -1,5 +1,7 @@
 // Agent harnesses that `acc run` and `acc dispatch` can start, and the prompt
 // `acc run` gives them.
+import fs from "node:fs";
+import path from "node:path";
 import type { ParsedItem, StreamUpdate } from "./dispatch-types.ts";
 
 export interface Harness {
@@ -170,4 +172,21 @@ export const HARNESSES: Record<string, Harness> = {
 
 export function taskPrompt(project: string, task: string, handoffPath: string): string {
   return `Continue the control-center task ${project}/${task}. Read ${handoffPath} first, then work from its Next steps.`;
+}
+
+/**
+ * True when Codex trusts the pre_tool_use hook in <home>/.codex/hooks.json.
+ * Codex asks for that trust in its terminal, which a dispatched turn does not
+ * have, so an untrusted hook would stop every tool call.
+ */
+export function codexHooksTrusted(home: string): boolean {
+  let lines: string[];
+  try {
+    lines = fs.readFileSync(path.join(home, ".codex", "config.toml"), "utf8").split(/\r?\n/);
+  } catch {
+    return false;
+  }
+  const head = `[hooks.state."${home}/.codex/hooks.json:pre_tool_use:`;
+  return lines.some((line, i) =>
+    line.trim().startsWith(head) && lines.slice(i + 1, i + 4).some((l) => l.trim().startsWith("trusted_hash =")));
 }
