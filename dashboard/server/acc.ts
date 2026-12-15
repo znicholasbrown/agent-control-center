@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { statusMain } from "./cli.ts";
 import {
   appendItems, closeStale, createDispatch, type DispatchMeta, dispatchDir, lockState, pruneDispatches,
-  readItems, readLock, readMeta, releaseLock, setIsolated, takeLock, taskDispatches, viewDispatch, writeLock, writeMeta,
+  readItems, readLock, readMeta, releaseLock, setIsolated, takeLock, taskDispatches, updateMeta, viewDispatch, writeLock, writeMeta,
 } from "./dispatch.ts";
 import type { ChatItem, Tokens } from "./dispatch-types.ts";
 import { codexHooksTrusted, HARNESSES, taskPrompt } from "./harness.ts";
@@ -576,8 +576,7 @@ async function turnMain(root: string, id: string): Promise<number> {
         if (u.sessionId && meta.session_id === null) {
           meta.session_id = u.sessionId;
           // Write a fresh copy: an old folder's isolation may have changed since this turn began.
-          const fresh = readMeta(root, id);
-          if (fresh) writeMeta(root, { ...fresh, session_id: u.sessionId });
+          updateMeta(root, id, (fresh) => ({ ...fresh, session_id: u.sessionId as string }));
         }
         if (u.tokens) tokens = u.tokens;
         if (u.error) error = u.error;

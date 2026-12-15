@@ -60,6 +60,18 @@ export function writeMeta(root: string, meta: DispatchMeta): void {
 }
 
 /**
+ * Read meta.json, change it, and write it back under meta.guard, so that two
+ * writers (the runner, the chat migration) never lose each other's change.
+ * Does nothing when the dispatch has no meta.json.
+ */
+export function updateMeta(root: string, id: string, fn: (m: DispatchMeta) => DispatchMeta): void {
+  withGuard(dispatchDir(root, id), `meta of dispatch ${id}`, () => {
+    const m = readMeta(root, id);
+    if (m) writeMeta(root, fn(m));
+  }, "meta.guard");
+}
+
+/**
  * True when the turns of the dispatch get no notes. The switch is its own
  * file, so that `acc dispatch --isolate` and the runner, which writes the
  * Codex thread id to meta.json, never write the same file.
@@ -77,11 +89,11 @@ export function setIsolated(root: string, id: string, on: boolean): void {
   fs.rmSync(p, { force: true });
   // An old folder keeps the switch in meta.json. Clearing it there can race
   // with the runner, but only once per old folder.
-  const meta = readMeta(root, id);
-  if (meta && "isolated" in meta) {
+  updateMeta(root, id, (meta) => {
+    if (!("isolated" in meta)) return meta;
     const { isolated: _, ...rest } = meta;
-    writeMeta(root, rest);
-  }
+    return rest;
+  });
 }
 
 export function appendItems(root: string, id: string, items: ChatItem[]): void {

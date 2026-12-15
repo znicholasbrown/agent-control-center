@@ -1089,3 +1089,20 @@ test("migrateDispatches makes one chat per task and is idempotent", () => {
 test("chatDir rejects a bad id", () => {
   assert.throws(() => chatDir("/x", "../x"), /bad chat id/);
 });
+
+test("migrateDispatches from two processes makes one chat per task", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "acc-chat-"));
+  const rows = [
+    ["11111111-1111-1111-1111-111111111111", "demo/a"], ["22222222-2222-2222-2222-222222222222", "demo/a"],
+    ["33333333-3333-3333-3333-333333333333", "demo/b"],
+  ];
+  for (const [id, task] of rows) {
+    createDispatch(root, { dispatch_id: id, agent: "claude", model: null, task, cwd: root, session_id: null, created_at: "2026-01-01T00:00:00Z" });
+  }
+  const mod = path.join(ROOT, "dashboard", "server", "chat.ts");
+  const code = `import(${JSON.stringify(mod)}).then(({ migrateDispatches }) => migrateDispatches(${JSON.stringify(root)}));`;
+  const run = () => new Promise<number | null>((res) => spawn("node", ["-e", code], { stdio: "inherit" }).on("close", res));
+  assert.deepEqual(await Promise.all([run(), run()]), [0, 0]);
+  assert.equal(listChats(root).length, 2);
+  assert.equal(readMeta(root, rows[0][0])!.chat_id, readMeta(root, rows[1][0])!.chat_id);
+});

@@ -5,7 +5,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { dispatchIds, readMeta, withGuard, writeMeta } from "./dispatch.ts";
+import { dispatchIds, readMeta, updateMeta, withGuard } from "./dispatch.ts";
 import { isDir, ValueError } from "./util.ts";
 
 export interface ChatEvent {
@@ -90,22 +90,26 @@ export function listChats(root: string): ChatMeta[] {
 /**
  * Give every dispatch that has a task and no chat a chat: one chat per task.
  * Returns the number of chats created. A second run finds nothing to do.
+ * Commands call this at start, so it runs under a guard and reads the metas
+ * inside it: a second process then finds nothing left to do.
  */
 export function migrateDispatches(root: string): number {
-  const groups = new Map<string, { id: string; created_at: string }[]>();
-  for (const id of dispatchIds(root)) {
-    const meta = readMeta(root, id);
-    if (!meta || !meta.task || meta.chat_id) continue;
-    groups.set(meta.task, [...(groups.get(meta.task) ?? []), { id, created_at: meta.created_at }]);
-  }
-  for (const [task, members] of groups) {
-    const first = members.map((d) => d.created_at).sort()[0];
-    const [project, slug] = task.split("/");
-    const chat = newChat(root, project, slug, first, [{ type: "attach", task, by: "user", at: first }]);
-    for (const { id } of members) {
+  const base = path.join(root, ".state", "chat");
+  fs.mkdirSync(base, { recursive: true });
+  return withGuard(base, "the dispatch migration", () => {
+    const groups = new Map<string, { id: string; created_at: string }[]>();
+    for (const id of dispatchIds(root)) {
       const meta = readMeta(root, id);
-      if (meta) writeMeta(root, { ...meta, chat_id: chat.chat_id });
+      if (!meta || !meta.task || meta.chat_id) continue;
+      groups.set(meta.task, [...(groups.get(meta.task) ?? []), { id, created_at: meta.created_at }]);
     }
-  }
-  return groups.size;
+    for (const [task, members] of groups) {
+      const first = members.map((d) => d.created_at).sort()[0];
+      const [project, slug] = task.split("/");
+      const chat = newChat(root, project, slug, first, [{ type: "attach", task, by: "user", at: first }]);
+      // The runner writes session_id to the same file, so update under the dispatch's meta guard.
+      for (const { id } of members) updateMeta(root, id, (meta) => ({ ...meta, chat_id: chat.chat_id }));
+    }
+    return groups.size;
+  }, "migrate.guard");
 }
