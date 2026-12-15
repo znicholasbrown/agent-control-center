@@ -586,6 +586,16 @@ test("dispatch items are read in order and a corrupt line is skipped", () => {
   });
 });
 
+test("an item appended after a torn last line starts on its own line", () => {
+  withStore((root) => {
+    createDispatch(root, metaFor(ID_A));
+    appendItems(root, ID_A, [{ type: "user", text: "a", at: "t1" }]);
+    fs.appendFileSync(path.join(dispatchDir(root, ID_A), "turns.jsonl"), '{"type":"agent","te');
+    appendItems(root, ID_A, [{ type: "turn_end", at: "t2", ok: false, exit_code: null, tokens: null, error: "x" }]);
+    assert.deepEqual(readItems(root, ID_A).map((i) => i.type), ["user", "turn_end"]);
+  });
+});
+
 test("processStart gives a start time for a live pid and null for a dead one", () => {
   assert.match(processStart(process.pid) ?? "", /\d{4}/);
   assert.equal(processStart(process.pid), processStart(process.pid)?.trim());

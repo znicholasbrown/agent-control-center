@@ -54,7 +54,31 @@ export function writeMeta(root: string, meta: DispatchMeta): void {
 
 export function appendItems(root: string, id: string, items: ChatItem[]): void {
   if (!items.length) return;
-  fs.appendFileSync(file(root, id, "turns.jsonl"), items.map((i) => JSON.stringify(i) + "\n").join(""));
+  const p = file(root, id, "turns.jsonl");
+  const text = items.map((i) => JSON.stringify(i) + "\n").join("");
+  // A writer that died in mid-write leaves a last line without a newline.
+  // Start on a new line, so that only the torn line is lost.
+  fs.appendFileSync(p, endsTorn(p) ? "\n" + text : text);
+}
+
+/** True when the file is not empty and does not end with a newline. */
+function endsTorn(p: string): boolean {
+  let fd: number;
+  try {
+    fd = fs.openSync(p, "r");
+  } catch (e: any) {
+    if (e.code === "ENOENT") return false;
+    throw e;
+  }
+  try {
+    const size = fs.fstatSync(fd).size;
+    if (size === 0) return false;
+    const last = Buffer.alloc(1);
+    fs.readSync(fd, last, 0, 1, size - 1);
+    return last[0] !== 0x0a;
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 export function readItems(root: string, id: string): ChatItem[] {
