@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   appendItems, closeStale, createDispatch, dispatchDir, listDispatches, lockState, processStart, pruneDispatches,
-  readItems, readLock, readMeta, releaseLock, takeLock, viewDispatch, writeLock, writeMeta,
+  readItems, readLock, readMeta, releaseLock, setIsolated, takeLock, taskDispatches, viewDispatch, writeLock, writeMeta,
 } from "../dashboard/server/dispatch.ts";
 import type { DispatchMeta, DispatchView } from "../dashboard/server/dispatch.ts";
 import type { ChatItem } from "../dashboard/server/dispatch-types.ts";
@@ -843,6 +843,62 @@ test("closeStale leaves a live lock alone, and an old guard from a dead holder i
   });
 });
 
+test("taskDispatches views only the dispatches of the task, newest activity first", () => {
+  withStore((root) => {
+    const ID_D = "44444444-4444-4444-8444-444444444444";
+    createDispatch(root, metaFor(ID_A));
+    createDispatch(root, metaFor(ID_B));
+    createDispatch(root, { ...metaFor(ID_D), task: "p/other" });
+    appendItems(root, ID_B, [{ type: "user", text: "m", at: "2026-12-15T10:00:00+00:00" }]);
+    const old = new Date(Date.now() - 60000);
+    fs.utimesSync(path.join(dispatchDir(root, ID_A), "meta.json"), old, old);
+    appendItems(root, ID_D, [{ type: "user", text: "m", at: "2026-12-15T10:00:00+00:00" }]);
+    const want = listDispatches(root).filter((v) => v.meta.task === "p/t").map((v) => v.id);
+    const reads: string[] = [];
+    const orig = fs.readFileSync;
+    (fs as any).readFileSync = (f: any, ...rest: any[]) => {
+      reads.push(String(f));
+      return (orig as any)(f, ...rest);
+    };
+    let got: DispatchView[];
+    try {
+      got = taskDispatches(root, "p/t");
+    } finally {
+      (fs as any).readFileSync = orig;
+    }
+    assert.deepEqual(got.map((v) => v.id), want);
+    assert.equal(want.length, 2);
+    assert.equal(reads.some((f) => f.includes(ID_D) && !f.endsWith("meta.json")), false);
+    assert.deepEqual(taskDispatches(root, "p/none"), []);
+  });
+});
+
+test("setIsolated keeps isolation in its own file, and meta.json is not written", () => {
+  withStore((root) => {
+    createDispatch(root, metaFor(ID_A));
+    const metaFile = path.join(dispatchDir(root, ID_A), "meta.json");
+    const before = fs.readFileSync(metaFile, "utf8");
+    setIsolated(root, ID_A, true);
+    assert.equal(fs.existsSync(path.join(dispatchDir(root, ID_A), "isolated")), true);
+    assert.equal(fs.readFileSync(metaFile, "utf8"), before);
+    assert.equal(viewDispatch(root, ID_A)?.meta.isolated, true);
+    assert.equal(taskDispatches(root, "p/t")[0].meta.isolated, true);
+    setIsolated(root, ID_A, false);
+    assert.equal(fs.existsSync(path.join(dispatchDir(root, ID_A), "isolated")), false);
+    assert.equal(viewDispatch(root, ID_A)?.meta.isolated, false);
+  });
+});
+
+test("an old meta.json with isolated true counts as on, and setIsolated off clears it", () => {
+  withStore((root) => {
+    createDispatch(root, { ...metaFor(ID_A), isolated: true });
+    assert.equal(viewDispatch(root, ID_A)?.meta.isolated, true);
+    setIsolated(root, ID_A, false);
+    assert.equal(viewDispatch(root, ID_A)?.meta.isolated, false);
+    assert.equal("isolated" in (readMeta(root, ID_A) ?? {}), false);
+  });
+});
+
 // notes about other sessions
 
 const NOTE_HEAD = "Other sessions on this task:";
@@ -932,4 +988,38 @@ test("sessionNote: a turn in the same second as this session's last message coun
   const self = viewFor(ID_A, "claude", "2026-12-15T10:00:00+00:00");
   const items = { [ID_A]: [userAt("2026-12-15T10:00:00+00:00")], [ID_B]: [userAt("2026-12-15T10:00:00+00:00")] };
   assert.match(noteFor(items, self, [viewFor(ID_B, "codex", "2026-12-15T10:00:00+00:00")]) ?? "", /1 new turn since/);
+});
+
+test("sessionNote: an other session whose turn ended after this session's last message qualifies", () => {
+  const self = viewFor(ID_A, "claude", "2026-12-15T10:02:00+00:00");
+  const items: Record<string, ChatItem[]> = {
+    [ID_A]: [userAt("2026-12-15T10:02:00+00:00")],
+    [ID_B]: [userAt("2026-12-15T10:01:00+00:00"),
+      { type: "turn_end", at: "2026-12-15T10:03:00+00:00", ok: true, exit_code: 0, tokens: null }],
+  };
+  const other = viewFor(ID_B, "codex", "2026-12-15T10:03:00+00:00");
+  assert.equal(noteFor(items, self, [other])?.split("\n")[1],
+    `- Codex session ${ID_B}: 1 turn ended since your last message. Chat log: ${logOf(ID_B)}`);
+  // a stopped turn counts as ended; a turn that ended before this session's last message does not
+  items[ID_B] = [
+    userAt("2026-12-15T10:00:00+00:00"),
+    { type: "turn_end", at: "2026-12-15T10:01:00+00:00", ok: true, exit_code: 0, tokens: null },
+    userAt("2026-12-15T10:01:30+00:00"),
+    { type: "turn_end", at: "2026-12-15T10:03:00+00:00", ok: false, exit_code: 1, tokens: null },
+    { type: "stopped", at: "2026-12-15T10:04:00+00:00" },
+  ];
+  assert.equal(noteFor(items, self, [other])?.split("\n")[1],
+    `- Codex session ${ID_B}: 2 turns ended since your last message. Chat log: ${logOf(ID_B)}`);
+});
+
+test("sessionNote: new turns imply the ended turns, and the parts keep their order", () => {
+  const self = viewFor(ID_A, "claude", "2026-12-15T10:00:00+00:00");
+  const end = (at: string): ChatItem => ({ type: "turn_end", at, ok: true, exit_code: 0, tokens: null });
+  const items = {
+    [ID_A]: [userAt("2026-12-15T10:00:00+00:00")],
+    [ID_B]: [userAt("2026-12-15T10:01:00+00:00"), end("2026-12-15T10:02:00+00:00"), userAt("2026-12-15T10:03:00+00:00")],
+  };
+  const running = viewFor(ID_B, "codex", "2026-12-15T10:03:00+00:00", { running: true });
+  assert.equal(noteFor(items, self, [running])?.split("\n")[1],
+    `- Codex session ${ID_B}: 2 new turns since your last message, running a turn now. Chat log: ${logOf(ID_B)}`);
 });

@@ -111,6 +111,11 @@ DID2=bbbbbbbb-0000-0000-0000-000000000002
 mkdir -p "$C/.state/dispatch/$DID2"
 printf '{"dispatch_id":"%s","agent":"codex","model":null,"task":"p/t","cwd":"/x","session_id":null,"created_at":"2026-12-14T11:00:00Z","isolated":true}\n' "$DID2" >"$C/.state/dispatch/$DID2/meta.json"
 printf '{"type":"user","text":"yo","at":"2026-12-14T11:00:01Z"}\n' >"$C/.state/dispatch/$DID2/turns.jsonl"
+# isolation in its own file, as `acc dispatch --isolate` writes it
+DID3=bbbbbbbb-0000-0000-0000-000000000003
+mkdir -p "$C/.state/dispatch/$DID3"
+printf '{"dispatch_id":"%s","agent":"claude","model":null,"task":"p/u","cwd":"/x","session_id":"s3","created_at":"2026-12-14T12:00:00Z"}\n' "$DID3" >"$C/.state/dispatch/$DID3/meta.json"
+touch "$C/.state/dispatch/$DID3/isolated"
 cat >"$C/bin/acc" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$(dirname "$0")/../acc.args"
@@ -129,6 +134,8 @@ post() { curl -s -o "$TMP/resp" -w "%{http_code}" -X POST -H "X-CC-Token: $1" -H
   -d "$3" "http://127.0.0.1:$PORT$2"; }
 check "log returns the items"      "$(curl -s "http://127.0.0.1:$PORT/api/dispatch/log?id=$DID" | jq -c '[(.items | length), .running, .stale, .meta.task]')" '[2,false,false,"p/t"]'
 check "task log: two sessions, oldest first" "$(curl -s "http://127.0.0.1:$PORT/api/dispatch/log?task=p/t" | jq -c '[.sessions[] | [.meta.dispatch_id[-1:], (.items | length), .running, .stale]]')" '[["1",2,false,false],["2",1,false,false]]'
+check "log: the isolated file sets meta.isolated" "$(curl -s "http://127.0.0.1:$PORT/api/dispatch/log?id=$DID3" | jq -c '[.meta.isolated]')" '[true]'
+check "task log: the isolated file and an old meta key set meta.isolated" "$(curl -s "http://127.0.0.1:$PORT/api/dispatch/log?task=p/t" | jq -c '[.sessions[].meta.isolated]'),$(curl -s "http://127.0.0.1:$PORT/api/dispatch/log?task=p/u" | jq -c '[.sessions[].meta.isolated]')" '[false,true],[true]'
 check "task log: a task with no dispatches is empty" "$(curl -s "http://127.0.0.1:$PORT/api/dispatch/log?task=p/none" | jq -c .sessions)" '[]'
 check "task log: bad task is 400" "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/dispatch/log?task=../x")" 400
 check "log: bad id is 400"         "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/dispatch/log?id=../x")" 400
@@ -166,7 +173,7 @@ code="$(post "$TOKEN" /api/dispatch/isolate "{\"id\":\"$DID\",\"isolated\":\"on\
 check "isolate: non-boolean is 400" "$code" 400
 check "isolate: non-boolean error"  "$(jq -r .error "$TMP/resp")" "isolated must be true or false"
 check "isolate: bad id is 400"     "$(post "$TOKEN" /api/dispatch/isolate '{"id":"nope","isolated":true}')" 400
-check "state rows carry agent and isolated" "$(curl -s "http://127.0.0.1:$PORT/api/state" | jq -c '[.sessions[] | select(.dispatch != null) | [.dispatch.id[-1:], .dispatch.agent, .dispatch.isolated]] | sort')" '[["1","claude",false],["2","codex",true]]'
+check "state rows carry agent and isolated" "$(curl -s "http://127.0.0.1:$PORT/api/state" | jq -c '[.sessions[] | select(.dispatch != null) | [.dispatch.id[-1:], .dispatch.agent, .dispatch.isolated]] | sort')" '[["1","claude",false],["2","codex",true],["3","claude",true]]'
 kill "$srv"; wait "$srv" 2>/dev/null
 
 [ "$fail" = 0 ] && echo "PASS" || { echo "FAIL"; exit 1; }

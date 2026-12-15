@@ -23,7 +23,7 @@ import * as actions from "./actions.ts";
 import { iconFile, readIndex } from "./icons.ts";
 import * as summarizer from "./summarizer.ts";
 import * as newProject from "./new-project.ts";
-import { dispatchDir, listDispatches, lockState, readItems, readMeta } from "./dispatch.ts";
+import { dispatchDir, isIsolated, lockState, readItems, readMeta, taskDispatches } from "./dispatch.ts";
 import { ValueError, asciiJson, isFile, iso, now, pyStr, realpath, truthy } from "./util.ts";
 
 const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "web");
@@ -434,8 +434,7 @@ export function makeServer(state: State, port: number, token: string): http.Serv
       const taskParam = params.get("task");
       if (taskParam !== null) {
         if (!TASK_ID.test(taskParam)) return send(res, 400, { error: "bad task id" });
-        const sessions = listDispatches(root)
-          .filter((v) => v.meta.task === taskParam)
+        const sessions = taskDispatches(root, taskParam)
           .sort((a, b) => (a.meta.created_at < b.meta.created_at ? -1 : a.meta.created_at > b.meta.created_at ? 1 : 0))
           .map((v) => ({ meta: v.meta, items: readItems(root, v.id), running: v.running, stale: v.stale }));
         return send(res, 200, { sessions });
@@ -449,7 +448,10 @@ export function makeServer(state: State, port: number, token: string): http.Serv
       const meta = readMeta(root, id);
       if (!meta) return send(res, 404, { error: "no such dispatch" });
       const lock = lockState(root, id);
-      return send(res, 200, { meta, items: readItems(root, id), running: lock === "running", stale: lock === "stale" });
+      return send(res, 200, {
+        meta: { ...meta, isolated: isIsolated(root, id, meta) }, items: readItems(root, id),
+        running: lock === "running", stale: lock === "stale",
+      });
     }
     if (p === "/api/handoff") {
       const q: Record<string, string> = {};

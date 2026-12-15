@@ -126,7 +126,7 @@ export interface Session {
   /** Null when the agent has no resume command. */
   resume: string | null
   /** Set when the page started the session without a terminal (a dispatch). */
-  dispatch?: { id: string; running: boolean; failed: boolean; tokens: Tokens } | null
+  dispatch?: { id: string; running: boolean; failed: boolean; tokens: Tokens; agent?: string; isolated?: boolean } | null
 }
 
 /** Token counts of a dispatched session, summed over its turns. */
@@ -134,7 +134,9 @@ export interface Tokens { input: number; output: number; cache_read: number }
 
 /** One stored item of a dispatched chat (server dispatch-types.ts). */
 export type ChatItem =
-  | { type: "user"; text: string; at: string }
+  // model: the model the turn ran with (null: the harness default).
+  // note: the notes about other sessions that went to the agent before the text.
+  | { type: "user"; text: string; at: string; model?: string | null; note?: string }
   | { type: "agent"; text: string; at: string }
   | { type: "tool"; name: string; summary: string; at: string }
   | { type: "turn_end"; at: string; ok: boolean; exit_code: number | null; tokens: Tokens | null; error?: string }
@@ -142,12 +144,15 @@ export type ChatItem =
 
 /** GET /api/dispatch/log: the chat of one dispatch. */
 export interface DispatchLog {
-  meta: { dispatch_id: string; agent: string; model: string | null; task: string; cwd: string; session_id: string | null; created_at: string }
+  meta: { dispatch_id: string; agent: string; model: string | null; task: string; cwd: string; session_id: string | null; created_at: string; isolated?: boolean }
   items: ChatItem[]
   running: boolean
   /** The turn's runner died: a last turn without an end failed. */
   stale: boolean
 }
+
+/** GET /api/dispatch/log?task=: the chat of every dispatch of a task, oldest first. */
+export interface TaskLog { sessions: DispatchLog[] }
 
 export interface Clone {
   repo: string

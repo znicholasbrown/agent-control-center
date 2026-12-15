@@ -188,10 +188,15 @@ session. Codex dispatch needs the Codex hooks trusted once: run
 A task can have dispatched sessions of more than one harness, and they
 can run turns at the same time. Each session has its own lock. Before
 each message, the control center adds a note to the prompt. The note
-lists the other sessions on the task that ran turns since this
+lists the other sessions on the task that ran or ended turns since this
 session's last message, or that run a turn now, with the path to each
 chat log. The user item in `turns.jsonl` stores the note and the model
 of the turn. A session with `--isolate <id> on` gets no note.
+
+On the status page, each task has one chat for all its dispatched
+sessions, with a harness and model picker next to `Send` and a `Show`
+filter for one harness. Each session in the panel has a
+`Notes about other sessions` switch that turns its notes on or off.
 
 `bin/link.sh` also installs a global `acc` in
 `~/.config/agent-control-center/`. It links that file into

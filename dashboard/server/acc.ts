@@ -9,8 +9,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { statusMain } from "./cli.ts";
 import {
-  appendItems, closeStale, createDispatch, type DispatchMeta, dispatchDir, listDispatches, lockState, pruneDispatches,
-  readItems, readLock, readMeta, releaseLock, takeLock, viewDispatch, writeLock, writeMeta,
+  appendItems, closeStale, createDispatch, type DispatchMeta, dispatchDir, lockState, pruneDispatches,
+  readItems, readLock, readMeta, releaseLock, setIsolated, takeLock, taskDispatches, viewDispatch, writeLock, writeMeta,
 } from "./dispatch.ts";
 import type { ChatItem, Tokens } from "./dispatch-types.ts";
 import { codexHooksTrusted, HARNESSES, taskPrompt } from "./harness.ts";
@@ -281,10 +281,8 @@ async function dispatchMain(args: string[], root: string): Promise<number> {
     if (other("isolate") || wait || positional.length !== 1 || (value !== "on" && value !== "off")) {
       return errorLine(DISPATCH_USAGE);
     }
-    const meta = findDispatch(root, opts.isolate);
-    if (!meta) return errorLine(`acc: no dispatch ${opts.isolate}`);
-    meta.isolated = value === "on";
-    writeMeta(root, meta);
+    if (!findDispatch(root, opts.isolate)) return errorLine(`acc: no dispatch ${opts.isolate}`);
+    setIsolated(root, opts.isolate, value === "on");
     return 0;
   }
   if (opts["wait-idle"] !== undefined) {
@@ -305,6 +303,7 @@ async function dispatchMain(args: string[], root: string): Promise<number> {
       return errorLine(`acc: ${e.message}`);
     }
     if (lockState(root, id) === "running") return errorLine(BUSY);
+    // meta.model is null except in folders from before the model became per turn.
     return startTurn(root, id, positional[0], opts.model ?? meta.model, wait);
   }
   if (positional.length < 1 || positional.length > 2 || !TASK_RE.test(positional[0])) return errorLine(DISPATCH_USAGE);
@@ -315,7 +314,8 @@ async function dispatchMain(args: string[], root: string): Promise<number> {
   if (codexRefused(agent)) return errorLine(CODEX_UNTRUSTED);
   const id = crypto.randomUUID();
   createDispatch(root, {
-    dispatch_id: id, agent, model: opts.model ?? null, task: `${t.project}/${t.task}`, cwd: t.cwd,
+    // The model applies to this first turn only; its user item records it.
+    dispatch_id: id, agent, model: null, task: `${t.project}/${t.task}`, cwd: t.cwd,
     // Claude takes the session id we give it; Codex names its thread in the stream.
     session_id: agent === "claude" ? id : null, created_at: stamp(),
   });
@@ -441,7 +441,7 @@ const joinParts = (...parts: (string | null)[]) => parts.filter(Boolean).join("\
 function buildNote(root: string, id: string): string | null {
   const self = viewDispatch(root, id);
   if (!self || self.meta.isolated) return null;
-  const others = listDispatches(root).filter((v) => v.id !== id && v.meta.task === self.meta.task);
+  const others = taskDispatches(root, self.meta.task).filter((v) => v.id !== id);
   return sessionNote(self, others, (d) => readItems(root, d), (d) => path.join(dispatchDir(root, d), "turns.jsonl"));
 }
 
@@ -573,7 +573,7 @@ async function turnMain(root: string, id: string): Promise<number> {
         appendItems(root, id, u.items.map((i) => ({ ...i, at: stamp() }) as ChatItem));
         if (u.sessionId && meta.session_id === null) {
           meta.session_id = u.sessionId;
-          // Write a fresh copy: `--isolate` may have changed the file since this turn began.
+          // Write a fresh copy: an old folder's isolation may have changed since this turn began.
           const fresh = readMeta(root, id);
           if (fresh) writeMeta(root, { ...fresh, session_id: u.sessionId });
         }

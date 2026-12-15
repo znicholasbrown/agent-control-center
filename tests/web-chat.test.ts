@@ -2,7 +2,7 @@
 // Run: tests/web-chat.test.sh (node --test tests/web-chat.test.ts)
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { STALE_ERROR, chatTurns, findSession, logLoader, logTurns, newestDispatch } from "../dashboard/web-src/src/lib/chat.ts";
+import { STALE_ERROR, agentLabel, chatTurns, defaultAgent, findSession, logLoader, logTurns, modelSuggestions, newestDispatch, sendPlan, sessionTokens, showTurns, targetSession, taskChat } from "../dashboard/web-src/src/lib/chat.ts";
 import type { ChatItem } from "../dashboard/web-src/src/lib/types.ts";
 
 const at = "2026-12-14T10:00:00Z";
@@ -129,4 +129,114 @@ test("logLoader keeps the log of the same dispatch while it refetches", async ()
   calls[1].answer("log A2");
   await second;
   assert.equal(log, "log A2");
+});
+
+// A task's chat: one log per dispatch, oldest first, as GET /api/dispatch/log?task= returns them.
+const u = (text: string, t: string, extra: { model?: string | null; note?: string } = {}): ChatItem => ({ type: "user", text, at: t, ...extra });
+const a = (text: string, t: string): ChatItem => ({ type: "agent", text, at: t });
+const e = (t: string, ok = true): ChatItem => ({ type: "turn_end", at: t, ok, exit_code: ok ? 0 : 1, tokens: ok ? tokens : null });
+const meta = (id: string, agent: string, created: string, model: string | null = null) =>
+  ({ dispatch_id: id, agent, model, task: "p/t", cwd: "/x", session_id: null, created_at: created });
+const claude = { meta: meta("c1", "claude", "2026-12-15T09:00:00Z"), running: false, stale: false, items: [
+  u("first", "2026-12-15T09:00:01Z", { model: null }), a("one", "2026-12-15T09:00:02Z"), e("2026-12-15T09:00:03Z"),
+  u("third", "2026-12-15T09:02:00Z", { model: "opus", note: "Other sessions on this task:\n- Codex session x1: 1 new turn" }), a("three", "2026-12-15T09:02:01Z"), e("2026-12-15T09:02:02Z"),
+] };
+const codex = { meta: meta("x1", "codex", "2026-12-15T09:01:00Z", "gpt-5"), running: false, stale: false, items: [
+  u("second", "2026-12-15T09:01:01Z", { model: "gpt-5" }), a("two", "2026-12-15T09:01:02Z"), e("2026-12-15T09:01:03Z"),
+  u("fourth", "2026-12-15T09:03:00Z", { model: "gpt-5-mini" }), a("half", "2026-12-15T09:03:01Z"),
+] };
+
+test("taskChat merges every session's turns in the time order of their messages", () => {
+  const turns = taskChat([claude, codex]);
+  assert.deepEqual(turns.map((t) => [t.user, t.agent, t.dispatchId]), [
+    ["first", ["one"], "c1"], ["second", ["two"], "x1"], ["third", ["three"], "c1"], ["fourth", ["half"], "x1"],
+  ]);
+});
+
+test("taskChat carries each turn's harness, model, and note", () => {
+  const turns = taskChat([claude, codex]);
+  const third = turns[2];
+  assert.equal(third.harness, "claude");
+  assert.equal(third.model, "opus");
+  assert.equal(third.note, "Other sessions on this task:\n- Codex session x1: 1 new turn");
+  assert.equal(turns[0].note, null);
+  assert.equal(turns[0].model, null);
+  assert.equal(turns[1].harness, "codex");
+});
+
+test("taskChat fails an open last turn only in the session that is not running", () => {
+  const ended = taskChat([claude, codex]);
+  assert.deepEqual(ended[3].end, { ok: false, error: STALE_ERROR, tokens: null });
+  const running = taskChat([claude, { ...codex, running: true }]);
+  assert.equal(running[3].end, null);
+  const both = taskChat([{ ...claude, items: [...claude.items, u("fifth", "2026-12-15T09:04:00Z")] }, { ...codex, running: true }]);
+  assert.deepEqual(both.map((t) => [t.user, t.end === null ? null : t.end === "stopped" ? "stopped" : t.end.ok]),
+    [["first", true], ["second", true], ["third", true], ["fourth", null], ["fifth", false]]);
+  assert.deepEqual(taskChat([]), []);
+});
+
+test("a filter by harness keeps only that harness's turns", () => {
+  const turns = taskChat([claude, codex]);
+  assert.deepEqual(showTurns(turns, "codex").map((t) => t.user), ["second", "fourth"]);
+  assert.deepEqual(showTurns(turns, "claude").map((t) => t.user), ["first", "third"]);
+  assert.deepEqual(showTurns(turns, "all"), turns);
+});
+
+test("targetSession picks the newest dispatch of the harness, or null", () => {
+  const newer = { ...claude, meta: meta("c2", "claude", "2026-12-15T10:00:00Z") };
+  assert.equal(targetSession([claude, codex, newer], "claude"), "c2");
+  assert.equal(targetSession([newer, claude, codex], "claude"), "c2");
+  assert.equal(targetSession([claude, codex], "codex"), "x1");
+  assert.equal(targetSession([claude], "codex"), null);
+  assert.equal(targetSession([], "claude"), null);
+});
+
+test("defaultAgent is the harness of the last turn, else claude", () => {
+  assert.equal(defaultAgent(taskChat([claude, codex])), "codex");
+  assert.equal(defaultAgent(taskChat([claude])), "claude");
+  assert.equal(defaultAgent(taskChat([codex])), "codex");
+  assert.equal(defaultAgent([]), "claude");
+});
+
+test("modelSuggestions lists the models used with a harness, newest first, once each", () => {
+  assert.deepEqual(modelSuggestions([claude, codex], "codex"), ["gpt-5-mini", "gpt-5"]);
+  assert.deepEqual(modelSuggestions([claude, codex], "claude"), ["opus"]);
+  const again = { ...claude, items: [...claude.items, u("x", "2026-12-15T09:05:00Z", { model: "sonnet" }), u("y", "2026-12-15T09:06:00Z", { model: "opus" })] };
+  assert.deepEqual(modelSuggestions([again], "claude"), ["opus", "sonnet"]);
+  assert.deepEqual(modelSuggestions([claude, codex], "gemini"), []);
+});
+
+test("agentLabel names the harness", () => {
+  assert.equal(agentLabel("claude"), "Claude");
+  assert.equal(agentLabel("codex"), "Codex");
+});
+
+test("sessionTokens sums the token counts of a session's turns", () => {
+  assert.deepEqual(sessionTokens(claude.items), { input: 20, output: 10, cache_read: 4 });
+  assert.deepEqual(sessionTokens([]), { input: 0, output: 0, cache_read: 0 });
+});
+
+test("sendPlan waits until the task's chat has loaded", () => {
+  assert.deepEqual(sendPlan([], "claude", false), { kind: "wait" });
+  assert.deepEqual(sendPlan([claude, codex], "codex", false), { kind: "wait" });
+});
+
+test("sendPlan sends to the newest session of the harness once loaded", () => {
+  const newer = { ...claude, meta: meta("c2", "claude", "2026-12-15T10:00:00Z") };
+  assert.deepEqual(sendPlan([claude, codex, newer], "claude", true), { kind: "send", id: "c2" });
+  assert.deepEqual(sendPlan([claude, codex], "codex", true), { kind: "send", id: "x1" });
+});
+
+test("sendPlan starts a session when the loaded chat has none of that harness", () => {
+  assert.deepEqual(sendPlan([claude], "codex", true), { kind: "start" });
+  assert.deepEqual(sendPlan([], "claude", true), { kind: "start" });
+});
+
+test("a turn's key stays the same when an earlier running turn gains items", () => {
+  const before = taskChat([claude, { ...codex, running: true }]);
+  const grown = { ...codex, running: true, items: [...codex.items, a("more", "2026-12-15T09:03:30Z")] };
+  const after = taskChat([{ ...claude, items: [...claude.items, u("fifth", "2026-12-15T09:04:00Z")] }, grown]);
+  const keyOf = (ts: typeof before, user: string) => ts.find((t) => t.user === user)?.key;
+  for (const user of ["first", "second", "third", "fourth"]) assert.equal(keyOf(after, user), keyOf(before, user));
+  assert.equal(new Set(after.map((t) => t.key)).size, after.length);
 });

@@ -19,7 +19,7 @@ echo "name=sandbox" >"$C/.control-center"
 printf -- '---\nname: Demo\nslug: demo\nstatus: active\nrepos: []\n---\n' >"$C/projects/demo/PROJECT.md"
 # One task per group of tests, so that the notes about other sessions on a
 # task only list the dispatches that the group means to list.
-for t in t1 nomsg cx model notes iso idle par; do
+for t in t1 nomsg cx model notes iso idle par stop cstop; do
   printf -- '---\nstatus: active\n---\nBody\n' >"$C/projects/demo/handoffs/$t.md"
 done
 
@@ -245,7 +245,7 @@ check "the turn ends after the parent was killed" '[ -n "$kid" ] && jq -e "selec
 
 # --- stop -------------------------------------------------------------------------------
 reset
-STUB_SLEEP=5 disp demo/t1 hello
+STUB_SLEEP=5 disp demo/stop hello
 stop="$id"
 wait_for 5 '[ -s "$STUB_LOG" ]'
 "$ACC" dispatch --stop "$stop" 2>"$TMP/err"; rc=$?
@@ -283,7 +283,7 @@ check "that turn has all items and one ok turn_end" '[ "$(types "$bg")" = "user,
 
 # --- stop a Codex first turn after the thread id arrived -----------------------------------
 reset
-STUB_EARLY=1 STUB_SLEEP=5 disp demo/t1 --agent codex hello
+STUB_EARLY=1 STUB_SLEEP=5 disp demo/cstop --agent codex hello
 cstop="$id"
 wait_for 5 '[ "$(jq -r .session_id "$DD/$cstop/meta.json")" != null ]'
 "$ACC" dispatch --stop "$cstop" 2>"$TMP/err"; rc=$?
@@ -303,7 +303,16 @@ ciso="$id"
 "$ACC" dispatch --isolate "$ciso" on 2>"$TMP/err"; rc=$?
 check "--isolate while a turn runs exits 0" '[ $rc = 0 ]'
 wait_for 10 'unlocked "$ciso"'
-check "isolation set during a Codex first turn survives the thread id write" '[ "$(jq -r .isolated "$DD/$ciso/meta.json")" = true ] && [ "$(jq -r .session_id "$DD/$ciso/meta.json")" = 01a2771f-5993-75b3-ace7-616e0f506fd2 ]'
+check "isolation set during a Codex first turn survives the thread id write" '[ -e "$DD/$ciso/isolated" ] && [ "$(jq -r .session_id "$DD/$ciso/meta.json")" = 01a2771f-5993-75b3-ace7-616e0f506fd2 ]'
+check "--isolate does not write meta.json" '[ "$(jq -r "has(\"isolated\")" "$DD/$ciso/meta.json")" = false ]'
+# --isolate while the runner writes the thread id: neither write may undo the other
+reset
+STUB_PRESLEEP=1 disp demo/iso --agent codex hello
+crace="$id"
+for _ in $(seq 1 15); do "$ACC" dispatch --isolate "$crace" on 2>/dev/null; "$ACC" dispatch --isolate "$crace" off 2>/dev/null; done
+"$ACC" dispatch --isolate "$crace" on 2>/dev/null
+wait_for 10 'unlocked "$crace"'
+check "many isolation changes during a Codex first turn keep the thread id" '[ "$(jq -r .session_id "$DD/$crace/meta.json")" = 01a2771f-5993-75b3-ace7-616e0f506fd2 ] && [ -e "$DD/$crace/isolated" ]'
 
 # --- failure ------------------------------------------------------------------------------
 reset
@@ -337,16 +346,19 @@ check "runner exception: lock released and pushed" 'unlocked "$first" && [ "$(ta
 reset
 disp demo/model --model m1 --wait hi
 mid="$id"
+check "a start with --model runs that turn with the model" '[ "$(jq -c ".argv | index(\"--model\") as \$i | .[\$i:\$i+2]" "$STUB_LOG")" = "[\"--model\",\"m1\"]" ]'
+check "a start with --model records it on the first user item" '[ "$(jq -r "select(.type==\"user\").model" "$DD/$mid/turns.jsonl")" = m1 ]'
+check "a start with --model leaves meta.model null" '[ "$(jq -r .model "$DD/$mid/meta.json")" = null ]'
 reset
 disp --id "$mid" --model m2 --wait -- hi
 check "--id --model: exit 0" '[ $rc = 0 ]'
 check "--id --model m2 runs claude with --model m2" '[ "$(jq -c ".argv | index(\"--model\") as \$i | .[\$i:\$i+2]" "$STUB_LOG")" = "[\"--model\",\"m2\"]" ]'
 check "the user item records model m2" '[ "$(tail -n +1 "$DD/$mid/turns.jsonl" | jq -r "select(.type==\"user\").model" | tail -1)" = m2 ]'
-check "--model on --id does not change meta.model" '[ "$(jq -r .model "$DD/$mid/meta.json")" = m1 ]'
+check "--model on --id does not change meta.model" '[ "$(jq -r .model "$DD/$mid/meta.json")" = null ]'
 reset
 disp --id "$mid" --wait again
-check "a later turn without --model uses meta.model" '[ "$(jq -c ".argv | index(\"--model\") as \$i | .[\$i:\$i+2]" "$STUB_LOG")" = "[\"--model\",\"m1\"]" ]'
-check "that user item records model m1" '[ "$(jq -r "select(.type==\"user\").model" "$DD/$mid/turns.jsonl" | tail -1)" = m1 ]'
+check "a later turn without --model uses the harness default, not the start model" '[ "$(jq -c ".argv | index(\"--model\")" "$STUB_LOG")" = null ]'
+check "that user item records model null" '[ "$(jq -r "select(.type==\"user\").model" "$DD/$mid/turns.jsonl" | tail -1)" = null ]'
 reset
 disp demo/model --agent codex --wait hi
 cmid="$id"
@@ -382,12 +394,22 @@ ia="$id"
 disp demo/iso --agent codex --wait two
 ib="$id"
 "$ACC" dispatch --isolate "$ia" on 2>"$TMP/err"; rc=$?
-check "--isolate on exits 0 and sets meta.isolated" '[ $rc = 0 ] && [ "$(jq -r .isolated "$DD/$ia/meta.json")" = true ]'
+check "--isolate on exits 0 and creates the isolated file" '[ $rc = 0 ] && [ -e "$DD/$ia/isolated" ]'
 reset
 disp --id "$ia" --wait three
 check "an isolated session gets no note" '[ "$(jq -r ".argv[-1]" "$STUB_LOG")" = three ] && [ "$(jq -c "select(.type==\"user\") | has(\"note\")" "$DD/$ia/turns.jsonl" | tail -1)" = false ]'
 "$ACC" dispatch --isolate "$ia" off 2>"$TMP/err"; rc=$?
-check "--isolate off exits 0 and clears meta.isolated" '[ $rc = 0 ] && [ "$(jq -r .isolated "$DD/$ia/meta.json")" = false ]'
+check "--isolate off exits 0 and removes the isolated file" '[ $rc = 0 ] && [ ! -e "$DD/$ia/isolated" ]'
+# an old folder: isolated true in meta.json still counts as on, and --isolate off clears it
+jq '.isolated = true' "$DD/$ia/meta.json" >"$TMP/meta.json" && mv "$TMP/meta.json" "$DD/$ia/meta.json"
+reset
+disp --id "$ia" --wait four
+check "isolated true in an old meta.json still sends no note" '[ "$(jq -r ".argv[-1]" "$STUB_LOG")" = four ]'
+"$ACC" dispatch --isolate "$ia" off 2>"$TMP/err"; offrc=$?
+disp --id "$ib" --wait between
+reset
+disp --id "$ia" --wait five
+check "--isolate off on an old folder turns the notes on" '[ $offrc = 0 ] && [ ! -e "$DD/$ia/isolated" ] && [ "$(jq -r "has(\"isolated\")" "$DD/$ia/meta.json")" = false ] && [ "$(jq -r ".argv[-1]" "$STUB_LOG")" != five ]'
 "$ACC" dispatch --isolate 00000000-0000-0000-0000-000000000000 on 2>"$TMP/err"; rc=$?
 check "--isolate an unknown id exits 2 with the no dispatch line" '[ $rc = 2 ] && [ "$(cat "$TMP/err")" = "acc: no dispatch 00000000-0000-0000-0000-000000000000" ]'
 "$ACC" dispatch --isolate "$ia" maybe 2>"$TMP/err"; rc=$?
