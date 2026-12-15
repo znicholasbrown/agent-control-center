@@ -96,6 +96,16 @@ export function readLock(root: string, id: string): Lock | null {
   }
 }
 
+/** True when a process with this pid exists, even one that this user cannot signal. */
+function pidExists(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e: any) {
+    return e.code === "EPERM";
+  }
+}
+
 export function lockState(root: string, id: string): "free" | "running" | "stale" {
   const p = file(root, id, "turn.lock");
   const at = mtime(p);
@@ -103,11 +113,17 @@ export function lockState(root: string, id: string): "free" | "running" | "stale
   const lock = readLock(root, id);
   if (!lock) return now() - at < PARTIAL_LOCK_SECONDS ? "running" : "stale";
   const started = processStart(lock.pid);
-  return started !== null && started === lock.started ? "running" : "stale";
+  // ps can fail for a short time. A pid that still exists then counts as the
+  // runner: a false "stale" would start a second turn on the same session.
+  if (started === null) return pidExists(lock.pid) ? "running" : "stale";
+  return started === lock.started ? "running" : "stale";
 }
 
+/** The lock content for pid. Throws when ps gives no start time, after one retry. */
 function lockText(pid: number): string {
-  const lock: Lock = { pid, started: processStart(pid) ?? "", at: iso(now()) as string };
+  const started = processStart(pid) ?? processStart(pid);
+  if (started === null) throw new Error(`cannot read the start time of process ${pid}`);
+  const lock: Lock = { pid, started, at: iso(now()) as string };
   return JSON.stringify(lock);
 }
 
@@ -145,7 +161,10 @@ function withGuard<T>(root: string, id: string, fn: () => T): T {
   }
 }
 
-/** Take the turn lock. False when a turn is running. A stale lock is replaced. */
+/**
+ * Take the turn lock. False when a turn is running. A stale lock is replaced.
+ * Throws, and takes nothing, when ps gives no start time for pid.
+ */
 export function takeLock(root: string, id: string, pid: number): boolean {
   const p = file(root, id, "turn.lock");
   return withGuard(root, id, () => {
@@ -154,9 +173,12 @@ export function takeLock(root: string, id: string, pid: number): boolean {
         const fd = fs.openSync(p, "wx");
         try {
           fs.writeSync(fd, lockText(pid));
-        } finally {
+        } catch (e) {
           fs.closeSync(fd);
+          fs.rmSync(p, { force: true });
+          throw e;
         }
+        fs.closeSync(fd);
         return true;
       } catch (e: any) {
         if (e.code !== "EEXIST") throw e;

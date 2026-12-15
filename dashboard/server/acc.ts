@@ -326,7 +326,11 @@ async function startTurn(root: string, id: string, message: string, wait: boolea
     return errorLine("acc: cannot start the turn runner", 1);
   }
   child.unref();
-  writeLock(root, id, child.pid);
+  try {
+    writeLock(root, id, child.pid);
+  } catch {
+    // ps gave no start time: the runner names itself in the lock after OWNER_WAIT_MS
+  }
   await writeOut(`${id}\n`);
   if (!wait) return 0;
   for (;;) {

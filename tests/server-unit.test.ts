@@ -630,6 +630,63 @@ test("a lock with a live pid but another start time is stale", () => {
   });
 });
 
+// Put a stub `ps` first on PATH. It fails the first `fails` calls (all
+// calls when fails is null), then runs the real ps.
+function withStubPs(root: string, fails: number | null, fn: () => void) {
+  const bin = path.join(root, "stub-bin");
+  fs.mkdirSync(bin, { recursive: true });
+  const count = path.join(bin, "count");
+  fs.writeFileSync(path.join(bin, "ps"), [
+    "#!/bin/sh",
+    `n=$(cat "${count}" 2>/dev/null || echo 0); echo $((n + 1)) >"${count}"`,
+    fails === null ? "exit 1" : `[ "$n" -lt ${fails} ] && exit 1`,
+    'exec /bin/ps "$@"',
+  ].join("\n") + "\n", { mode: 0o755 });
+  const old = process.env.PATH;
+  process.env.PATH = `${bin}${path.delimiter}${old}`;
+  try {
+    fn();
+  } finally {
+    process.env.PATH = old;
+  }
+}
+
+test("a lock whose live pid ps cannot see stays running", () => {
+  withStore((root) => {
+    createDispatch(root, metaFor(ID_A));
+    const lockFile = path.join(dispatchDir(root, ID_A), "turn.lock");
+    fs.writeFileSync(lockFile, JSON.stringify({ pid: process.pid, started: processStart(process.pid), at: "t" }));
+    withStubPs(root, null, () => {
+      assert.equal(lockState(root, ID_A), "running");
+      assert.equal(closeStale(root, ID_A), false);
+      assert.equal(takeLock(root, ID_A, process.pid), false);
+      // pid 1 belongs to another user: kill(1, 0) fails with EPERM, and the process lives.
+      fs.writeFileSync(lockFile, JSON.stringify({ pid: 1, started: "x", at: "t" }));
+      assert.equal(lockState(root, ID_A), "running");
+      fs.writeFileSync(lockFile, JSON.stringify({ pid: deadPid(), started: "x", at: "t" }));
+      assert.equal(lockState(root, ID_A), "stale");
+    });
+    assert.equal(readItems(root, ID_A).length, 0);
+  });
+});
+
+test("takeLock retries ps once and never writes a lock without a start time", () => {
+  withStore((root) => {
+    createDispatch(root, metaFor(ID_A));
+    withStubPs(root, 1, () => {
+      assert.equal(takeLock(root, ID_A, process.pid), true);
+    });
+    assert.equal(readLock(root, ID_A)?.started, processStart(process.pid));
+    releaseLock(root, ID_A, process.pid);
+    fs.rmSync(path.join(root, "stub-bin"), { recursive: true });
+    withStubPs(root, null, () => {
+      assert.throws(() => takeLock(root, ID_A, process.pid), /start time/);
+      assert.equal(readLock(root, ID_A), null);
+      assert.equal(lockState(root, ID_A), "free");
+    });
+  });
+});
+
 test("closeStale ends a stale turn once and the view shows it as failed", () => {
   withStore((root) => {
     createDispatch(root, metaFor(ID_A));
