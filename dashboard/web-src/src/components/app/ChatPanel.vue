@@ -1,27 +1,71 @@
 <script setup lang="ts">
-// The chat page's right panel: a row of tabs over the chat's context. TABS
-// lists the tabs in order; add an entry and its TabsContent for a new tab.
-import { ref } from "vue"
+// The chat page's right panel: a row of tabs (Context, Files, then one tab
+// per open file, at most 5) over the chat's context. The open files and the
+// active tab live in lib/open-files.ts, per chat, so a file chip in the
+// conversation can open a file here. A file tab with unsaved edits shows a
+// dot, and closing it asks first. The panel is wider while a file shows, so
+// Markdown is readable. FileView loads on first use, with the Markdown
+// renderer, so the page does not grow.
+import { computed, defineAsyncComponent } from "vue"
+import { X } from "@lucide/vue"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import ChatContext from "./ChatContext.vue"
+import ChatFiles from "./ChatFiles.vue"
+import { fileName } from "@/lib/files"
+import { closeFile, isEdited, openFile, panelFiles, type OpenFile } from "@/lib/open-files"
+import { confirm } from "@/lib/ui"
 import type { ChatLog } from "@/lib/types"
 
-defineProps<{ log: ChatLog }>()
+const FileView = defineAsyncComponent(() => import("./FileView.vue"))
+
+const props = defineProps<{ log: ChatLog }>()
 const emit = defineEmits<{ changed: []; error: [message: string] }>()
-const TABS = [{ value: "context", label: "Context" }]
-const tab = ref("context")
+const chatId = computed(() => props.log.chat.chat_id)
+const panel = computed(() => panelFiles(chatId.value))
+const fileOpen = computed(() => panel.value.files.some((f) => f.path === panel.value.active))
+
+async function close(f: OpenFile) {
+  if (isEdited(f)) {
+    const r = await confirm({ title: "Close without saving?", paragraphs: [`Your edits to ${fileName(f.path)} are not saved.`], ok: "Close", danger: true })
+    if (!r.ok) return
+  }
+  closeFile(chatId.value, f.path)
+}
 </script>
 
 <template>
-  <aside aria-label="Chat details" class="flex w-80 shrink-0 flex-col border-l bg-background">
-    <Tabs v-model="tab" class="flex min-h-0 flex-1 flex-col gap-0">
+  <aside aria-label="Chat details" class="flex shrink-0 flex-col border-l bg-background" :class="fileOpen ? 'w-[480px]' : 'w-80'">
+    <Tabs v-model="panel.active" class="flex min-h-0 flex-1 flex-col gap-0">
       <div class="border-b px-3 py-2">
-        <TabsList>
-          <TabsTrigger v-for="t in TABS" :key="t.value" :value="t.value">{{ t.label }}</TabsTrigger>
+        <TabsList class="max-w-full justify-start overflow-x-auto">
+          <TabsTrigger value="context" class="flex-none">Context</TabsTrigger>
+          <TabsTrigger value="files" class="flex-none">Files</TabsTrigger>
+          <div v-for="f in panel.files" :key="f.path" class="flex h-full flex-none items-center">
+            <TabsTrigger :value="f.path" class="max-w-36 pr-1 font-mono text-xs">
+              <span class="truncate">{{ fileName(f.path) }}</span>
+              <span v-if="isEdited(f)" class="size-1.5 shrink-0 rounded-full bg-foreground/70" aria-hidden="true" />
+              <span v-if="isEdited(f)" class="sr-only">(edited)</span>
+            </TabsTrigger>
+            <Tooltip>
+              <TooltipTrigger as-child>
+                <button type="button" :aria-label="`Close ${fileName(f.path)}`"
+                  class="inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                  @click="close(f)"><X class="size-3.5" aria-hidden="true" /></button>
+              </TooltipTrigger>
+              <TooltipContent>Close</TooltipContent>
+            </Tooltip>
+          </div>
         </TabsList>
       </div>
       <TabsContent value="context" class="min-h-0 flex-1 overflow-y-auto">
         <ChatContext :log="log" @changed="emit('changed')" @error="(m) => emit('error', m)" />
+      </TabsContent>
+      <TabsContent value="files" class="min-h-0 flex-1 overflow-y-auto">
+        <ChatFiles :log="log" @open="(p) => openFile(chatId, p)" />
+      </TabsContent>
+      <TabsContent v-for="f in panel.files" :key="f.path" :value="f.path" class="min-h-0 flex-1">
+        <FileView :chat="chatId" :project="log.chat.project" :file="f" />
       </TabsContent>
     </Tabs>
   </aside>

@@ -115,6 +115,8 @@ export function startLive() {
 export const now = ref(Date.now())
 
 export class ApiError extends Error {
+  /** The HTTP status of the refusal. */
+  status?: number
   ignored?: string[]
   blockers?: string[]
   /** A chat that was created although the request failed (POST /api/chat/new). */
@@ -130,6 +132,7 @@ export async function post<T = { ok: boolean; message?: string }>(path: string, 
   const j = await r.json().catch(() => ({}))
   if (!r.ok) {
     const e = new ApiError(j.error || `HTTP ${r.status}`)
+    e.status = r.status
     e.ignored = j.ignored ?? undefined
     e.blockers = j.blockers ?? undefined
     e.id = typeof j.id === "string" ? j.id : undefined

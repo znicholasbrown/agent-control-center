@@ -3,6 +3,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { STALE_ERROR, agentLabel, chatEntries, chatTurns, defaultAgent, findSession, logLoader, logTurns, modelSuggestions, newestDispatch, recentChats, relatedSessions, sessionTokens, showTurns, targetSession, taskChat } from "../dashboard/web-src/src/lib/chat.ts";
+import { centerPath, openTab } from "../dashboard/web-src/src/lib/files.ts";
+import { renderDoc } from "../dashboard/web-src/src/lib/markdown-view.ts";
 import type { ChatItem } from "../dashboard/web-src/src/lib/types.ts";
 
 const at = "2026-12-14T10:00:00Z";
@@ -253,4 +255,51 @@ test("relatedSessions drops the chat's own sessions and keeps one on an attached
   ];
   assert.deepEqual(relatedSessions(rows, ["p/t"], ["p/r/t"], ["own"]).map((s) => s.id), ["on-worktree", "on-task"]);
   assert.deepEqual(relatedSessions(rows, [], [], []), []);
+});
+
+test("renderDoc drops javascript: links", () => {
+  const { html } = renderDoc("[click](javascript:alert(1)) and [site](https://example.com) and <b>raw</b>");
+  assert.ok(!/href="\s*javascript:/i.test(html), html);
+  assert.ok(!renderDoc("<javascript:alert(1)>").html.includes("href"));
+  assert.ok(html.includes('href="https://example.com"'), html);
+  assert.ok(html.includes("&lt;b&gt;raw&lt;/b&gt;"), html);
+});
+
+test("renderDoc returns frontmatter scalars and strips the block", () => {
+  const doc = "---\nstatus: active\nworktree: 'code/r/t1'\nticket: none\nrepos:\n  - r\n---\n# Title\n\nBody\n";
+  const { frontmatter, html } = renderDoc(doc);
+  assert.deepEqual(frontmatter, { status: "active", worktree: "code/r/t1", ticket: "none" });
+  assert.ok(!html.includes("status:"), html);
+  assert.ok(html.includes("<h1>Title</h1>"), html);
+  assert.deepEqual(renderDoc("# No frontmatter").frontmatter, {});
+});
+
+test("renderDoc renders a table and a nested list", () => {
+  const { html } = renderDoc("| a | b |\n|---|---|\n| 1 | 2 |\n\n- one\n  - two\n");
+  assert.match(html, /<table>[\s\S]*<th>a<\/th>[\s\S]*<td>2<\/td>/);
+  assert.match(html, /<ul>\s*<li>one\s*<ul>\s*<li>two<\/li>/);
+});
+
+test("openTab keeps at most 5 tabs and closes the oldest unedited one first", () => {
+  const tabs = ["a", "b", "c", "d", "e"];
+  assert.deepEqual(openTab(tabs, "c", new Set()), tabs);
+  assert.deepEqual(openTab(tabs, "f", new Set(["a"])), ["a", "c", "d", "e", "f"]);
+  assert.deepEqual(openTab(["a"], "b", new Set()), ["a", "b"]);
+  assert.deepEqual(openTab(tabs, "f", new Set(tabs)), [...tabs, "f"]);
+});
+
+test("centerPath turns an absolute or cwd-relative tool path into a project path", () => {
+  const cwd = "/home/u/acc/projects/demo/code/r/t1";
+  assert.equal(centerPath("src/a.ts", cwd, "demo"), "projects/demo/code/r/t1/src/a.ts");
+  assert.equal(centerPath("../../../handoffs/t1.md", cwd, "demo"), "projects/demo/handoffs/t1.md");
+  assert.equal(centerPath("/home/u/acc/projects/demo/notes/n.md", cwd, "demo"), "projects/demo/notes/n.md");
+  assert.equal(centerPath("/etc/passwd", cwd, "demo"), null);
+  assert.equal(centerPath("/home/u/acc/projects/other/x.md", cwd, "demo"), null);
+});
+
+test("a turn lists the files its edit tools changed, once each", () => {
+  const edit = (p: string): ChatItem => ({ type: "tool", name: "Edit", summary: p, at, paths: [p], action: "edit" });
+  const read: ChatItem = { type: "tool", name: "Read", summary: "r.ts", at, paths: ["r.ts"], action: "read" };
+  const turns = chatTurns([user("a"), edit("x.ts"), read, edit("x.ts"), edit("y.ts"), end(true), user("b"), end(true)], false);
+  assert.deepEqual(turns.map((t) => t.edits), [["x.ts", "y.ts"], []]);
 });

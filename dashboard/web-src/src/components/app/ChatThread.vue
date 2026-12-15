@@ -4,11 +4,13 @@
 // tool steps folded, the reply with its harness, and an error line for a
 // failed turn), with a line for each task that you or an agent attached or
 // detached, all in time order. Under it, a working line with Stop for each
-// session that runs a turn. `show` filters the turns by harness ("all", or
-// one harness); attach lines always show.
+// session that runs a turn. Under a turn that edited files, a chip for each
+// file in the project; a click asks the page to open it (open-file). `show`
+// filters the turns by harness ("all", or one harness); attach lines always show.
 import { computed, ref, watch } from "vue"
-import { ChevronDown, ChevronRight, ChevronUp, CircleX, Info, Link2, Square, Unlink } from "@lucide/vue"
+import { ChevronDown, ChevronRight, ChevronUp, CircleX, FileText, Info, Link2, Square, Unlink } from "@lucide/vue"
 import { Button } from "@/components/ui/button"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import IconTip from "./IconTip.vue"
 import WorkingRing from "./WorkingRing.vue"
 import { plural } from "@/lib/format"
@@ -16,17 +18,20 @@ import { elapsed, useSecondClock } from "@/lib/clock"
 import { renderMarkdown } from "@/lib/markdown"
 import { agentLabel, chatEntries, type SessionLog } from "@/lib/chat"
 import { stopTurn } from "@/lib/dispatch"
+import { centerPath, fileName } from "@/lib/files"
 import type { ChatEvent } from "@/lib/types"
 
 const props = defineProps<{
   chatId: string
+  /** The chat's project: edited files outside it get no chip. */
+  project: string
   sessions: SessionLog[]
   events: ChatEvent[]
   show: string
   /** Dispatch ids whose session row says a turn runs: the row can come before the refetched log. */
   runningIds: string[]
 }>()
-const emit = defineEmits<{ changed: []; error: [message: string] }>()
+const emit = defineEmits<{ changed: []; error: [message: string]; "open-file": [path: string] }>()
 const clock = useSecondClock()
 const LONG = 600
 
@@ -36,6 +41,7 @@ type Entry = { key: string } & (
   | { kind: "msg"; who: "user" | "agent"; text: string; harness: string; note?: string | null }
   | { kind: "event"; event: ChatEvent }
   | { kind: "steps"; tools: { name: string; summary: string }[] }
+  | { kind: "files"; paths: string[] }
   | { kind: "failed"; error: string | null; harness: string }
   | { kind: "stopped" })
 const NOTE = "This chat runs without a terminal. Each message you send starts one turn."
@@ -53,6 +59,8 @@ const entries = computed<Entry[]>(() => {
     if (t.user) out.push({ key: `${t.key}:user`, kind: "msg", who: "user", text: t.user, harness: t.harness, note: t.note })
     if (t.tools.length) out.push({ key: `${t.key}:steps`, kind: "steps", tools: t.tools })
     if (t.agent.length) out.push({ key: `${t.key}:agent`, kind: "msg", who: "agent", text: t.agent.join("\n\n"), harness: t.harness })
+    const paths = [...new Set(t.edits.flatMap((p) => centerPath(p, t.cwd, props.project) ?? []))]
+    if (paths.length) out.push({ key: `${t.key}:files`, kind: "files", paths })
     if (t.end === "stopped") out.push({ key: `${t.key}:end`, kind: "stopped" })
     else if (t.end && !t.end.ok) out.push({ key: `${t.key}:end`, kind: "failed", error: t.end.error, harness: t.harness })
   }
@@ -111,6 +119,19 @@ async function stop(did: string) {
           </button>
           <ul v-if="open.has(m.key)" class="mt-1.5 flex flex-col gap-0.5 border-l pl-3 font-mono text-xs text-muted-foreground">
             <li v-for="(t, k) in m.tools" :key="k" class="[overflow-wrap:anywhere]"><span class="text-foreground">{{ t.name }}</span> {{ t.summary }}</li>
+          </ul>
+        </li>
+        <li v-else-if="m.kind === 'files'">
+          <ul aria-label="Edited files" class="flex flex-wrap gap-1.5">
+            <li v-for="p in m.paths" :key="p">
+              <Tooltip>
+                <TooltipTrigger as-child>
+                  <button type="button" class="inline-flex max-w-60 items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[11px] text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                    @click="emit('open-file', p)"><FileText class="size-3 shrink-0" aria-hidden="true" /><span class="truncate">{{ fileName(p) }}</span></button>
+                </TooltipTrigger>
+                <TooltipContent>{{ p }}</TooltipContent>
+              </Tooltip>
+            </li>
           </ul>
         </li>
         <li v-else-if="m.kind === 'failed'" class="flex flex-col gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3.5 text-sm">

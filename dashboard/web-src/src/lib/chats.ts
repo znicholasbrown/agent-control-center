@@ -3,7 +3,7 @@
 // which the rejected promise carries. Stop and the notes switch act on one
 // dispatch (lib/dispatch.ts).
 import { getJSON, post } from "./store"
-import type { ChatLog } from "./types"
+import type { ChatFiles, ChatLog, FileText } from "./types"
 
 export const fetchChat = (id: string) => getJSON<ChatLog>(`/api/chat?id=${encodeURIComponent(id)}`)
 
@@ -31,4 +31,19 @@ export async function detachTask(id: string, task: string): Promise<void> {
 
 export async function renameChat(id: string, title: string): Promise<void> {
   await post("/api/chat/rename", { id, title })
+}
+
+// The chat's files (server chat-files.ts): every path is relative to the center root.
+export const fetchChatFiles = (id: string) => getJSON<ChatFiles>(`/api/chat/files?id=${encodeURIComponent(id)}`)
+
+export async function searchChatFiles(id: string, q: string): Promise<string[]> {
+  return (await getJSON<{ paths: string[] }>(`/api/chat/search?id=${encodeURIComponent(id)}&q=${encodeURIComponent(q)}`)).paths
+}
+
+export const readFile = (chat: string, path: string) =>
+  getJSON<FileText>(`/api/file?chat=${encodeURIComponent(chat)}&path=${encodeURIComponent(path)}`)
+
+/** Returns the new mtime. A file that changed since `mtime` is refused with status 409. */
+export async function saveFile(chat: string, path: string, text: string, mtime: number): Promise<number> {
+  return (await post<{ mtime: number }>("/api/file/save", { chat, path, text, mtime })).mtime
 }

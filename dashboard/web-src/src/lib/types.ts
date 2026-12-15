@@ -138,7 +138,8 @@ export type ChatItem =
   // note: the notes about other sessions that went to the agent before the text.
   | { type: "user"; text: string; at: string; model?: string | null; note?: string }
   | { type: "agent"; text: string; at: string }
-  | { type: "tool"; name: string; summary: string; at: string }
+  // paths and action: the files a Read or edit tool touched (other tools have neither).
+  | { type: "tool"; name: string; summary: string; at: string; paths?: string[]; action?: "read" | "edit" }
   | { type: "turn_end"; at: string; ok: boolean; exit_code: number | null; tokens: Tokens | null; error?: string }
   | { type: "stopped"; at: string }
 
@@ -150,6 +151,19 @@ export interface DispatchLog {
   /** The turn's runner died: a last turn without an end failed. */
   stale: boolean
 }
+
+/** GET /api/chat/files?id=: what a chat can open. Every path is relative to the center root. */
+export interface ChatFiles {
+  /** Files the chat's agents read or edited, newest first. */
+  recent: { path: string; action: "read" | "edit"; agent: string; at: string }[]
+  /** Attached tasks' handoffs, the project's notes (newest first), PROJECT.md. */
+  docs: string[]
+  /** id: "project/repo/name". dirty: changed files, untracked not counted. */
+  worktrees: { id: string; path: string; dirty: number }[]
+}
+
+/** GET /api/file: one text file, with the mtime a save sends back. */
+export interface FileText { path: string; text: string; mtime: number }
 
 /** One line of the chat list in the snapshot (server scan.ts chats()). */
 export interface ChatSummary {

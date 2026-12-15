@@ -10,6 +10,8 @@ export interface ChatTurn {
   user: string
   agent: string[]
   tools: { name: string; summary: string }[]
+  /** The paths the turn's edit tools changed, once each, as the tools gave them (absolute or relative to the session's cwd). */
+  edits: string[]
   /** null while the turn runs. */
   end: TurnEnd | "stopped" | null
 }
@@ -19,13 +21,17 @@ export interface ChatTurn {
 function grouped(items: ChatItem[], stale: boolean): { turn: ChatTurn; first: ChatItem }[] {
   const out: { turn: ChatTurn; first: ChatItem }[] = []
   const current = (i: ChatItem): ChatTurn => {
-    if (!out.length) out.push({ turn: { user: "", agent: [], tools: [], end: null }, first: i })
+    if (!out.length) out.push({ turn: { user: "", agent: [], tools: [], edits: [], end: null }, first: i })
     return out[out.length - 1].turn
   }
   for (const i of items) {
-    if (i.type === "user") out.push({ turn: { user: i.text, agent: [], tools: [], end: null }, first: i })
+    if (i.type === "user") out.push({ turn: { user: i.text, agent: [], tools: [], edits: [], end: null }, first: i })
     else if (i.type === "agent") current(i).agent.push(i.text)
-    else if (i.type === "tool") current(i).tools.push({ name: i.name, summary: i.summary })
+    else if (i.type === "tool") {
+      const t = current(i)
+      t.tools.push({ name: i.name, summary: i.summary })
+      if (i.action === "edit") for (const p of i.paths ?? []) if (!t.edits.includes(p)) t.edits.push(p)
+    }
     else if (i.type === "stopped") current(i).end = "stopped"
     else current(i).end = { ok: i.ok, error: i.error ?? null, tokens: i.tokens }
   }
@@ -92,7 +98,7 @@ export function logLoader<L>(fetchLog: (id: string) => Promise<L>, set: (log: L 
 
 /** One dispatch's log, as GET /api/chat?id= lists it. */
 export interface SessionLog {
-  meta: { dispatch_id: string; agent: string; model: string | null; created_at: string; isolated?: boolean }
+  meta: { dispatch_id: string; agent: string; model: string | null; created_at: string; isolated?: boolean; cwd?: string }
   items: ChatItem[]
   running: boolean
   stale: boolean
@@ -105,6 +111,8 @@ export interface SessionLog {
 export interface TaskTurn extends ChatTurn {
   harness: string
   dispatchId: string
+  /** The session's working folder: tool paths are relative to it. */
+  cwd: string
   /** The model the turn ran with; null: the harness default. */
   model: string | null
   /** The notes about other sessions that went to the agent; null: none. */
@@ -126,7 +134,7 @@ export function taskChat(sessions: SessionLog[]): TaskTurn[] {
       const user = first.type === "user" ? first : null
       all.push({
         turn: {
-          ...turn, harness: s.meta.agent, dispatchId: s.meta.dispatch_id, model: user?.model ?? null, note: user?.note ?? null,
+          ...turn, harness: s.meta.agent, dispatchId: s.meta.dispatch_id, cwd: s.meta.cwd ?? "", model: user?.model ?? null, note: user?.note ?? null,
           key: `${s.meta.dispatch_id}:${n}`, at: first.at,
         },
         at: first.at,

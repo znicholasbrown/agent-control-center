@@ -20,6 +20,7 @@ import ChatThread from "@/components/app/ChatThread.vue"
 import ProjectIcon from "@/components/app/ProjectIcon.vue"
 import { AGENTS, agentLabel, logLoader } from "@/lib/chat"
 import { fetchChat, renameChat, sendChat } from "@/lib/chats"
+import { openFile } from "@/lib/open-files"
 import { chats, projectName, projects, sessions } from "@/lib/store"
 import { pageChatId, projectTo } from "@/lib/ui"
 import type { ChatLog } from "@/lib/types"
@@ -112,6 +113,11 @@ async function send(b: { agent: string; model?: string; message: string }) {
   if (cid === id.value) await reload()
 }
 const onError = (m: string) => { error.value = m }
+// A file chip: open the file in the panel, and the panel if it is hidden.
+function onOpenFile(path: string) {
+  openFile(id.value, path)
+  panelOpen.value = true
+}
 
 // Keep the newest message in view when the conversation grows and you are at the bottom.
 const scroller = ref<HTMLElement | null>(null)
@@ -173,8 +179,8 @@ watch(log, async (l, old) => {
           <div class="mx-auto w-full max-w-[780px] px-5 py-6">
             <p v-if="loadError && !log" class="text-sm text-destructive" role="alert">Could not load this chat: {{ loadError }}</p>
             <p v-else-if="!log" class="text-sm text-muted-foreground">Loading…</p>
-            <ChatThread v-else :chat-id="id" :sessions="chatSessions" :events="log.chat.events" :show="show" :running-ids="runningIds"
-              @changed="reload" @error="onError" />
+            <ChatThread v-else :chat-id="id" :project="log.chat.project" :sessions="chatSessions" :events="log.chat.events" :show="show" :running-ids="runningIds"
+              @changed="reload" @error="onError" @open-file="onOpenFile" />
           </div>
         </div>
         <div class="mx-auto w-full max-w-[780px] shrink-0 px-5 pb-5">
