@@ -2,7 +2,7 @@
 // Run: tests/web-chat.test.sh (node --test tests/web-chat.test.ts)
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { STALE_ERROR, agentLabel, chatTurns, defaultAgent, findSession, logLoader, logTurns, modelSuggestions, newestDispatch, sendPlan, sessionTokens, showTurns, targetSession, taskChat } from "../dashboard/web-src/src/lib/chat.ts";
+import { STALE_ERROR, agentLabel, chatEntries, chatTurns, defaultAgent, findSession, logLoader, logTurns, modelSuggestions, newestDispatch, recentChats, relatedSessions, sessionTokens, showTurns, targetSession, taskChat } from "../dashboard/web-src/src/lib/chat.ts";
 import type { ChatItem } from "../dashboard/web-src/src/lib/types.ts";
 
 const at = "2026-12-14T10:00:00Z";
@@ -131,7 +131,7 @@ test("logLoader keeps the log of the same dispatch while it refetches", async ()
   assert.equal(log, "log A2");
 });
 
-// A task's chat: one log per dispatch, oldest first, as GET /api/dispatch/log?task= returns them.
+// A chat: one log per dispatch, oldest first, as GET /api/chat?id= returns them.
 const u = (text: string, t: string, extra: { model?: string | null; note?: string } = {}): ChatItem => ({ type: "user", text, at: t, ...extra });
 const a = (text: string, t: string): ChatItem => ({ type: "agent", text, at: t });
 const e = (t: string, ok = true): ChatItem => ({ type: "turn_end", at: t, ok, exit_code: ok ? 0 : 1, tokens: ok ? tokens : null });
@@ -216,22 +216,6 @@ test("sessionTokens sums the token counts of a session's turns", () => {
   assert.deepEqual(sessionTokens([]), { input: 0, output: 0, cache_read: 0 });
 });
 
-test("sendPlan waits until the task's chat has loaded", () => {
-  assert.deepEqual(sendPlan([], "claude", false), { kind: "wait" });
-  assert.deepEqual(sendPlan([claude, codex], "codex", false), { kind: "wait" });
-});
-
-test("sendPlan sends to the newest session of the harness once loaded", () => {
-  const newer = { ...claude, meta: meta("c2", "claude", "2026-12-15T10:00:00Z") };
-  assert.deepEqual(sendPlan([claude, codex, newer], "claude", true), { kind: "send", id: "c2" });
-  assert.deepEqual(sendPlan([claude, codex], "codex", true), { kind: "send", id: "x1" });
-});
-
-test("sendPlan starts a session when the loaded chat has none of that harness", () => {
-  assert.deepEqual(sendPlan([claude], "codex", true), { kind: "start" });
-  assert.deepEqual(sendPlan([], "claude", true), { kind: "start" });
-});
-
 test("a turn's key stays the same when an earlier running turn gains items", () => {
   const before = taskChat([claude, { ...codex, running: true }]);
   const grown = { ...codex, running: true, items: [...codex.items, a("more", "2026-12-15T09:03:30Z")] };
@@ -239,4 +223,34 @@ test("a turn's key stays the same when an earlier running turn gains items", () 
   const keyOf = (ts: typeof before, user: string) => ts.find((t) => t.user === user)?.key;
   for (const user of ["first", "second", "third", "fourth"]) assert.equal(keyOf(after, user), keyOf(before, user));
   assert.equal(new Set(after.map((t) => t.key)).size, after.length);
+});
+
+test("chatEntries orders an attach between two turns by time", () => {
+  const attach = { type: "attach" as const, task: "p/t", by: "user", at: "2026-12-15T09:00:30Z" };
+  const late = { type: "detach" as const, task: "p/t", by: "claude", at: "2026-12-15T09:10:00Z" };
+  const entries = chatEntries([claude, codex], [late, attach]);
+  assert.deepEqual(entries.map((e) => (e.kind === "turn" ? e.turn.user : `${e.event.type} ${e.event.task}`)),
+    ["first", "attach p/t", "second", "third", "fourth", "detach p/t"]);
+  assert.deepEqual(chatEntries([], [attach]).map((e) => e.kind), ["event"]);
+});
+
+test("recentChats returns 10 when the query is empty and every match when it is not", () => {
+  const chats = Array.from({ length: 14 }, (_, i) => ({ id: `c${i}`, title: i % 2 ? `Fix the build ${i}` : `Other ${i}` }));
+  assert.deepEqual(recentChats(chats, "").map((c) => c.id), chats.slice(0, 10).map((c) => c.id));
+  assert.deepEqual(recentChats(chats, "  ", 3).map((c) => c.id), ["c0", "c1", "c2"]);
+  const fix = recentChats(chats, "FIX the");
+  assert.equal(fix.length, 7);
+  assert.ok(fix.every((c) => c.title.startsWith("Fix")));
+  assert.deepEqual(recentChats(chats, "nothing"), []);
+});
+
+test("relatedSessions drops the chat's own sessions and keeps one on an attached task's worktree", () => {
+  const rows = [
+    { id: "own", task: "p/t", worktree_id: "p/r/t", last_activity: "2026-12-15T10:00:00Z" },
+    { id: "on-task", task: "p/t", worktree_id: null, last_activity: "2026-12-15T08:00:00Z" },
+    { id: "on-worktree", task: null, worktree_id: "p/r/t", last_activity: "2026-12-15T09:00:00Z" },
+    { id: "elsewhere", task: "p/u", worktree_id: "p/r/u", last_activity: "2026-12-15T11:00:00Z" },
+  ];
+  assert.deepEqual(relatedSessions(rows, ["p/t"], ["p/r/t"], ["own"]).map((s) => s.id), ["on-worktree", "on-task"]);
+  assert.deepEqual(relatedSessions(rows, [], [], []), []);
 });

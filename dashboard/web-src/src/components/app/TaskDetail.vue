@@ -18,7 +18,8 @@ import { getJSON, repoOf, sessions, worktreeById } from "@/lib/store"
 import { copy, setTaskStatus } from "@/lib/actions"
 import { renderMarkdown } from "@/lib/markdown"
 import { ACTION_ICON, BUCKET_ICON, STATUS_ICON } from "@/lib/icons"
-import { dispatchTaskId } from "@/lib/ui"
+import { newChatTo } from "@/lib/ui"
+import { RouterLink } from "vue-router"
 import type { Session, Task, Worktree } from "@/lib/types"
 import { sessionNeeds } from "@/lib/sessions"
 
@@ -173,7 +174,7 @@ function startSplit(e: PointerEvent) {
         </template>
         <template #actions>
           <Button v-if="latestSession?.resume" variant="outline" size="sm" class="bg-background" :title="`From the session active ${ago(latestSession.last_activity)}`" @click="copy(latestSession.resume)"><Copy />Copy session resume command</Button>
-          <Button v-if="task.task" variant="outline" size="sm" class="bg-background" @click="dispatchTaskId = task.id"><component :is="ACTION_ICON.dispatch" />Dispatch</Button>
+          <Button v-if="task.task" as-child variant="outline" size="sm" class="bg-background"><RouterLink :to="newChatTo(task.id)"><component :is="ACTION_ICON.newChat" />New chat</RouterLink></Button>
         </template>
       </WorktreeFacts>
       <template v-else>
@@ -188,7 +189,7 @@ function startSplit(e: PointerEvent) {
         </dl>
         <div v-if="latestSession?.resume || task.task" class="flex flex-col items-start gap-2">
           <Button v-if="latestSession?.resume" variant="outline" size="sm" class="bg-background" :title="`From the session active ${ago(latestSession.last_activity)}`" @click="copy(latestSession.resume)"><Copy />Copy session resume command</Button>
-          <Button v-if="task.task" variant="outline" size="sm" class="bg-background" @click="dispatchTaskId = task.id"><component :is="ACTION_ICON.dispatch" />Dispatch</Button>
+          <Button v-if="task.task" as-child variant="outline" size="sm" class="bg-background"><RouterLink :to="newChatTo(task.id)"><component :is="ACTION_ICON.newChat" />New chat</RouterLink></Button>
         </div>
       </template>
     </aside>

@@ -95,6 +95,8 @@ const PAGES: Record<View, Page> = {
   projects: { kinds: [PROJECT] },
   project: { kinds: [TASK, WORKTREE, SESSION], scoped: true },
   settings: { kinds: [] },
+  chat: { kinds: [] },
+  "chat-new": { kinds: [] },
 }
 // A project's own pages (and the project page) are scoped: project: does not apply there.
 export const page = computed<Page>(() => (ui.scope ? { ...PAGES[ui.view], scoped: true } : PAGES[ui.view]))

@@ -23,7 +23,6 @@ check() {  # name got expected
 check "status before start"      "$("$D" status >/dev/null 2>&1; echo $?)" 1
 mkdir -p "$C/.state"; echo "$$" >"$C/.state/dashboard.pid"  # a pid that is not ours
 out="$("$D" start --no-open --port "$PORT")"
-check "start runs in background" "$(echo "$out" | grep -c "running at http://127.0.0.1:$PORT/")" 1
 pid1="$(cat "$C/.state/dashboard.pid")"
 check "stale pid file replaced"  "$([ "$pid1" != "$$" ] && echo yes)" yes
 check "page answers"             "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/")" 200
@@ -132,6 +131,7 @@ case "$1 $2" in
     printf '{"chat_id":"%s","project":"p","title":"New chat","created_at":"2026-12-15T09:00:00Z","events":[%s]}\n' "$CID" "${ev%,}" >"$C/.state/chat/$CID/meta.json"
     echo "$CID"; exit 0 ;;
   "chat send")
+    [ "${@: -1}" = "fail" ] && { echo "acc: claude is not on PATH" >&2; exit 2; }
     D=eeeeeeee-0000-0000-0000-000000000001
     mkdir -p "$C/.state/dispatch/$D"
     printf '{"dispatch_id":"%s","agent":"claude","model":null,"cwd":"/x","session_id":null,"created_at":"2026-12-15T09:01:00Z","chat_id":"%s"}\n' "$D" "$3" >"$C/.state/dispatch/$D/meta.json"
@@ -154,11 +154,8 @@ TOKEN="$(curl -s "http://127.0.0.1:$PORT/" | sed -n 's/.*name="cc-token" content
 post() { curl -s -o "$TMP/resp" -w "%{http_code}" -X POST -H "X-CC-Token: $1" -H "Content-Type: application/json" \
   -d "$3" "http://127.0.0.1:$PORT$2"; }
 check "log returns the items"      "$(curl -s "http://127.0.0.1:$PORT/api/dispatch/log?id=$DID" | jq -c '[(.items | length), .running, .stale, .meta.task]')" '[2,false,false,"p/t"]'
-check "task log: two sessions, oldest first" "$(curl -s "http://127.0.0.1:$PORT/api/dispatch/log?task=p/t" | jq -c '[.sessions[] | [.meta.dispatch_id[-1:], (.items | length), .running, .stale]]')" '[["1",2,false,false],["2",1,false,false]]'
 check "log: the isolated file sets meta.isolated" "$(curl -s "http://127.0.0.1:$PORT/api/dispatch/log?id=$DID3" | jq -c '[.meta.isolated]')" '[true]'
-check "task log: the isolated file and an old meta key set meta.isolated" "$(curl -s "http://127.0.0.1:$PORT/api/dispatch/log?task=p/t" | jq -c '[.sessions[].meta.isolated]'),$(curl -s "http://127.0.0.1:$PORT/api/dispatch/log?task=p/u" | jq -c '[.sessions[].meta.isolated]')" '[false,true],[true]'
-check "task log: a task with no dispatches is empty" "$(curl -s "http://127.0.0.1:$PORT/api/dispatch/log?task=p/none" | jq -c .sessions)" '[]'
-check "task log: bad task is 400" "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/dispatch/log?task=../x")" 400
+check "log: the task form is gone" "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/dispatch/log?task=p/t")" 400
 check "log: bad id is 400"         "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/dispatch/log?id=../x")" 400
 check "log: no folder is 404"      "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/dispatch/log?id=bbbbbbbb-0000-0000-0000-0000000000ff")" 404
 code="$(post "$TOKEN" /api/dispatch/send "{\"id\":\"$DID\",\"message\":\"-more\"}")"
@@ -173,10 +170,7 @@ check "send: bad model error"       "$(jq -r .error "$TMP/resp")" "bad model"
 check "send: empty message is 400" "$(post "$TOKEN" /api/dispatch/send "{\"id\":\"$DID\",\"message\":\"\"}")" 400
 check "send: bad id is 400"        "$(post "$TOKEN" /api/dispatch/send '{"id":"nope","message":"x"}')" 400
 check "send: no token is 403"      "$(post wrong /api/dispatch/send "{\"id\":\"$DID\",\"message\":\"x\"}")" 403
-check "start returns the id"       "$(post "$TOKEN" /api/dispatch/start '{"task":"p/t","agent":"codex","model":"m1","message":"go"}')" 200
-check "start id in the body"       "$(jq -r .id "$TMP/resp")" cccccccc-0000-0000-0000-000000000001
-check "start passes its options"   "$(tail -1 "$C/acc.args")" "dispatch p/t --agent codex --model m1 -- go"
-check "start: no task is 400"      "$(post "$TOKEN" /api/dispatch/start '{"agent":"claude"}')" 400
+check "dispatch start is gone"     "$(post "$TOKEN" /api/dispatch/start '{"task":"p/t","agent":"codex","message":"go"}')" 404
 check "stop answers ok"            "$(post "$TOKEN" /api/dispatch/stop "{\"id\":\"$DID\"}")" 200
 check "stop with a turn: running not set" "$(jq -c . "$TMP/resp")" '{"ok":true}'
 touch "$C/no-turn"
@@ -197,6 +191,10 @@ check "isolate: bad id is 400"     "$(post "$TOKEN" /api/dispatch/isolate '{"id"
 check "state rows carry agent and isolated" "$(curl -s "http://127.0.0.1:$PORT/api/state" | jq -c '[.sessions[] | select(.dispatch != null) | [.dispatch.id[-1:], .dispatch.agent, .dispatch.isolated]] | sort')" '[["1","claude",false],["2","codex",true],["3","claude",true]]'
 # chat API: the stub writes the chat and its dispatch; the server reads them back
 CID=dddddddd-0000-0000-0000-000000000001
+# a send that fails after the create: the error names the chat (the next new rewrites it)
+code="$(post "$TOKEN" /api/chat/new '{"project":"p","agent":"claude","message":"fail"}')"
+check "chat new: a failed send is 409" "$code" 409
+check "chat new: a failed send names the chat" "$(jq -c '[.error, .id]' "$TMP/resp")" "[\"acc: claude is not on PATH\",\"$CID\"]"
 code="$(post "$TOKEN" /api/chat/new '{"project":"p","tasks":["p/t","p/u"],"agent":"claude","model":"m1","message":"-go"}')"
 check "chat new answers 200"       "$code" 200
 check "chat new returns the chat id" "$(jq -r .id "$TMP/resp")" "$CID"

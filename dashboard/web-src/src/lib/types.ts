@@ -151,9 +151,6 @@ export interface DispatchLog {
   stale: boolean
 }
 
-/** GET /api/dispatch/log?task=: the chat of every dispatch of a task, oldest first. */
-export interface TaskLog { sessions: DispatchLog[] }
-
 /** One line of the chat list in the snapshot (server scan.ts chats()). */
 export interface ChatSummary {
   id: string

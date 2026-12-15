@@ -25,7 +25,7 @@ import * as summarizer from "./summarizer.ts";
 import * as newProject from "./new-project.ts";
 import { attachedTasks, readChat } from "./chat.ts";
 import { chatWorktrees, projectDocs, recentFiles, resolveProjectPath, searchFiles } from "./chat-files.ts";
-import { chatDispatches, dispatchDir, isIsolated, lockState, readItems, readMeta, taskDispatches } from "./dispatch.ts";
+import { chatDispatches, dispatchDir, isIsolated, lockState, readItems, readMeta } from "./dispatch.ts";
 import { ValueError, asciiJson, isFile, iso, now, pyStr, realpath, truthy } from "./util.ts";
 
 const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "web");
@@ -433,18 +433,10 @@ export function makeServer(state: State, port: number, token: string): http.Serv
       return send(res, 200, { messages: summarizer.parseContext(fs.readFileSync(f, "utf8")), at: iso(fs.statSync(f).mtimeMs / 1000) });
     }
     if (p === "/api/dispatch/log") {
-      // The chat of one dispatch, or of every dispatch of a task. Read only: a stale lock is
+      // The log of one dispatch. Read only: a stale lock is
       // reported, never repaired here.
       const params = new URLSearchParams(query);
       const root = state.center.root;
-      const taskParam = params.get("task");
-      if (taskParam !== null) {
-        if (!TASK_ID.test(taskParam)) return send(res, 400, { error: "bad task id" });
-        const sessions = taskDispatches(root, taskParam)
-          .sort((a, b) => (a.meta.created_at < b.meta.created_at ? -1 : a.meta.created_at > b.meta.created_at ? 1 : 0))
-          .map((v) => ({ meta: v.meta, items: readItems(root, v.id), running: v.running, stale: v.stale }));
-        return send(res, 200, { sessions });
-      }
       const id = params.get("id") ?? "";
       try {
         dispatchDir(root, id);
@@ -611,8 +603,9 @@ export function makeServer(state: State, port: number, token: string): http.Serv
     // that one starting with "-" is still a message.
     // `prefix` is the acc command: "dispatch" or "chat". `badCode` is the HTTP status of exit 2
     // (the CLI refused the request): 409 for a busy dispatch, 400 for a bad chat argument.
+    // `onError` adds fields to an error answer (the chat id of a chat whose first send failed).
     const accCmd = (prefix: string, badCode: number, kind: string, target: string, args: string[],
-      answer: (out: string) => object, onExit1?: object) => {
+      answer: (out: string) => object, onExit1?: object, onError: object = {}) => {
       const bin = path.join(state.center.root, "bin", "acc");
       return new Promise<void>((resolve) => {
         execFile(bin, [prefix, ...args], { timeout: 15000, encoding: "utf8" }, (err, stdout, stderr) => {
@@ -625,7 +618,7 @@ export function makeServer(state: State, port: number, token: string): http.Serv
             const code = (err as any).code;
             const msg = line || errText(err);
             state.record(kind, target, false, msg);
-            send(res, code === 2 ? badCode : 500, { error: msg });
+            send(res, code === 2 ? badCode : 500, { error: msg, ...onError });
           } else {
             state.record(kind, target, true, `${kind} ${target}`);
             state.assembled = null;
@@ -648,17 +641,6 @@ export function makeServer(state: State, port: number, token: string): http.Serv
         return null;
       }
     };
-    if (p === "/api/dispatch/start") {
-      const task = str("task");
-      if (!task || task.startsWith("-")) return send(res, 400, { error: "task is required" });
-      const agent = str("agent");
-      const model = str("model");
-      const message = str("message");
-      if (agent.startsWith("-") || model.startsWith("-")) return send(res, 400, { error: "bad agent or model" });
-      const args = [task, ...(agent ? ["--agent", agent] : []), ...(model ? ["--model", model] : [])];
-      if (message.trim()) args.push("--", message);
-      return acc("dispatch", task, args, (out) => ({ id: out }));
-    }
     if (p === "/api/dispatch/send") {
       const id = dispatchId();
       if (!id) return send(res, 400, { error: "bad dispatch id" });
@@ -698,10 +680,11 @@ export function makeServer(state: State, port: number, token: string): http.Serv
         state.record("chat-new", project, false, created.error);
         return send(res, created.code, { error: created.error });
       }
-      // The chat now exists. When the send fails the chat stays, and the user can send again.
+      // The chat now exists. When the send fails the chat stays: the error names it, so the
+      // page can open it and the user can send again.
       const id = created.id;
       return accCmd("chat", 409, "chat-new", id,
-        ["send", id, "--agent", agent, ...(model ? ["--model", model] : []), "--", message], () => ({ id }));
+        ["send", id, "--agent", agent, ...(model ? ["--model", model] : []), "--", message], () => ({ id }), undefined, { id });
     }
     if (p === "/api/chat/send") {
       const id = chatId();

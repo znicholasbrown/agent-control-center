@@ -1,0 +1,159 @@
+<script setup lang="ts">
+// A chat's conversation: a note on how it runs, then each turn (your message
+// with the harness it went to and its notes about other sessions folded, the
+// tool steps folded, the reply with its harness, and an error line for a
+// failed turn), with a line for each task that you or an agent attached or
+// detached, all in time order. Under it, a working line with Stop for each
+// session that runs a turn. `show` filters the turns by harness ("all", or
+// one harness); attach lines always show.
+import { computed, ref, watch } from "vue"
+import { ChevronDown, ChevronRight, ChevronUp, CircleX, Info, Link2, Square, Unlink } from "@lucide/vue"
+import { Button } from "@/components/ui/button"
+import IconTip from "./IconTip.vue"
+import WorkingRing from "./WorkingRing.vue"
+import { plural } from "@/lib/format"
+import { elapsed, useSecondClock } from "@/lib/clock"
+import { renderMarkdown } from "@/lib/markdown"
+import { agentLabel, chatEntries, type SessionLog } from "@/lib/chat"
+import { stopTurn } from "@/lib/dispatch"
+import type { ChatEvent } from "@/lib/types"
+
+const props = defineProps<{
+  chatId: string
+  sessions: SessionLog[]
+  events: ChatEvent[]
+  show: string
+  /** Dispatch ids whose session row says a turn runs: the row can come before the refetched log. */
+  runningIds: string[]
+}>()
+const emit = defineEmits<{ changed: []; error: [message: string] }>()
+const clock = useSecondClock()
+const LONG = 600
+
+// key: stable while the chat grows (a turn's key and its part of the turn),
+// so an open fold stays on its entry when a running turn above it gains items.
+type Entry = { key: string } & (
+  | { kind: "msg"; who: "user" | "agent"; text: string; harness: string; note?: string | null }
+  | { kind: "event"; event: ChatEvent }
+  | { kind: "steps"; tools: { name: string; summary: string }[] }
+  | { kind: "failed"; error: string | null; harness: string }
+  | { kind: "stopped" })
+const NOTE = "This chat runs without a terminal. Each message you send starts one turn."
+const NOTE_TIP = "The agent runs in auto mode. If auto mode refuses an action, the agent ends its turn and asks you here. Your reply continues the session."
+const entries = computed<Entry[]>(() => {
+  const out: Entry[] = []
+  for (const e of chatEntries(props.sessions, props.events)) {
+    if (e.kind === "event") {
+      // Events are only appended, so the index is a stable key.
+      out.push({ key: `ev:${props.events.indexOf(e.event)}`, kind: "event", event: e.event })
+      continue
+    }
+    const t = e.turn
+    if (props.show !== "all" && t.harness !== props.show) continue
+    if (t.user) out.push({ key: `${t.key}:user`, kind: "msg", who: "user", text: t.user, harness: t.harness, note: t.note })
+    if (t.tools.length) out.push({ key: `${t.key}:steps`, kind: "steps", tools: t.tools })
+    if (t.agent.length) out.push({ key: `${t.key}:agent`, kind: "msg", who: "agent", text: t.agent.join("\n\n"), harness: t.harness })
+    if (t.end === "stopped") out.push({ key: `${t.key}:end`, kind: "stopped" })
+    else if (t.end && !t.end.ok) out.push({ key: `${t.key}:end`, kind: "failed", error: t.end.error, harness: t.harness })
+  }
+  return out
+})
+const who = (by: string) => (by === "user" ? "You" : agentLabel(by))
+const taskSlug = (task: string) => task.split("/").slice(1).join("/") || task
+
+const open = ref(new Set<string>())
+const notesOpen = ref(new Set<string>())
+watch(() => props.chatId, () => { open.value = new Set(); notesOpen.value = new Set() })
+const flipped = (set: Set<string>, k: string) => { const n = new Set(set); if (n.has(k)) n.delete(k); else n.add(k); return n }
+const html = (t: string) => renderMarkdown(t).html
+
+// The sessions that run a turn now, each with when its turn started.
+const running = computed(() => props.sessions
+  .filter((x) => x.running || props.runningIds.includes(x.meta.dispatch_id))
+  .map((x) => ({
+    id: x.meta.dispatch_id,
+    harness: x.meta.agent,
+    since: [...x.items].reverse().find((i) => i.type === "user")?.at ?? null,
+  })))
+const stopping = ref(new Set<string>())
+async function stop(did: string) {
+  stopping.value = new Set(stopping.value).add(did)
+  try {
+    await stopTurn(did)
+    emit("changed")
+  } catch (e) {
+    emit("error", (e as Error).message)
+  } finally {
+    const n = new Set(stopping.value)
+    n.delete(did)
+    stopping.value = n
+  }
+}
+</script>
+
+<template>
+  <div class="flex flex-col gap-3">
+    <ol class="flex flex-col gap-3">
+      <li class="flex items-start gap-2 rounded-lg border border-dashed px-3.5 py-2.5 text-sm text-muted-foreground">
+        <IconTip :icon="Info" :label="NOTE_TIP" icon-class="size-4" class="mt-0.5 shrink-0" />
+        <span>{{ NOTE }}</span>
+      </li>
+      <template v-for="m in entries" :key="m.key">
+        <li v-if="m.kind === 'event'" class="flex items-center justify-center gap-1.5 py-1 text-xs text-muted-foreground">
+          <component :is="m.event.type === 'attach' ? Link2 : Unlink" class="size-3.5 shrink-0" aria-hidden="true" />
+          <span class="min-w-0 truncate">{{ who(m.event.by) }} {{ m.event.type === "attach" ? "attached" : "detached" }} <span class="font-mono">{{ taskSlug(m.event.task) }}</span></span>
+        </li>
+        <li v-else-if="m.kind === 'steps'">
+          <button type="button" :aria-expanded="open.has(m.key)"
+            class="inline-flex items-center gap-1 rounded-sm text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            @click="open = flipped(open, m.key)">
+            <component :is="open.has(m.key) ? ChevronDown : ChevronRight" class="size-3.5" aria-hidden="true" />{{ plural(m.tools.length, "step") }}
+          </button>
+          <ul v-if="open.has(m.key)" class="mt-1.5 flex flex-col gap-0.5 border-l pl-3 font-mono text-xs text-muted-foreground">
+            <li v-for="(t, k) in m.tools" :key="k" class="[overflow-wrap:anywhere]"><span class="text-foreground">{{ t.name }}</span> {{ t.summary }}</li>
+          </ul>
+        </li>
+        <li v-else-if="m.kind === 'failed'" class="flex flex-col gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3.5 text-sm">
+          <p class="flex items-center gap-2 font-medium text-destructive"><CircleX class="size-4 shrink-0" aria-hidden="true" />The turn failed
+            <span class="ml-auto text-xs font-medium text-muted-foreground">{{ agentLabel(m.harness) }}</span></p>
+          <pre v-if="m.error" class="max-h-60 overflow-y-auto font-mono text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{{ m.error }}</pre>
+        </li>
+        <li v-else-if="m.kind === 'stopped'" class="flex items-center gap-2 text-xs text-muted-foreground">
+          <Square class="size-3.5" aria-hidden="true" />You stopped this turn
+        </li>
+        <li v-else class="flex" :class="m.who === 'user' && 'justify-end'">
+          <div class="min-w-0" :class="m.who === 'user' ? 'max-w-[85%] rounded-2xl rounded-br-md bg-muted px-3.5 py-2.5' : 'flex-1'">
+            <p class="mb-1 text-xs font-medium text-muted-foreground">{{ m.who === "user" ? `To ${agentLabel(m.harness)}` : agentLabel(m.harness) }}</p>
+            <div v-if="m.who === 'agent'" class="prose-handoff text-sm [overflow-wrap:anywhere]" :class="m.text.length > LONG && !open.has(m.key) && 'line-clamp-[10]'" v-html="html(m.text)" />
+            <p v-else class="text-sm leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]" :class="m.text.length > LONG && !open.has(m.key) && 'line-clamp-6'">{{ m.text }}</p>
+            <button v-if="m.text.length > LONG" type="button" :aria-expanded="open.has(m.key)"
+              class="mt-1 inline-flex items-center gap-1 rounded-sm text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+              @click="open = flipped(open, m.key)">
+              <component :is="open.has(m.key) ? ChevronUp : ChevronDown" class="size-3.5" aria-hidden="true" />{{ open.has(m.key) ? "Show less" : "Show more" }}
+            </button>
+            <template v-if="m.note">
+              <button type="button" :aria-expanded="notesOpen.has(m.key)"
+                class="mt-1.5 flex items-center gap-1 rounded-sm text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                @click="notesOpen = flipped(notesOpen, m.key)">
+                <component :is="notesOpen.has(m.key) ? ChevronDown : ChevronRight" class="size-3.5" aria-hidden="true" />Notes about other sessions
+              </button>
+              <pre v-if="notesOpen.has(m.key)" class="mt-1.5 border-l pl-3 font-mono text-xs whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">{{ m.note }}</pre>
+            </template>
+          </div>
+        </li>
+      </template>
+    </ol>
+    <!-- A working line for each session that runs a turn. -->
+    <div v-for="r in running" :key="r.id" class="flex items-center gap-3 rounded-lg border border-state-active-foreground/30 px-3.5 py-2.5 text-sm">
+      <WorkingRing class="size-4" />
+      <!-- The live region holds only the labels: the timer changes every second. -->
+      <span aria-live="polite" class="flex items-center gap-3">
+        <span class="sr-only">{{ agentLabel(r.harness) }}: Working</span>
+        <span class="font-medium text-state-active-foreground" aria-hidden="true">Working</span>
+        <span class="text-xs font-medium text-muted-foreground" aria-hidden="true">{{ agentLabel(r.harness) }}</span>
+      </span>
+      <span v-if="r.since" class="tabular-nums text-muted-foreground" aria-hidden="true">{{ elapsed(r.since, clock) }}</span>
+      <Button size="sm" variant="outline" class="ml-auto" :aria-label="`Stop the ${agentLabel(r.harness)} turn`" :disabled="stopping.has(r.id)" @click="stop(r.id)"><Square />Stop</Button>
+    </div>
+  </div>
+</template>

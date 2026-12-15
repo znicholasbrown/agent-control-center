@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // App shell: sidebar, a sticky header, one scrolling page, the details panel,
-// and the dialogs. The page body is the only scroll container.
-import { computed, onBeforeUnmount, onMounted, ref } from "vue"
+// and the dialogs. The page body is the only scroll container, except on the
+// chat pages, which fill the window and scroll their conversation.
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { ConfigProvider } from "reka-ui"
 import { Plus, Search } from "@lucide/vue"
 import { ACTION_ICON, THEME_ICON } from "@/lib/icons"
@@ -22,7 +23,6 @@ import ConfirmDialog from "@/components/app/ConfirmDialog.vue"
 import DetailSheet from "@/components/app/DetailSheet.vue"
 import ShortcutsDialog from "@/components/app/ShortcutsDialog.vue"
 import NewProjectDialog from "@/components/app/NewProjectDialog.vue"
-import DispatchDialog from "@/components/app/DispatchDialog.vue"
 import SelectionBar from "@/components/app/SelectionBar.vue"
 import PageTitle from "@/components/app/PageTitle.vue"
 import CenterFavicon from "@/components/app/CenterFavicon.vue"
@@ -35,9 +35,11 @@ import SessionsView from "@/views/SessionsView.vue"
 import ProjectsView from "@/views/ProjectsView.vue"
 import ProjectView from "@/views/ProjectView.vue"
 import SettingsView from "@/views/SettingsView.vue"
+import ChatPage from "@/views/ChatPage.vue"
+import NewChatPage from "@/views/NewChatPage.vue"
 import { ago } from "@/lib/format"
 import { connection, lastGood, now, refreshing, requestRefresh, snapshot, startLive } from "@/lib/store"
-import { newProjectOpen, paletteOpen, ui } from "@/lib/ui"
+import { newProjectOpen, pageChatId, paletteOpen, ui } from "@/lib/ui"
 import { useShortcuts } from "@/lib/keyboard"
 import { mode } from "@/lib/theme"
 
@@ -45,7 +47,8 @@ onMounted(startLive)
 // The header's height, for things that stick below it (the selection bar).
 const header = ref<HTMLElement | null>(null)
 const headerSize = new ResizeObserver(([e]) => document.documentElement.style.setProperty("--header-h", `${e.borderBoxSize[0].blockSize}px`))
-onMounted(() => header.value && headerSize.observe(header.value))
+// The chat pages have no such header, so it comes and goes.
+watch(header, (el, old) => { if (old) headerSize.unobserve(old); if (el) headerSize.observe(el) })
 onBeforeUnmount(() => headerSize.disconnect())
 useShortcuts(() => (document.getElementById("view-filter") as HTMLInputElement | null)?.focus())
 
@@ -89,6 +92,10 @@ const openPalette = () => { paletteOpen.value = true }
     <SidebarProvider>
       <AppSidebar />
       <SidebarInset class="min-w-0">
+        <!-- The chat pages fill the window with their own header. -->
+        <ChatPage v-if="ui.view === 'chat'" :key="pageChatId ?? ''" />
+        <NewChatPage v-else-if="ui.view === 'chat-new'" />
+        <template v-else>
         <header ref="header" class="sticky top-0 z-20 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80">
           <div class="flex flex-wrap items-center gap-x-4 gap-y-3 px-5 py-4 sm:flex-nowrap md:px-8">
             <SidebarTrigger class="-ml-1" />
@@ -160,6 +167,7 @@ const openPalette = () => { paletteOpen.value = true }
             <SettingsView v-else-if="ui.view === 'settings'" />
           </template>
         </div>
+        </template>
       </SidebarInset>
     </SidebarProvider>
     <DetailSheet />
@@ -167,7 +175,6 @@ const openPalette = () => { paletteOpen.value = true }
     <CommandPalette />
     <ShortcutsDialog />
     <NewProjectDialog />
-    <DispatchDialog />
     <CenterFavicon />
     <Toaster position="bottom-center" rich-colors />
   </TooltipProvider>
