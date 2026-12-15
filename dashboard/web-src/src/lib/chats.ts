@@ -1,5 +1,5 @@
 // The chat API: read a chat, start one, send a message, attach or detach a
-// task, and rename it. A refusal comes back as the CLI's one error line,
+// task, rename it, and delete it. A refusal comes back as the CLI's one error line,
 // which the rejected promise carries. Stop and the notes switch act on one
 // dispatch (lib/dispatch.ts).
 import { getJSON, post } from "./store"
@@ -31,6 +31,11 @@ export async function detachTask(id: string, task: string): Promise<void> {
 
 export async function renameChat(id: string, title: string): Promise<void> {
   await post("/api/chat/rename", { id, title })
+}
+
+/** Deletes the chat and its sessions. Refused (409) while a turn runs in it. */
+export async function deleteChat(id: string): Promise<void> {
+  await post("/api/chat/delete", { id })
 }
 
 // The chat's files (server chat-files.ts): every path is relative to the center root.

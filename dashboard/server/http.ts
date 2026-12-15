@@ -724,6 +724,12 @@ export function makeServer(state: State, port: number, token: string): http.Serv
       if (!title) return send(res, 400, { error: "title is required" });
       return accCmd("chat", 400, "chat-rename", id, ["rename", id, "--", title], () => ({ ok: true }));
     }
+    if (p === "/api/chat/delete") {
+      const id = chatId();
+      if (!id) return send(res, 400, { error: "bad chat id" });
+      // Exit 2: a turn runs in the chat, or the chat is gone.
+      return accCmd("chat", 409, "chat-delete", id, ["rm", id], () => ({ ok: true }));
+    }
     if (p === "/api/file/save") {
       const id = str("chat");
       if (!CHAT_ID.test(id)) return send(res, 400, { error: "bad chat id" });

@@ -52,7 +52,9 @@ let mounting = 0
 async function mountEditor() {
   const seq = ++mounting
   try {
-    const [{ EditorView: View, basicSetup }, { markdown: md }] = await Promise.all([import("codemirror"), import("@codemirror/lang-markdown")])
+    const [{ EditorView: View, basicSetup }, { markdown: md }, { editorHighlight }] = await Promise.all([
+      import("codemirror"), import("@codemirror/lang-markdown"), import("@/lib/editor-style"),
+    ])
     if (seq !== mounting || !host.value) return
     const f = props.file
     view.value = new View({
@@ -60,6 +62,8 @@ async function mountEditor() {
       doc: f.draft,
       extensions: [
         basicSetup,
+        // basicSetup's default style is only a fallback: this one replaces it.
+        editorHighlight,
         View.lineWrapping,
         ...(markdown.value ? [md()] : []),
         View.updateListener.of((u) => { if (u.docChanged) f.draft = u.state.doc.toString() }),

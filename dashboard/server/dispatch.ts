@@ -215,6 +215,8 @@ export function withGuard<T>(dir: string, what: string, fn: () => T, name = "tur
       fs.closeSync(fs.openSync(g, "wx"));
       break;
     } catch (e: any) {
+      // The folder is gone: a delete or a prune removed it meanwhile.
+      if (e.code === "ENOENT") throw new ValueError(`no ${what}`);
       if (e.code !== "EEXIST") throw e;
       const at = mtime(g);
       if (at !== null && now() - at > GUARD_BREAK_SECONDS) fs.rmSync(g, { force: true });

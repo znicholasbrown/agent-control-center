@@ -8,7 +8,7 @@
 // file in the project; a click asks the page to open it (open-file). `show`
 // filters the turns by harness ("all", or one harness); attach lines always show.
 import { computed, ref, watch } from "vue"
-import { ChevronDown, ChevronRight, ChevronUp, CircleX, FileText, Info, Link2, Square, Unlink } from "@lucide/vue"
+import { Bot, ChevronDown, ChevronRight, ChevronUp, CircleX, FileText, Info, Link2, Square, Unlink } from "@lucide/vue"
 import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import IconTip from "./IconTip.vue"
@@ -142,9 +142,10 @@ async function stop(did: string) {
         <li v-else-if="m.kind === 'stopped'" class="flex items-center gap-2 text-xs text-muted-foreground">
           <Square class="size-3.5" aria-hidden="true" />You stopped this turn
         </li>
-        <li v-else class="flex" :class="m.who === 'user' && 'justify-end'">
+        <li v-else class="flex gap-2.5" :class="m.who === 'user' && 'justify-end'">
+          <IconTip v-if="m.who === 'agent'" :icon="Bot" label="Agent" icon-class="size-4" class="mt-2 shrink-0 self-start text-muted-foreground" />
           <div class="min-w-0" :class="m.who === 'user' ? 'max-w-[85%] rounded-2xl rounded-br-md bg-muted px-3.5 py-2.5' : 'flex-1'">
-            <p class="mb-1 text-xs font-medium text-muted-foreground">{{ m.who === "user" ? `To ${agentLabel(m.harness)}` : agentLabel(m.harness) }}</p>
+            <p class="mb-1 text-xs font-medium text-muted-foreground" :class="m.who === 'agent' && 'mt-1.5'">{{ m.who === "user" ? `To ${agentLabel(m.harness)}` : agentLabel(m.harness) }}</p>
             <div v-if="m.who === 'agent'" class="prose-handoff text-sm [overflow-wrap:anywhere]" :class="m.text.length > LONG && !open.has(m.key) && 'line-clamp-[10]'" v-html="html(m.text)" />
             <p v-else class="text-sm leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]" :class="m.text.length > LONG && !open.has(m.key) && 'line-clamp-6'">{{ m.text }}</p>
             <button v-if="m.text.length > LONG" type="button" :aria-expanded="open.has(m.key)"

@@ -8,7 +8,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  attachedTasks, type ChatEvent, type ChatMeta, createChat, listChats, migrateDispatches, readChat, updateChat,
+  attachedTasks, type ChatEvent, type ChatMeta, createChat, deleteChat, listChats, migrateDispatches, pruneChats, readChat,
+  updateChat,
 } from "./chat.ts";
 import { statusMain } from "./cli.ts";
 import {
@@ -19,7 +20,7 @@ import type { ChatItem, Tokens } from "./dispatch-types.ts";
 import { chatPrompt, codexHooksTrusted, HARNESSES, taskPrompt } from "./harness.ts";
 import { Center } from "./scan.ts";
 import { sessionNote } from "./session-note.ts";
-import { iso, now, parseFrontmatter } from "./util.ts";
+import { iso, now, parseFrontmatter, ValueError } from "./util.ts";
 
 export interface AccCommand {
   name: string;
@@ -539,8 +540,9 @@ async function turnMain(root: string, id: string): Promise<number> {
     fs.rmSync(turnFile, { force: true });
     try {
       pruneDispatches(root, DISPATCH_KEEP_DAYS);
+      pruneChats(root, DISPATCH_KEEP_DAYS);
     } catch (e: any) {
-      process.stderr.write(`acc: cannot remove old dispatches: ${e.message}\n`);
+      process.stderr.write(`acc: cannot remove old dispatches and chats: ${e.message}\n`);
     }
     if (await runScript(root, "bin/sync.sh", ["pull"]) !== 0) {
       process.stderr.write("acc: sync pull failed; continuing with the local docs\n");
@@ -689,7 +691,7 @@ async function turnMain(root: string, id: string): Promise<number> {
 
 const CHAT_USAGE = "usage: acc chat new <project> [--task <task>]... [--title <title>]"
   + " | send <chat> --agent claude|codex [--model <model>] [--wait] -- <message>"
-  + " | attach [<chat>] <task> | detach [<chat>] <task> | rename <chat> <title> | ls [<project>] [--json]";
+  + " | attach [<chat>] <task> | detach [<chat>] <task> | rename <chat> <title> | rm <chat> | ls [<project>] [--json]";
 const NEW_CHAT_TITLE = "New chat";
 const TITLE_MAX = 80;
 const SLUG_RE = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/;
@@ -750,21 +752,27 @@ async function sendChat(
   let id = "";
   let created = false;
   // Under the chat's guard, so that two sends never create two sessions of one harness.
-  updateChat(root, chatId, (m) => {
-    const found = chatDispatches(root, chatId).find((v) => v.meta.agent === agent);
-    if (found) id = found.id;
-    else {
-      id = crypto.randomUUID();
-      created = true;
-      createDispatch(root, {
-        // The model applies to one turn only; its user item records it.
-        dispatch_id: id, agent, model: null, chat_id: chatId, cwd: path.join(root, "projects", m.project),
-        // Claude takes the session id we give it; Codex names its thread in the stream.
-        session_id: agent === "claude" ? id : null, created_at: stamp(),
-      });
-    }
-    if (m.title === NEW_CHAT_TITLE && titleFrom(message)) m.title = titleFrom(message);
-  });
+  // A delete or a prune can remove the chat meanwhile: updateChat then throws "no chat <id>".
+  try {
+    updateChat(root, chatId, (m) => {
+      const found = chatDispatches(root, chatId).find((v) => v.meta.agent === agent);
+      if (found) id = found.id;
+      else {
+        id = crypto.randomUUID();
+        created = true;
+        createDispatch(root, {
+          // The model applies to one turn only; its user item records it.
+          dispatch_id: id, agent, model: null, chat_id: chatId, cwd: path.join(root, "projects", m.project),
+          // Claude takes the session id we give it; Codex names its thread in the stream.
+          session_id: agent === "claude" ? id : null, created_at: stamp(),
+        });
+      }
+      if (m.title === NEW_CHAT_TITLE && titleFrom(message)) m.title = titleFrom(message);
+    });
+  } catch (e) {
+    if (e instanceof ValueError) return errorLine(`acc: ${e.message}`);
+    throw e;
+  }
   if (created) return startTurn(root, id, message, model, wait);
   const meta = findDispatch(root, id);
   if (!meta) return errorLine(`acc: no dispatch ${id}`);
@@ -873,6 +881,14 @@ async function chatMain(args: string[], root: string): Promise<number> {
     return 0;
   }
 
+  if (sub === "rm") {
+    if (extra([]) || positional.length !== 1) return errorLine(CHAT_USAGE);
+    const chat = findChat(root, positional[0]);
+    if (typeof chat === "string") return errorLine(chat);
+    if (!deleteChat(root, chat.chat_id)) return errorLine("acc: a turn is running in this chat; stop it first");
+    return 0;
+  }
+
   if (sub === "ls") {
     if (extra(["json"]) || positional.length > 1) return errorLine(CHAT_USAGE);
     const project = positional[0];
@@ -904,7 +920,7 @@ export const COMMANDS: AccCommand[] = [
   {
     name: "chat",
     summary: "Work with chats: chat new <project> [--task t]..., send <chat> --agent a -- <message>,"
-      + " attach|detach [<chat>] <task>, rename <chat> <title>, ls [<project>] [--json]",
+      + " attach|detach [<chat>] <task>, rename <chat> <title>, rm <chat>, ls [<project>] [--json]",
     run: chatMain,
   },
   { name: "sessions", summary: "List agent sessions that have not ended (--all, --json)", run: sessionsMain },
@@ -950,6 +966,11 @@ export async function main(argv: string[], root: string): Promise<number> {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [root, ...rest] = process.argv.slice(2);
   main(rest, root).then((code) => process.exit(code), (e) => {
+    // A refusal (a bad id, or a folder that a delete or prune removed meanwhile) is one line, exit 2.
+    if (e instanceof ValueError) {
+      process.stderr.write(`acc: ${e.message}\n`);
+      process.exit(2);
+    }
     console.error(e?.stack || String(e));
     process.exit(1);
   });

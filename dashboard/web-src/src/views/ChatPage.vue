@@ -1,16 +1,21 @@
 <script setup lang="ts">
 // One chat (/chats/<id>): a header (the title, which you click to rename; the
-// project; the Show filter by harness; the panel toggle), the conversation
+// project; the Show filter by harness; the panel toggle; More actions with
+// Rename and Delete chat), the conversation
 // in a centered column, the message box under it, and the panel on the
 // right. The page fills the window: the conversation scrolls, the box stays.
 // The chat is fetched from /api/chat and fetched again when the snapshot
 // shows new activity in it (its row in the chat list, or one of its session
 // rows). A first message that failed on the New chat screen arrives in the
-// history state (chatError) and shows under the box.
+// history state (chatError) and shows under the box. Below 1024px the panel
+// is a sheet over the page instead of a column, and starts closed.
 import { computed, nextTick, ref, watch } from "vue"
 import { RouterLink } from "vue-router"
-import { PanelRight } from "@lucide/vue"
+import { useMediaQuery } from "@vueuse/core"
+import { Ellipsis, PanelRight } from "@lucide/vue"
 import { Button } from "@/components/ui/button"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
@@ -19,10 +24,11 @@ import ChatPanel from "@/components/app/ChatPanel.vue"
 import ChatThread from "@/components/app/ChatThread.vue"
 import ProjectIcon from "@/components/app/ProjectIcon.vue"
 import { AGENTS, agentLabel, logLoader } from "@/lib/chat"
-import { fetchChat, renameChat, sendChat } from "@/lib/chats"
+import { deleteChat, fetchChat, renameChat, sendChat } from "@/lib/chats"
+import { ACTION_ICON } from "@/lib/icons"
 import { openFile } from "@/lib/open-files"
 import { chats, projectName, projects, sessions } from "@/lib/store"
-import { pageChatId, projectTo } from "@/lib/ui"
+import { confirm, newChatTo, pageChatId, projectTo, router } from "@/lib/ui"
 import type { ChatLog } from "@/lib/types"
 
 const id = computed(() => pageChatId.value ?? "")
@@ -38,7 +44,10 @@ const loader = logLoader(async (cid: string) => {
     throw e
   }
 }, (l) => { log.value = l })
-const reload = () => loader.load(id.value || null)
+// True from a delete's success until the route changes: the chat is gone,
+// so a reload would fail and flash "Could not load this chat".
+const deleting = ref(false)
+const reload = () => (deleting.value ? Promise.resolve() : loader.load(id.value || null))
 
 const summary = computed(() => chats.value.find((c) => c.id === id.value))
 const rows = computed(() => sessions.value.filter((s) => s.dispatch?.chat_id === id.value))
@@ -69,10 +78,19 @@ const harnesses = computed(() => {
 watch(id, () => { show.value = "all" })
 watch(harnesses, (h) => { if (show.value !== "all" && !h.includes(show.value)) show.value = "all" })
 
-// The panel, open or closed, kept across visits.
+// The panel. At 1024px and up it is a column, open or closed as you left it
+// (kept across visits). Below, it is a sheet over the page: it starts closed
+// on every load and does not change the kept choice.
 const PANEL_KEY = "acc.chatPanelOpen"
-const panelOpen = ref(localStorage.getItem(PANEL_KEY) !== "0")
-watch(panelOpen, (v) => localStorage.setItem(PANEL_KEY, v ? "1" : "0"))
+const wide = useMediaQuery("(min-width: 1024px)")
+const columnOpen = ref(localStorage.getItem(PANEL_KEY) !== "0")
+watch(columnOpen, (v) => localStorage.setItem(PANEL_KEY, v ? "1" : "0"))
+const sheetOpen = ref(false)
+watch(wide, () => { sheetOpen.value = false })
+const panelOpen = computed({
+  get: () => (wide.value ? columnOpen.value : sheetOpen.value),
+  set: (v: boolean) => { if (wide.value) columnOpen.value = v; else sheetOpen.value = v },
+})
 
 // The error under the message box: a failed send, Stop, notes switch, attach, or rename.
 const error = ref<string | null>(null)
@@ -106,6 +124,33 @@ async function saveRename() {
   }
 }
 watch(id, () => { editing.value = false })
+// Rename from the menu: the menu holds the focus until it closes, so the
+// title box takes it then, instead of the menu's button.
+function onMenuClosed(e: Event) {
+  if (!editing.value) return
+  e.preventDefault()
+  titleInput.value?.select()
+}
+
+// Delete asks first. A refusal (a turn runs in the chat) shows under the message box.
+async function removeChat() {
+  const r = await confirm({
+    title: "Delete this chat?",
+    paragraphs: ["This deletes the chat and its sessions' transcripts. Files and tasks stay."],
+    ok: "Delete",
+    danger: true,
+  })
+  if (!r.ok) return
+  deleting.value = true
+  try {
+    await deleteChat(id.value)
+  } catch (e) {
+    deleting.value = false
+    error.value = (e as Error).message
+    return
+  }
+  await router.push(newChatTo())
+}
 
 async function send(b: { agent: string; model?: string; message: string }) {
   const cid = id.value
@@ -172,12 +217,27 @@ watch(log, async (l, old) => {
         </TooltipTrigger>
         <TooltipContent>{{ panelOpen ? "Hide panel" : "Show panel" }}</TooltipContent>
       </Tooltip>
+      <DropdownMenu>
+        <Tooltip>
+          <TooltipTrigger as-child>
+            <DropdownMenuTrigger as-child>
+              <Button variant="ghost" size="icon-sm" aria-label="More actions"><Ellipsis /></Button>
+            </DropdownMenuTrigger>
+          </TooltipTrigger>
+          <TooltipContent>More actions</TooltipContent>
+        </Tooltip>
+        <DropdownMenuContent align="end" class="min-w-44 p-1.5" @close-auto-focus="onMenuClosed">
+          <DropdownMenuItem class="px-2.5 py-2" @select="startRename"><component :is="ACTION_ICON.rename" aria-hidden="true" />Rename</DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem variant="destructive" class="px-2.5 py-2" @select="removeChat"><component :is="ACTION_ICON.remove" aria-hidden="true" />Delete chat</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </header>
     <div class="flex min-h-0 flex-1">
       <div class="flex min-w-0 flex-1 flex-col">
         <div ref="scroller" class="min-h-0 flex-1 overflow-y-auto" @scroll.passive="onScroll">
           <div class="mx-auto w-full max-w-[780px] px-5 py-6">
-            <p v-if="loadError && !log" class="text-sm text-destructive" role="alert">Could not load this chat: {{ loadError }}</p>
+            <p v-if="loadError && !log && !deleting" class="text-sm text-destructive" role="alert">Could not load this chat: {{ loadError }}</p>
             <p v-else-if="!log" class="text-sm text-muted-foreground">Loading…</p>
             <ChatThread v-else :chat-id="id" :project="log.chat.project" :sessions="chatSessions" :events="log.chat.events" :show="show" :running-ids="runningIds"
               @changed="reload" @error="onError" @open-file="onOpenFile" />
@@ -187,7 +247,14 @@ watch(log, async (l, old) => {
           <ChatComposer v-model:error="error" :sessions="chatSessions" :running-agents="runningAgents" :send="send" :disabled="!log" />
         </div>
       </div>
-      <ChatPanel v-if="panelOpen && log" :log="log" @changed="reload" @error="onError" />
+      <ChatPanel v-if="wide && panelOpen && log" :log="log" @changed="reload" @error="onError" />
     </div>
+    <Sheet v-if="!wide" v-model:open="sheetOpen">
+      <SheetContent side="right" class="gap-0 p-0 data-[side=right]:w-[min(480px,calc(100vw-3rem))] data-[side=right]:sm:max-w-none">
+        <SheetTitle class="sr-only">Chat details</SheetTitle>
+        <SheetDescription class="sr-only">The chat's tasks, sessions, and files</SheetDescription>
+        <ChatPanel v-if="log" overlay :log="log" @changed="reload" @error="onError" />
+      </SheetContent>
+    </Sheet>
   </div>
 </template>

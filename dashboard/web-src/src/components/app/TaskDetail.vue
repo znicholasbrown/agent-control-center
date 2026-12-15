@@ -14,11 +14,12 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import StateDot from "./StateDot.vue"
 import WorktreeFacts from "./WorktreeFacts.vue"
 import { END_REASON, SESSION, ago, lastEvent, plural, typed } from "@/lib/format"
-import { getJSON, repoOf, sessions, worktreeById } from "@/lib/store"
+import { chats, getJSON, repoOf, sessions, worktreeById } from "@/lib/store"
 import { copy, setTaskStatus } from "@/lib/actions"
 import { renderMarkdown } from "@/lib/markdown"
 import { ACTION_ICON, BUCKET_ICON, STATUS_ICON } from "@/lib/icons"
-import { newChatTo } from "@/lib/ui"
+import { chatTo, newChatTo } from "@/lib/ui"
+import { newestTaskChat } from "@/lib/chat"
 import { RouterLink } from "vue-router"
 import type { Session, Task, Worktree } from "@/lib/types"
 import { sessionNeeds } from "@/lib/sessions"
@@ -27,6 +28,8 @@ const props = defineProps<{ task: Task; page?: boolean }>()
 const task = computed(() => props.task)
 const worktree = computed<Worktree | undefined>(() => (task.value.worktree_id ? worktreeById.value.get(task.value.worktree_id) : undefined))
 const taskSessions = computed<Session[]>(() => sessions.value.filter((s) => task.value.sessions.includes(s.id)))
+// The task's newest chat: the panel offers to open it before a new one.
+const taskChat = computed(() => (task.value.task ? newestTaskChat(chats.value, task.value.id) : undefined))
 const latestSession = computed(() => [...taskSessions.value].sort((a, b) => (b.last_activity ?? "").localeCompare(a.last_activity ?? ""))[0])
 
 // The handoff file, loaded on demand and reloaded when the task's file changes.
@@ -174,6 +177,7 @@ function startSplit(e: PointerEvent) {
         </template>
         <template #actions>
           <Button v-if="latestSession?.resume" variant="outline" size="sm" class="bg-background" :title="`From the session active ${ago(latestSession.last_activity)}`" @click="copy(latestSession.resume)"><Copy />Copy session resume command</Button>
+          <Button v-if="taskChat" as-child variant="outline" size="sm" class="bg-background"><RouterLink :to="chatTo(taskChat.id)"><component :is="ACTION_ICON.chat" />Open chat</RouterLink></Button>
           <Button v-if="task.task" as-child variant="outline" size="sm" class="bg-background"><RouterLink :to="newChatTo(task.id)"><component :is="ACTION_ICON.newChat" />New chat</RouterLink></Button>
         </template>
       </WorktreeFacts>
@@ -189,6 +193,7 @@ function startSplit(e: PointerEvent) {
         </dl>
         <div v-if="latestSession?.resume || task.task" class="flex flex-col items-start gap-2">
           <Button v-if="latestSession?.resume" variant="outline" size="sm" class="bg-background" :title="`From the session active ${ago(latestSession.last_activity)}`" @click="copy(latestSession.resume)"><Copy />Copy session resume command</Button>
+          <Button v-if="taskChat" as-child variant="outline" size="sm" class="bg-background"><RouterLink :to="chatTo(taskChat.id)"><component :is="ACTION_ICON.chat" />Open chat</RouterLink></Button>
           <Button v-if="task.task" as-child variant="outline" size="sm" class="bg-background"><RouterLink :to="newChatTo(task.id)"><component :is="ACTION_ICON.newChat" />New chat</RouterLink></Button>
         </div>
       </template>

@@ -5,7 +5,9 @@
 // conversation can open a file here. A file tab with unsaved edits shows a
 // dot, and closing it asks first. The panel is wider while a file shows, so
 // Markdown is readable. FileView loads on first use, with the Markdown
-// renderer, so the page does not grow.
+// renderer, so the page does not grow. Below 1024px the chat page shows
+// the panel in a sheet (overlay): it then fills the sheet, and its tab row
+// leaves room for the sheet's close button.
 import { computed, defineAsyncComponent } from "vue"
 import { X } from "@lucide/vue"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
@@ -19,7 +21,7 @@ import type { ChatLog } from "@/lib/types"
 
 const FileView = defineAsyncComponent(() => import("./FileView.vue"))
 
-const props = defineProps<{ log: ChatLog }>()
+const props = defineProps<{ log: ChatLog; overlay?: boolean }>()
 const emit = defineEmits<{ changed: []; error: [message: string] }>()
 const chatId = computed(() => props.log.chat.chat_id)
 const panel = computed(() => panelFiles(chatId.value))
@@ -35,9 +37,10 @@ async function close(f: OpenFile) {
 </script>
 
 <template>
-  <aside aria-label="Chat details" class="flex shrink-0 flex-col border-l bg-background" :class="fileOpen ? 'w-[480px]' : 'w-80'">
+  <aside aria-label="Chat details" class="flex flex-col bg-background"
+    :class="overlay ? 'h-full min-h-0 w-full' : ['shrink-0 border-l', fileOpen ? 'w-[480px]' : 'w-80']">
     <Tabs v-model="panel.active" class="flex min-h-0 flex-1 flex-col gap-0">
-      <div class="border-b px-3 py-2">
+      <div class="border-b px-3 py-2" :class="overlay && 'pr-12'">
         <TabsList class="max-w-full justify-start overflow-x-auto">
           <TabsTrigger value="context" class="flex-none">Context</TabsTrigger>
           <TabsTrigger value="files" class="flex-none">Files</TabsTrigger>

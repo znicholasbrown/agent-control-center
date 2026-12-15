@@ -61,6 +61,14 @@ export function newestDispatch<S extends { task: string | null; started_at: stri
 }
 
 /**
+ * The task's newest chat: the first chat that has the task attached, in the
+ * snapshot's order (newest first). undefined when no chat has it.
+ */
+export function newestTaskChat<C extends { tasks: string[] }>(chats: C[], taskId: string): C | undefined {
+  return chats.find((c) => c.tasks.includes(taskId))
+}
+
+/**
  * The session row a panel id names. A Codex dispatch's row starts with the
  * dispatch id as its id and takes the thread id once the first turn reports
  * it, so an id that names no row falls back to the row with that dispatch id.

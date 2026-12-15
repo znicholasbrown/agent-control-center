@@ -140,6 +140,7 @@ case "$1 $2" in
     echo "$D"; exit 0 ;;
   "chat attach") [ "$4" = "p/bad" ] && { echo "acc: no such task: p/bad" >&2; exit 2; }; exit 0 ;;
   "chat detach"|"chat rename") exit 0 ;;
+  "chat rm") [ "$3" = "dddddddd-0000-0000-0000-0000000000bb" ] && { echo "acc: a turn is running in this chat; stop it first" >&2; exit 2; }; exit 0 ;;
 esac
 case " $* " in
   *" --stop "*) [ -e "$(dirname "$0")/../no-turn" ] && { echo "acc: no turn is running for this dispatch" >&2; exit 1; }; exit 0 ;;
@@ -233,6 +234,13 @@ check "chat rename answers 200" "$code" 200
 check "chat rename args"           "$(tail -1 "$C/acc.args")" "chat rename $CID -- -Fix it"
 code="$(post "$TOKEN" /api/chat/rename '{"id":"'"$CID"'","title":" "}')"
 check "chat rename: empty title is 400" "$code" 400
+code="$(post "$TOKEN" /api/chat/delete '{"id":"dddddddd-0000-0000-0000-0000000000aa"}')"
+check "chat delete answers 200" "$code" 200
+check "chat delete args"           "$(tail -1 "$C/acc.args")" "chat rm dddddddd-0000-0000-0000-0000000000aa"
+code="$(post "$TOKEN" /api/chat/delete '{"id":"dddddddd-0000-0000-0000-0000000000bb"}')"
+check "chat delete: a running turn is 409" "$code" 409
+check "chat delete: the CLI line"  "$(jq -r .error "$TMP/resp")" "acc: a turn is running in this chat; stop it first"
+check "chat delete: bad id is 400" "$(post "$TOKEN" /api/chat/delete '{"id":"--x"}')" 400
 # files API: read, search, and save inside the chat's project
 mkdir -p "$C/projects/p/handoffs" "$C/projects/p/notes" "$C/projects/p/code/r/main" "$C/projects/q"
 printf -- '---\nstatus: active\n---\nBody\n' >"$C/projects/p/handoffs/t.md"

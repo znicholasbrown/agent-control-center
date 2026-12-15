@@ -5,8 +5,8 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { dispatchIds, readMeta, updateMeta, withGuard } from "./dispatch.ts";
-import { isDir, ValueError } from "./util.ts";
+import { chatDispatches, dispatchDir, dispatchIds, lockState, readMeta, updateMeta, withGuard } from "./dispatch.ts";
+import { isDir, now, parseTime, ValueError } from "./util.ts";
 
 export interface ChatEvent {
   type: "attach" | "detach";
@@ -60,7 +60,7 @@ export function readChat(root: string, id: string): ChatMeta | null {
 export function updateChat(root: string, id: string, fn: (m: ChatMeta) => void): ChatMeta {
   return withGuard(chatDir(root, id), `chat ${id}`, () => {
     const m = readChat(root, id);
-    if (!m) throw new ValueError(`no chat: ${id}`);
+    if (!m) throw new ValueError(`no chat ${id}`);
     fn(m);
     writeChat(root, m);
     return m;
@@ -75,6 +75,69 @@ export function attachedTasks(m: ChatMeta): { task: string; by: string; at: stri
     if (e.type === "attach") now.set(e.task, { task: e.task, by: e.by, at: e.at });
   }
   return [...now.values()];
+}
+
+const SESSION_ID_RE = /^[A-Za-z0-9._-]+$/;
+
+/**
+ * Delete the chat, all its dispatches, and their session records, under the
+ * chat's guard. Returns false, and deletes nothing, when a turn runs in one
+ * of its dispatches. Each dispatch's turn.guard is held too, the guard that
+ * takeLock holds, so no turn can start between the check and the delete.
+ */
+export function deleteChat(root: string, id: string): boolean {
+  const dir = chatDir(root, id);
+  return withGuard(dir, `chat ${id}`, () => {
+    const ids = chatDispatches(root, id).map((v) => v.id);
+    const holdAll = (rest: string[], fn: () => boolean): boolean => rest.length === 0 ? fn()
+      : withGuard(dispatchDir(root, rest[0]), `dispatch ${rest[0]}`, () => holdAll(rest.slice(1), fn));
+    return holdAll(ids, () => {
+      if (ids.some((d) => lockState(root, d) === "running")) return false;
+      // The hook's records of the dispatches' sessions (.state/sessions/<session_id>.json):
+      // left alone, the status page lists them as ended sessions. A Claude
+      // session's id is its dispatch id; a Codex thread's id is in the meta.
+      const sessionIds = new Set<string>();
+      for (const d of ids) {
+        sessionIds.add(d);
+        const sid = readMeta(root, d)?.session_id;
+        if (sid && SESSION_ID_RE.test(sid)) sessionIds.add(sid);
+      }
+      for (const sid of sessionIds) fs.rmSync(path.join(root, ".state", "sessions", `${sid}.json`), { force: true });
+      // The dispatches before the chat: a dispatch must never name a chat that is gone.
+      for (const d of ids) fs.rmSync(dispatchDir(root, d), { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true });
+      return true;
+    });
+  }, "chat.guard");
+}
+
+/** The time of the chat's newest event, else of its creation, in seconds; null when no time reads. */
+function lastActivity(m: ChatMeta): number | null {
+  const times = (m.events ?? []).map((e) => parseTime(e.at)).filter((t): t is number => t !== null);
+  return times.length ? Math.max(...times) : parseTime(m.created_at);
+}
+
+/**
+ * Delete each chat that has no dispatch and no activity in the last `days`
+ * days. Run it after pruneDispatches: a chat whose dispatches it removed
+ * then goes too. A chat with a dispatch always stays.
+ */
+export function pruneChats(root: string, days: number): void {
+  const cutoff = now() - days * 86400;
+  const old = (m: ChatMeta | null) => {
+    const t = m ? lastActivity(m) : null;
+    return t !== null && t < cutoff;
+  };
+  const inUse = new Set(dispatchIds(root).map((id) => readMeta(root, id)?.chat_id).filter(Boolean));
+  for (const m of listChats(root)) {
+    if (inUse.has(m.chat_id) || !old(m)) continue;
+    const dir = chatDir(root, m.chat_id);
+    withGuard(dir, `chat ${m.chat_id}`, () => {
+      // Check again under the guard: a send may have created a dispatch meanwhile.
+      if (chatDispatches(root, m.chat_id).length || !old(readChat(root, m.chat_id))) return;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }, "chat.guard");
+  }
 }
 
 export function listChats(root: string): ChatMeta[] {

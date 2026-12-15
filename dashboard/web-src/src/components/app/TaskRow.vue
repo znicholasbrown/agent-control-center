@@ -11,8 +11,9 @@ import RowMenu, { type MenuItem } from "./RowMenu.vue"
 import StateDot from "./StateDot.vue"
 import WorkTrack from "./WorkTrack.vue"
 import { SESSION, ago, lastEvent, plain } from "@/lib/format"
-import { repoOf, sessions, worktreeById } from "@/lib/store"
-import { itemTo, newChatTo, open, openProject, router } from "@/lib/ui"
+import { chats, repoOf, sessions, worktreeById } from "@/lib/store"
+import { chatTo, itemTo, newChatTo, open, openProject, router } from "@/lib/ui"
+import { newestTaskChat } from "@/lib/chat"
 import { isSelected, selecting, setSelected } from "@/lib/selection"
 import { removeWorktrees, setTaskStatus } from "@/lib/actions"
 import { ACTION_ICON, BUCKET_ICON, STATUS_ICON, WAITING_ICON } from "@/lib/icons"
@@ -60,7 +61,12 @@ const menu = computed<MenuItem[]>(() => {
   items.push({ label: "Open details", icon: ACTION_ICON.details, run: details, separatorBefore: !!p && !p.danger })
   if (!orphan.value && w.value) items.push({ label: "Open worktree", icon: ACTION_ICON.worktree, run: () => open("worktree", w.value!.id) })
   items.push({ label: "Open project", icon: ACTION_ICON.project, run: () => openProject(t.value.project) })
-  if (t.value.task) items.push({ label: "New chat", icon: ACTION_ICON.newChat, run: () => void router.push(newChatTo(t.value.id)) })
+  if (t.value.task) {
+    // The task's newest chat first, when it has one: going back to it is the usual step.
+    const c = newestTaskChat(chats.value, t.value.id)
+    if (c) items.push({ label: "Open chat", icon: ACTION_ICON.chat, run: () => void router.push(chatTo(c.id)) })
+    items.push({ label: "New chat", icon: ACTION_ICON.newChat, run: () => void router.push(newChatTo(t.value.id)) })
+  }
   if (t.value.task) {
     const marks = ["active", "paused", "done", "abandoned"].filter((st) => st !== t.value.status_raw && `Mark ${st}` !== p?.label)
     marks.forEach((st, i) => items.push({ label: `Mark ${st}`, icon: STATUS_ICON[st], run: () => setTaskStatus(t.value.id, st), separatorBefore: i === 0 }))

@@ -110,8 +110,8 @@ const rowClass = "flex min-w-0 flex-1 flex-col rounded-sm text-left outline-none
   <div class="flex flex-col gap-6 p-4 text-sm">
     <div class="relative">
       <Search class="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-      <Input v-model="query" type="search" class="h-8 pl-8 text-xs" aria-label="Search files"
-        placeholder="Search files in this chat's worktrees and project docs" />
+      <Input v-model="query" type="search" class="h-8 pl-8 text-xs" aria-label="Search files in this chat's worktrees and project docs"
+        placeholder="Search files" />
     </div>
 
     <section v-if="query.trim()" aria-label="Search results" class="flex flex-col gap-2">

@@ -2,7 +2,7 @@
 // Run: tests/web-chat.test.sh (node --test tests/web-chat.test.ts)
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { STALE_ERROR, agentLabel, pendingTaskStep, chatEntries, chatTurns, defaultAgent, findSession, logLoader, logTurns, modelSuggestions, newestDispatch, recentChats, relatedSessions, sessionTokens, showTurns, targetSession, taskChat } from "../dashboard/web-src/src/lib/chat.ts";
+import { STALE_ERROR, agentLabel, pendingTaskStep, chatEntries, chatTurns, defaultAgent, findSession, logLoader, logTurns, modelSuggestions, newestDispatch, newestTaskChat, recentChats, relatedSessions, sessionTokens, showTurns, targetSession, taskChat } from "../dashboard/web-src/src/lib/chat.ts";
 import { centerPath, openTab } from "../dashboard/web-src/src/lib/files.ts";
 import { renderDoc } from "../dashboard/web-src/src/lib/markdown-view.ts";
 import type { ChatItem } from "../dashboard/web-src/src/lib/types.ts";
@@ -313,4 +313,16 @@ test("pendingTaskStep waits for a ?task= that the snapshot lacks, applies it onc
   assert.equal(pendingTaskStep(true, "a", "a"), "apply");
   assert.equal(pendingTaskStep(true, "b", "a"), "drop");
   assert.equal(pendingTaskStep(false, "b", "a"), "drop");
+});
+
+test("newestTaskChat: the first chat (newest first) that has the task attached", () => {
+  const chats = [
+    { id: "c3", tasks: ["p/b"] },
+    { id: "c2", tasks: ["p/a", "p/b"] },
+    { id: "c1", tasks: ["p/a"] },
+  ];
+  assert.equal(newestTaskChat(chats, "p/a")?.id, "c2");
+  assert.equal(newestTaskChat(chats, "p/b")?.id, "c3");
+  assert.equal(newestTaskChat(chats, "p/none"), undefined);
+  assert.equal(newestTaskChat([], "p/a"), undefined);
 });

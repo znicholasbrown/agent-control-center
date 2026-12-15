@@ -250,4 +250,86 @@ run dispatch --id "$old" --wait -- go
 check "a migrated dispatch keeps its first prompt: the task prompt" \
   '[ $rc = 0 ] && [ "$(jq -r ".argv[-1]" "$STUB_LOG")" = "Continue the control-center task demo/t1. Read $C/projects/demo/handoffs/t1.md first, then work from its Next steps."$'"'"'\n\ngo'"'"' ]'
 
+
+# --- chat rm ----------------------------------------------------------------------------------
+run chat new demo --task t1
+gone="$out"
+reset
+STUB_SLEEP=3 run chat send "$gone" --agent claude -- one
+gd="$out"
+run chat rm "$gone"
+check "rm while a turn runs exits 2 with one line" \
+  '[ $rc = 2 ] && [ "$(cat "$TMP/err")" = "acc: a turn is running in this chat; stop it first" ]'
+check "rm while a turn runs keeps the chat and its dispatch" '[ -d "$CD/$gone" ] && [ -d "$DD/$gd" ]'
+"$ACC" dispatch --wait-idle "$gd" >/dev/null 2>&1
+run chat send "$gone" --agent codex --wait -- two
+gx="$out"
+# The hook's records of both sessions, as an ended Claude and Codex session would leave them.
+gsids="$(jq -nc --arg a "$(jq -r .session_id "$DD/$gd/meta.json")" --arg b "$(jq -r .session_id "$DD/$gx/meta.json")" '[$a, $b] | sort')"
+now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+for sid in $(jq -r '.[]' <<<"$gsids"); do
+  printf '{"version":1,"session_id":"%s","agent":"claude","mode":"dispatched","task":null,"state":"ended","cwd":"%s","last_activity":"%s","started_at":"%s","ended_at":"%s","pid":null}\n' \
+    "$sid" "$C/projects/demo" "$now" "$now" "$now" >"$C/.state/sessions/$sid.json"
+done
+# Rows of these sessions that belong to this chat or to no dispatch. (Every Codex
+# dispatch here has the fixture's thread id, so the first chat's Codex row shares it.)
+snap_sids() { "$ACC" status --json --no-network | jq -c --argjson want "$gsids" --arg chat "$gone" \
+  '[.sessions[] | select((.id as $i | $want | index($i)) and (.dispatch == null or .dispatch.chat_id == $chat)) | .id] | unique'; }
+check "before rm the snapshot lists both sessions" '[ "$(snap_sids)" = "$gsids" ]'
+run chat rm "$gone"
+check "rm exits 0" '[ $rc = 0 ]'
+check "rm deletes the chat and all its dispatches" '[ ! -e "$CD/$gone" ] && [ ! -e "$DD/$gd" ] && [ ! -e "$DD/$gx" ]'
+check "rm deletes the session records of its dispatches" '[ ! -e "$C/.state/sessions/$gd.json" ] && [ -z "$(ls "$C/.state/sessions" | grep -F -f <(jq -r ".[]" <<<"$gsids"))" ]'
+check "after rm the snapshot lists neither session" '[ "$(snap_sids)" = "[]" ]'
+run chat rm "$gone"
+check "rm of an unknown chat exits 2" '[ $rc = 2 ] && one_err'
+run chat rm
+check "rm without a chat exits 2 with usage" '[ $rc = 2 ] && grep -q "^usage: acc chat" "$TMP/err"'
+
+# --- prune: old chats without dispatches go ---------------------------------------------------
+old_chat() { # <id> <created_at> [events json]
+  mkdir -p "$CD/$1"
+  jq -n --arg id "$1" --arg at "$2" --argjson ev "${3:-[]}" \
+    '{chat_id: $id, project: "demo", title: "Old", created_at: $at, events: $ev}' >"$CD/$1/meta.json"
+}
+empty_old=22222222-2222-2222-2222-222222222222
+old_chat "$empty_old" 2020-01-01T00:00:00Z '[{"type":"attach","task":"demo/t1","by":"user","at":"2020-01-02T00:00:00Z"}]'
+with_disp=33333333-3333-3333-3333-333333333333
+old_chat "$with_disp" 2020-01-01T00:00:00Z
+wd=44444444-4444-4444-4444-444444444444
+mkdir -p "$DD/$wd"
+jq -n --arg id "$wd" --arg chat "$with_disp" --arg cwd "$C/projects/demo" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  '{dispatch_id: $id, agent: "claude", model: null, chat_id: $chat, cwd: $cwd, session_id: $id, created_at: $at}' >"$DD/$wd/meta.json"
+both_old=55555555-5555-5555-5555-555555555555
+old_chat "$both_old" 2020-01-01T00:00:00Z
+bd=66666666-6666-6666-6666-666666666666
+mkdir -p "$DD/$bd"
+jq -n --arg id "$bd" --arg chat "$both_old" --arg cwd "$C/projects/demo" \
+  '{dispatch_id: $id, agent: "claude", model: null, chat_id: $chat, cwd: $cwd, session_id: $id, created_at: "2020-01-01T00:00:00Z"}' >"$DD/$bd/meta.json"
+touch -t 202001010000 "$DD/$bd/meta.json"
+recent_event=77777777-7777-7777-7777-777777777777
+old_chat "$recent_event" 2020-01-01T00:00:00Z "[{\"type\":\"attach\",\"task\":\"demo/t1\",\"by\":\"user\",\"at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}]"
+run chat new demo
+recent_empty="$out"
+run chat send "$blank" --agent claude --wait -- prune
+check "the turn that prunes exits 0" '[ $rc = 0 ]'
+check "prune deletes an old chat without dispatches" '[ ! -e "$CD/$empty_old" ]'
+check "prune keeps an old chat that still has a dispatch" '[ -d "$CD/$with_disp" ] && [ -d "$DD/$wd" ]'
+check "prune deletes an old dispatch and then its empty chat" '[ ! -e "$DD/$bd" ] && [ ! -e "$CD/$both_old" ]'
+check "prune keeps an empty chat with a recent event" '[ -d "$CD/$recent_event" ]'
+check "prune keeps a recent empty chat" '[ -d "$CD/$recent_empty" ]'
+
+
+# --- a send that races a delete ----------------------------------------------------------------
+run chat new demo
+racing="$out"
+touch "$CD/$racing/chat.guard"   # held: the send waits for it
+"$ACC" chat send "$racing" --agent claude -- hi >"$TMP/race.out" 2>"$TMP/race.err" &
+race=$!
+sleep 1
+rm -rf "$CD/$racing"
+wait "$race"; rc=$?
+check "a send to a chat deleted while it waits exits 2 with the no-chat line" \
+  '[ $rc = 2 ] && [ "$(cat "$TMP/race.err")" = "acc: no chat $racing" ]'
+
 exit $fail
