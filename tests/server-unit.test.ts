@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -11,8 +12,15 @@ import {
   readItems, readLock, readMeta, releaseLock, setIsolated, takeLock, taskDispatches, viewDispatch, writeLock, writeMeta,
 } from "../dashboard/server/dispatch.ts";
 import type { DispatchMeta, DispatchView } from "../dashboard/server/dispatch.ts";
+import type { ChatEvent } from "../dashboard/server/chat.ts";
 import type { ChatItem } from "../dashboard/server/dispatch-types.ts";
-import { HARNESSES } from "../dashboard/server/harness.ts";
+import {
+  attachedTasks, chatDir, createChat, listChats, migrateDispatches, readChat, updateChat,
+} from "../dashboard/server/chat.ts";
+import {
+  chatWorktrees, projectDocs, recentFiles, resolveProjectPath, searchFiles,
+} from "../dashboard/server/chat-files.ts";
+import { chatPrompt, HARNESSES } from "../dashboard/server/harness.ts";
 import { Center } from "../dashboard/server/scan.ts";
 import { readSessionRecord } from "../dashboard/server/session-record.ts";
 import { sessionNote } from "../dashboard/server/session-note.ts";
@@ -523,9 +531,49 @@ test("codex parser handles failures, started items, and other item types", () =>
   assert.deepEqual(h.parseLine(JSON.stringify({ type: "item.started", item: { type: "command_execution", command: "ls" } })).items, []);
   assert.deepEqual(h.parseLine(JSON.stringify({
     type: "item.completed", item: { type: "file_change", changes: [{ path: "a.ts" }, { path: "b.ts" }] },
-  })).items, [{ type: "tool", name: "Edit", summary: "a.ts, b.ts" }]);
+  })).items, [{ type: "tool", name: "Edit", summary: "a.ts, b.ts", paths: ["a.ts", "b.ts"], action: "edit" }]);
   assert.deepEqual(h.parseLine(JSON.stringify({ type: "item.completed", item: { type: "web_search" } })).items,
     [{ type: "tool", name: "web_search", summary: "" }]);
+});
+
+test("claude parser records paths and action on file tools", () => {
+  assert.deepEqual(parseAll("claude", "claude-tools.jsonl").items, [
+    { type: "tool", name: "Read", summary: "/w/a.ts", paths: ["/w/a.ts"], action: "read" },
+    { type: "tool", name: "Write", summary: "/w/b.ts", paths: ["/w/b.ts"], action: "edit" },
+    { type: "tool", name: "NotebookEdit", summary: "/w/n.ipynb", paths: ["/w/n.ipynb"], action: "edit" },
+    { type: "tool", name: "Bash", summary: "ls" },
+  ]);
+});
+
+test("codex parser records paths and action on a file change", () => {
+  assert.deepEqual(parseAll("codex", "codex-file-change.jsonl").items, [
+    { type: "tool", name: "Edit", summary: "/w/a.ts, /w/b.ts", paths: ["/w/a.ts", "/w/b.ts"], action: "edit" },
+  ]);
+});
+
+const CHAT_TAIL = "When this chat starts work on a task, attach it with `acc chat attach <task>`."
+  + " Detach a finished one with `acc chat detach <task>`. For new work, create the worktree and handoff with"
+  + " `wt-new <repo> <task>`, then attach the task.";
+
+test("chatPrompt with no tasks", () => {
+  assert.equal(chatPrompt({ project: "demo", projectDir: "projects/demo", tasks: [] }), [
+    "You work in the control-center project demo, in projects/demo.",
+    "No task is attached yet.",
+    CHAT_TAIL,
+  ].join("\n"));
+});
+
+test("chatPrompt with two tasks", () => {
+  assert.equal(chatPrompt({
+    project: "demo", projectDir: "projects/demo",
+    tasks: [{ task: "demo/a", handoff: "projects/demo/handoffs/a.md" }, { task: "demo/b", handoff: "projects/demo/handoffs/b.md" }],
+  }), [
+    "You work in the control-center project demo, in projects/demo.",
+    "Attached tasks:",
+    "- demo/a: read projects/demo/handoffs/a.md first.",
+    "- demo/b: read projects/demo/handoffs/b.md first.",
+    CHAT_TAIL,
+  ].join("\n"));
 });
 
 test("parsers ignore lines that are not JSON", () => {
@@ -901,10 +949,10 @@ test("an old meta.json with isolated true counts as on, and setIsolated off clea
 
 // notes about other sessions
 
-const NOTE_HEAD = "Other sessions on this task:";
+const NOTE_HEAD = "Other sessions in this chat:";
 const NOTE_TAIL = "Read a log when you need the detail. Before you edit files that a running session may also edit,"
   + " wait for it with `acc dispatch --wait-idle <dispatch_id>`, or propose your changes in a stacked worktree"
-  + " (`bin/wt-new`).";
+  + " (`wt-new`).";
 
 function viewFor(id: string, agent: string, last_at: string, extra: Partial<DispatchView> = {},
   meta: Partial<DispatchMeta> = {}): DispatchView {
@@ -918,8 +966,9 @@ const userAt = (at: string): ChatItem => ({ type: "user", text: "m", at });
 const ID_C = "33333333-3333-4333-8333-333333333333";
 const logOf = (id: string) => `/c/.state/dispatch/${id}/turns.jsonl`;
 
-function noteFor(items: Record<string, ChatItem[]>, self: DispatchView, others: DispatchView[]): string | null {
-  return sessionNote(self, others, (id) => items[id] ?? [], logOf);
+function noteFor(items: Record<string, ChatItem[]>, self: DispatchView, others: DispatchView[],
+  attachments: (ChatEvent & { handoff?: string })[] = []): string | null {
+  return sessionNote(self, others, (id) => items[id] ?? [], logOf, attachments);
 }
 
 test("sessionNote: no other session gives no note", () => {
@@ -1022,4 +1071,287 @@ test("sessionNote: new turns imply the ended turns, and the parts keep their ord
   const running = viewFor(ID_B, "codex", "2026-12-15T10:03:00+00:00", { running: true });
   assert.equal(noteFor(items, self, [running])?.split("\n")[1],
     `- Codex session ${ID_B}: 2 new turns since your last message, running a turn now. Chat log: ${logOf(ID_B)}`);
+});
+
+test("sessionNote lists attach and detach events", () => {
+  const self = viewFor(ID_A, "claude", "2026-12-15T10:00:00+00:00");
+  const ev = (type: "attach" | "detach", task: string, by: string, handoff?: string) =>
+    ({ type, task, by, at: "2026-12-15T10:01:00+00:00", ...(handoff ? { handoff } : {}) });
+  const events = [
+    ev("attach", "demo/a", "user", "projects/demo/handoffs/a.md"),
+    ev("detach", "demo/b", "codex"),
+    ev("attach", "demo/c", "claude", "projects/demo/handoffs/c.md"),
+  ];
+  assert.equal(noteFor({}, self, [], events), [
+    "Task changes since your last message:",
+    "- You attached demo/a. Handoff: projects/demo/handoffs/a.md",
+    "- Codex detached demo/b.",
+    "- Claude attached demo/c. Handoff: projects/demo/handoffs/c.md",
+    NOTE_TAIL,
+  ].join("\n"));
+  const other = viewFor(ID_B, "codex", "2026-12-15T10:05:00+00:00", { running: true });
+  const lines = noteFor({ [ID_B]: [] }, self, [other], events.slice(1, 2))?.split("\n");
+  assert.deepEqual(lines, [
+    NOTE_HEAD,
+    `- Codex session ${ID_B}: running a turn now. Chat log: ${logOf(ID_B)}`,
+    "Task changes since your last message:",
+    "- Codex detached demo/b.",
+    NOTE_TAIL,
+  ]);
+  const isolated = viewFor(ID_A, "claude", "2026-12-15T10:00:00+00:00", {}, { isolated: true });
+  assert.equal(noteFor({}, isolated, [], events), null);
+});
+
+test("createChat then readChat round-trips", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "acc-chat-"));
+  const m = createChat(root, "demo", "First chat");
+  assert.match(m.chat_id, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(readChat(root, m.chat_id), m);
+  assert.equal(m.project, "demo");
+  assert.equal(m.title, "First chat");
+  assert.deepEqual(m.events, []);
+  assert.deepEqual(listChats(root).map((c) => c.chat_id), [m.chat_id]);
+  assert.equal(readChat(root, "00000000-0000-0000-0000-000000000000"), null);
+});
+
+test("attachedTasks replays attach, detach, re-attach in order", () => {
+  const ev = (type: "attach" | "detach", task: string, at: string) => ({ type, task, by: "user", at });
+  const m = {
+    chat_id: "x", project: "demo", title: "t", created_at: "2026-01-01T00:00:00Z",
+    events: [
+      ev("attach", "demo/a", "1"), ev("attach", "demo/b", "2"), ev("detach", "demo/a", "3"), ev("attach", "demo/a", "4"),
+    ],
+  };
+  assert.deepEqual(attachedTasks(m).map((t) => [t.task, t.at]), [["demo/b", "2"], ["demo/a", "4"]]);
+});
+
+test("updateChat from two processes keeps both changes", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "acc-chat-"));
+  const m = createChat(root, "demo", "t");
+  const mod = path.join(ROOT, "dashboard", "server", "chat.ts");
+  const code = `import(${JSON.stringify(mod)}).then(({ updateChat }) => { for (let i = 0; i < 20; i++) ` +
+    `updateChat(${JSON.stringify(root)}, ${JSON.stringify(m.chat_id)}, (c) => { c.events.push({ type: "attach", task: "demo/t" + i, by: "user", at: "x" }); }); });`;
+  const run = () => new Promise<number | null>((res) => spawn("node", ["-e", code], { stdio: "inherit" }).on("close", res));
+  assert.deepEqual(await Promise.all([run(), run()]), [0, 0]);
+  assert.equal(readChat(root, m.chat_id)!.events.length, 40);
+});
+
+test("migrateDispatches makes one chat per task and is idempotent", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "acc-chat-"));
+  const ids = [
+    ["11111111-1111-1111-1111-111111111111", "demo/a", "2026-01-02T00:00:00Z"],
+    ["22222222-2222-2222-2222-222222222222", "demo/a", "2026-01-01T00:00:00Z"],
+    ["33333333-3333-3333-3333-333333333333", "demo/b", "2026-01-03T00:00:00Z"],
+  ];
+  for (const [id, task, at] of ids) {
+    createDispatch(root, { dispatch_id: id, agent: "claude", model: null, task, cwd: root, session_id: null, created_at: at });
+  }
+  assert.equal(migrateDispatches(root), 2);
+  assert.equal(migrateDispatches(root), 0);
+  const a1 = readMeta(root, ids[0][0])!.chat_id;
+  assert.ok(a1);
+  assert.equal(readMeta(root, ids[1][0])!.chat_id, a1);
+  assert.notEqual(readMeta(root, ids[2][0])!.chat_id, a1);
+  const chat = readChat(root, a1!)!;
+  assert.equal(chat.project, "demo");
+  assert.equal(chat.title, "a");
+  assert.equal(chat.created_at, "2026-01-01T00:00:00Z");
+  assert.deepEqual(chat.events, [{ type: "attach", task: "demo/a", by: "user", at: "2026-01-01T00:00:00Z" }]);
+  assert.equal(listChats(root).length, 2);
+});
+
+test("chatDir rejects a bad id", () => {
+  assert.throws(() => chatDir("/x", "../x"), /bad chat id/);
+});
+
+test("migrateDispatches from two processes makes one chat per task", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "acc-chat-"));
+  const rows = [
+    ["11111111-1111-1111-1111-111111111111", "demo/a"], ["22222222-2222-2222-2222-222222222222", "demo/a"],
+    ["33333333-3333-3333-3333-333333333333", "demo/b"],
+  ];
+  for (const [id, task] of rows) {
+    createDispatch(root, { dispatch_id: id, agent: "claude", model: null, task, cwd: root, session_id: null, created_at: "2026-01-01T00:00:00Z" });
+  }
+  const mod = path.join(ROOT, "dashboard", "server", "chat.ts");
+  // Each child imports the module, signals ready, and waits for the go file, so both call
+  // migrateDispatches at the same moment.
+  const go = path.join(root, "go");
+  const code = (n: number) => `import(${JSON.stringify(mod)}).then(({ migrateDispatches }) => {
+    require("node:fs").writeFileSync(${JSON.stringify(path.join(root, `ready${n}`))}, "");
+    const until = Date.now() + 10000;
+    while (!require("node:fs").existsSync(${JSON.stringify(go)})) {
+      if (Date.now() > until) process.exit(3);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1);
+    }
+    process.stdout.write(String(migrateDispatches(${JSON.stringify(root)})));
+  });`;
+  let exited = false;
+  const run = (n: number) => new Promise<{ code: number | null; out: string }>((res) => {
+    const c = spawn("node", ["-e", code(n)], { stdio: ["ignore", "pipe", "inherit"] });
+    let out = "";
+    c.stdout.on("data", (d) => (out += d));
+    c.on("close", (exitCode) => {
+      exited = true;
+      res({ code: exitCode, out });
+    });
+  });
+  const both = Promise.all([run(1), run(2)]);
+  // Fail, instead of hanging, when a child exits before it is ready or never gets ready.
+  const deadline = Date.now() + 10000;
+  while (!fs.existsSync(path.join(root, "ready1")) || !fs.existsSync(path.join(root, "ready2"))) {
+    if (exited) assert.fail("a child exited before it was ready");
+    if (Date.now() > deadline) assert.fail("the children were not ready after 10 seconds");
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  fs.writeFileSync(go, "");
+  const results = await both;
+  assert.deepEqual(results.map((r) => r.code), [0, 0]);
+  // Exactly one process created the two chats.
+  assert.equal(results.reduce((n, r) => n + Number(r.out), 0), 2);
+  assert.equal(listChats(root).length, 2);
+  assert.equal(readMeta(root, rows[0][0])!.chat_id, readMeta(root, rows[1][0])!.chat_id);
+});
+
+test("a scan of a sandbox lists a chat with its agents, tasks, and state", () => {
+  withStore((root) => {
+    const chat = createChat(root, "p", "Two agents");
+    updateChat(root, chat.chat_id, (m) => {
+      m.events.push({ type: "attach", task: "p/t", by: "user", at: "2026-12-15T09:00:00Z" });
+    });
+    createChat(root, "p", "Empty");
+    createDispatch(root, { ...metaFor(ID_A), chat_id: chat.chat_id, agent: "claude", created_at: "2026-12-15T10:00:00Z" });
+    createDispatch(root, { ...metaFor(ID_B), chat_id: chat.chat_id, agent: "codex", created_at: "2026-12-15T11:00:00Z" });
+    appendItems(root, ID_A, [{ type: "user", text: "a", at: "2026-12-15T10:00:01Z" },
+      { type: "turn_end", at: "2026-12-15T10:00:02Z", ok: true, exit_code: 0, tokens: null }]);
+    appendItems(root, ID_B, [{ type: "user", text: "b", at: "2026-12-15T11:00:01Z" },
+      { type: "turn_end", at: "2026-12-15T11:00:02Z", ok: false, exit_code: 1, tokens: null }]);
+    const chats = new Center(root).chats();
+    assert.equal(chats.length, 2);
+    const two = chats.find((c) => c.id === chat.chat_id)!;
+    assert.equal(two.project, "p");
+    assert.equal(two.title, "Two agents");
+    assert.deepEqual(two.tasks, ["p/t"]);
+    assert.deepEqual([...two.agents].sort(), ["claude", "codex"]);
+    assert.equal(two.state, "needs-you");
+    assert.equal(two.last_at, listDispatches(root).map((v) => v.last_at).sort().pop()); // the newest dispatch
+    const empty = chats.find((c) => c.id !== chat.chat_id)!;
+    assert.equal(empty.state, "waiting");
+    assert.equal(empty.last_at, empty.created_at);
+    assert.ok(chats[0].last_at >= chats[1].last_at); // the newest activity first
+  });
+});
+
+// ---- chat files ----
+
+function filesCenter() {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "acc-files-")));
+  const w = (rel: string, text: string) => {
+    fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+    fs.writeFileSync(path.join(root, rel), text);
+  };
+  w("projects/demo/PROJECT.md", "---\nslug: demo\n---\n");
+  w("projects/demo/handoffs/t1.md", "---\nstatus: active\nworktree: code/r/t1\n---\nBody\n");
+  w("projects/demo/handoffs/t2.md", "---\nstatus: active\nworktree: code/r/gone\n---\n");
+  w("projects/demo/notes/old.md", "old");
+  w("projects/demo/notes/new.md", "new");
+  fs.utimesSync(path.join(root, "projects/demo/notes/old.md"), 1000, 1000);
+  w("projects/demo/code/r/main/f.md", "main file");
+  w("projects/other/secret.md", "secret");
+  fs.symlinkSync(path.join(root, "projects/other/secret.md"), path.join(root, "projects/demo/notes/link.md"));
+  fs.symlinkSync(path.join(root, "projects/demo/code/r/main/f.md"), path.join(root, "projects/demo/notes/tomain.md"));
+  const wt = path.join(root, "projects/demo/code/r/t1");
+  fs.mkdirSync(wt, { recursive: true });
+  const git = (...a: string[]) => spawnSync("git", a, { cwd: wt, encoding: "utf8" });
+  git("init", "-q");
+  w("projects/demo/code/r/t1/src/Widget.vue", "x");
+  w("projects/demo/code/r/t1/README.md", "x");
+  git("add", ".");
+  w("projects/demo/code/r/t1/README.md", "changed");
+  return { root, wt };
+}
+
+test("resolveProjectPath refuses dot-dot, symlinks to another project, and writes into main", () => {
+  const { root } = filesCenter();
+  const ok = (rel: string, write: boolean) => resolveProjectPath(root, "demo", rel, write);
+  assert.equal(ok("projects/demo/handoffs/t1.md", false), path.join(root, "projects/demo/handoffs/t1.md"));
+  assert.equal(ok("projects/demo/../other/secret.md", false), null);
+  assert.equal(ok("projects/other/secret.md", false), null);
+  assert.equal(ok("projects/demo/notes/link.md", false), null);
+  assert.equal(ok("/etc/hosts", false), null);
+  assert.equal(ok("projects/demo/handoffs/none.md", false), null);
+  assert.equal(ok("projects/demo/handoffs", false), null, "a folder is not a file");
+  assert.ok(ok("projects/demo/code/r/main/f.md", false), "read of main is allowed");
+  assert.equal(ok("projects/demo/code/r/main/f.md", true), null);
+  assert.equal(ok("projects/demo/notes/tomain.md", true), null);
+  assert.ok(ok("projects/demo/code/r/t1/README.md", true));
+  assert.equal(ok("projects/demo/handoffs", true), null, "a folder is not writable");
+  assert.equal(resolveProjectPath(root, "../other", "projects/other/secret.md", false), null);
+});
+
+test("resolveProjectPath refuses case variants of main, code, and .git on a write", () => {
+  const { root } = filesCenter();
+  const w = (rel: string) => resolveProjectPath(root, "demo", rel, true);
+  assert.equal(w("projects/demo/code/r/MAIN/f.md"), null);
+  assert.equal(w("projects/demo/CODE/r/main/f.md"), null);
+  assert.equal(w("projects/demo/code/r/t1/.GIT/config"), null);
+  assert.equal(w("projects/demo/code/r/t1/.git/config"), null);
+  assert.equal(fs.readFileSync(path.join(root, "projects/demo/code/r/main/f.md"), "utf8"), "main file");
+});
+
+test("recentFiles keeps the newest action per path, newest first, inside the project", () => {
+  const { root, wt } = filesCenter();
+  const chat = createChat(root, "demo", "c");
+  const d = "aaaaaaaa-0000-0000-0000-000000000001";
+  createDispatch(root, { dispatch_id: d, agent: "claude", model: null, cwd: wt, session_id: null, created_at: "2026-12-15T09:00:00Z", chat_id: chat.chat_id });
+  const rel = path.join(root, "projects/demo/handoffs/t1.md");
+  appendItems(root, d, [
+    { type: "tool", name: "Read", summary: "r", at: "2026-12-15T09:01:00Z", paths: [rel], action: "read" },
+    { type: "tool", name: "Edit", summary: "e", at: "2026-12-15T09:02:00Z", paths: ["README.md"], action: "edit" },
+    { type: "tool", name: "Edit", summary: "e", at: "2026-12-15T09:03:00Z", paths: [rel], action: "edit" },
+    { type: "tool", name: "Read", summary: "r", at: "2026-12-15T09:04:00Z", paths: [path.join(root, "projects/other/secret.md"), "/etc/hosts"], action: "read" },
+    { type: "tool", name: "Bash", summary: "ls", at: "2026-12-15T09:05:00Z" },
+  ]);
+  assert.deepEqual(recentFiles(root, chat.chat_id), [
+    { path: "projects/demo/handoffs/t1.md", action: "edit", agent: "claude", at: "2026-12-15T09:03:00Z" },
+    { path: "projects/demo/code/r/t1/README.md", action: "edit", agent: "claude", at: "2026-12-15T09:02:00Z" },
+  ]);
+  assert.deepEqual(recentFiles(root, "00000000-0000-0000-0000-000000000000"), []);
+});
+
+test("projectDocs, searchFiles, and chatWorktrees follow the attached tasks", () => {
+  const { root } = filesCenter();
+  const chat = updateChat(root, createChat(root, "demo", "c").chat_id, (m) => {
+    m.events.push({ type: "attach", task: "demo/t1", by: "user", at: "1" }, { type: "attach", task: "demo/t2", by: "user", at: "2" });
+  });
+  const docs = projectDocs(root, chat);
+  assert.deepEqual(docs.slice(0, 2), ["projects/demo/handoffs/t1.md", "projects/demo/handoffs/t2.md"]);
+  assert.ok(docs.indexOf("projects/demo/notes/new.md") < docs.indexOf("projects/demo/notes/old.md"));
+  assert.equal(docs.at(-1), "projects/demo/PROJECT.md");
+  assert.deepEqual(searchFiles(root, chat, "WIDGET"), ["projects/demo/code/r/t1/src/Widget.vue"]);
+  assert.ok(searchFiles(root, chat, "t1").includes("projects/demo/handoffs/t1.md"));
+  assert.equal(searchFiles(root, chat, "").length <= 50, true);
+  fs.writeFileSync(path.join(root, "projects/demo/code/r/t1/src/Fresh.vue"), "new");
+  assert.deepEqual(searchFiles(root, chat, "fresh"), ["projects/demo/code/r/t1/src/Fresh.vue"]);
+  assert.deepEqual(chatWorktrees(root, chat), [{ id: "demo/r/t1", path: "projects/demo/code/r/t1", dirty: 2 }]);
+});
+
+test("searchFiles within a worktree lists only its files, whatever the docs and other worktrees hold", () => {
+  const { root } = filesCenter();
+  for (let i = 0; i < 60; i++) fs.writeFileSync(path.join(root, `projects/demo/notes/n${i}.md`), "n");
+  fs.writeFileSync(path.join(root, "projects/demo/handoffs/t3.md"), "---\nstatus: active\nworktree: code/r/t3\n---\n");
+  const wt3 = path.join(root, "projects/demo/code/r/t3");
+  fs.mkdirSync(path.join(wt3, "lib"), { recursive: true });
+  spawnSync("git", ["init", "-q"], { cwd: wt3 });
+  fs.writeFileSync(path.join(wt3, "lib/a.ts"), "a");
+  fs.writeFileSync(path.join(wt3, "b.md"), "b");
+  const chat = updateChat(root, createChat(root, "demo", "c").chat_id, (m) => {
+    m.events.push({ type: "attach", task: "demo/t1", by: "user", at: "1" }, { type: "attach", task: "demo/t3", by: "user", at: "2" });
+  });
+  const all = searchFiles(root, chat, "");
+  assert.equal(all.length, 50);
+  assert.ok(!all.some((p) => p.startsWith("projects/demo/code/r/t3/")));
+  assert.deepEqual(searchFiles(root, chat, "", "projects/demo/code/r/t3").sort(), ["projects/demo/code/r/t3/b.md", "projects/demo/code/r/t3/lib/a.ts"]);
+  assert.deepEqual(searchFiles(root, chat, "LIB", "projects/demo/code/r/t3"), ["projects/demo/code/r/t3/lib/a.ts"]);
+  assert.deepEqual(searchFiles(root, chat, "", "projects/demo/code/r/nope"), []);
 });

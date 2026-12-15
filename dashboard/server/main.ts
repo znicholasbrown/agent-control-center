@@ -4,6 +4,7 @@
 //                                 [--no-network] [--idle-after S] [--open]
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
+import { migrateDispatches } from "./chat.ts";
 import { defaultRoot, parseArgs } from "./cli.ts";
 import { State, makeServer } from "./http.ts";
 
@@ -33,6 +34,13 @@ const state = new State(a.root || process.env.CC_ROOT || defaultRoot(),
   int(a.local_every, "--local-every", 60), int(a.network_every, "--network-every", 600), !a.no_network);
 state.idleAfter = int(a.idle_after, "--idle-after", 900);
 state.port = port;
+// Dispatches from before chats get a chat, so the page lists them. The step is
+// guarded and idempotent; acc dispatch and acc chat run it too.
+try {
+  migrateDispatches(state.center.root);
+} catch (e) {
+  state.startErrors.push(`dispatch migration failed: ${e instanceof Error ? e.message : String(e)}`);
+}
 const token = crypto.randomBytes(24).toString("base64url");
 const server = makeServer(state, port, token);
 const url = `http://127.0.0.1:${port}/`;

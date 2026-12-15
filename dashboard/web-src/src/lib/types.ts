@@ -126,7 +126,7 @@ export interface Session {
   /** Null when the agent has no resume command. */
   resume: string | null
   /** Set when the page started the session without a terminal (a dispatch). */
-  dispatch?: { id: string; running: boolean; failed: boolean; tokens: Tokens; agent?: string; isolated?: boolean } | null
+  dispatch?: { id: string; running: boolean; failed: boolean; tokens: Tokens; agent?: string; isolated?: boolean; chat_id?: string | null } | null
 }
 
 /** Token counts of a dispatched session, summed over its turns. */
@@ -138,21 +138,56 @@ export type ChatItem =
   // note: the notes about other sessions that went to the agent before the text.
   | { type: "user"; text: string; at: string; model?: string | null; note?: string }
   | { type: "agent"; text: string; at: string }
-  | { type: "tool"; name: string; summary: string; at: string }
+  // paths and action: the files a Read or edit tool touched (other tools have neither).
+  | { type: "tool"; name: string; summary: string; at: string; paths?: string[]; action?: "read" | "edit" }
   | { type: "turn_end"; at: string; ok: boolean; exit_code: number | null; tokens: Tokens | null; error?: string }
   | { type: "stopped"; at: string }
 
 /** GET /api/dispatch/log: the chat of one dispatch. */
 export interface DispatchLog {
-  meta: { dispatch_id: string; agent: string; model: string | null; task: string; cwd: string; session_id: string | null; created_at: string; isolated?: boolean }
+  meta: { dispatch_id: string; agent: string; model: string | null; task?: string; chat_id?: string; cwd: string; session_id: string | null; created_at: string; isolated?: boolean }
   items: ChatItem[]
   running: boolean
   /** The turn's runner died: a last turn without an end failed. */
   stale: boolean
 }
 
-/** GET /api/dispatch/log?task=: the chat of every dispatch of a task, oldest first. */
-export interface TaskLog { sessions: DispatchLog[] }
+/** GET /api/chat/files?id=: what a chat can open. Every path is relative to the center root. */
+export interface ChatFiles {
+  /** Files the chat's agents read or edited, newest first. */
+  recent: { path: string; action: "read" | "edit"; agent: string; at: string }[]
+  /** Attached tasks' handoffs, the project's notes (newest first), PROJECT.md. */
+  docs: string[]
+  /** id: "project/repo/name". dirty: changed files, untracked not counted. */
+  worktrees: { id: string; path: string; dirty: number }[]
+}
+
+/** GET /api/file: one text file, with the mtime a save sends back. */
+export interface FileText { path: string; text: string; mtime: number }
+
+/** One line of the chat list in the snapshot (server scan.ts chats()). */
+export interface ChatSummary {
+  id: string
+  project: string
+  title: string
+  created_at: string
+  /** The newest dispatch activity, else created_at. */
+  last_at: string
+  state: "working" | "needs-you" | "waiting"
+  /** "project/task" ids now attached. */
+  tasks: string[]
+  agents: string[]
+}
+
+/** An attach or detach, as stored in the chat (server chat.ts). */
+export interface ChatEvent { type: "attach" | "detach"; task: string; by: string; at: string }
+
+/** GET /api/chat?id=: one chat, its attached tasks, and the log of each session, oldest first. */
+export interface ChatLog {
+  chat: { chat_id: string; project: string; title: string; created_at: string; events: ChatEvent[] }
+  tasks: { task: string; by: string; at: string }[]
+  sessions: DispatchLog[]
+}
 
 export interface Clone {
   repo: string
@@ -196,6 +231,7 @@ export interface Snapshot {
   worktrees: Worktree[]
   tasks: Task[]
   sessions: Session[]
+  chats: ChatSummary[]
   counts: Record<string, number>
 }
 

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import RefBadge from "@/components/app/RefBadge.vue"
 import { ACTION_ICON, BUCKET_ICON, SESSION_ICON, THEME_ICON, VIEW_ICON, WORKTREE_ICON } from "@/lib/icons"
-// Cmd+K: jump to a view, a project, a task, a worktree, a session, a repo, or run a page action.
+// Cmd+K: jump to a view, a chat, a project, a task, a worktree, a session, a repo, or run a page action.
 // Every item leads with the icon the rest of the app uses for the same thing (lib/icons.ts).
 import ProjectLink from "@/components/app/ProjectLink.vue"
 import { computed } from "vue"
@@ -9,8 +9,8 @@ import {
   CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator, CommandShortcut,
 } from "@/components/ui/command"
 import { SESSION, plain, worktreeKind } from "@/lib/format"
-import { projectName, projects, repos, requestRefresh, sessions, tasks, worktrees } from "@/lib/store"
-import { VIEWS, VIEW_TITLE, go, open, openProject, newProjectOpen, paletteOpen, releaseTo, router, shortcutsOpen, type View } from "@/lib/ui"
+import { chats, projectName, projects, repos, requestRefresh, sessions, tasks, worktrees } from "@/lib/store"
+import { VIEWS, VIEW_TITLE, chatTo, go, newChatTo, open, openProject, newProjectOpen, paletteOpen, releaseTo, router, shortcutsOpen, type View } from "@/lib/ui"
 import ProjectIcon from "./ProjectIcon.vue"
 import { mode } from "@/lib/theme"
 import { sessionTitle } from "@/lib/sessions"
@@ -27,7 +27,7 @@ const KEYS: Partial<Record<View, string>> = { home: "G H", tasks: "G T", worktre
 </script>
 
 <template>
-  <CommandDialog v-model:open="paletteOpen" class="sm:max-w-2xl" title="Go to" description="Views, projects, tasks, worktrees, sessions, repos, and actions">
+  <CommandDialog v-model:open="paletteOpen" class="sm:max-w-2xl" title="Go to" description="Views, chats, projects, tasks, worktrees, sessions, repos, and actions">
     <CommandInput placeholder="Search" />
     <CommandList>
       <CommandEmpty>No matches</CommandEmpty>
@@ -37,6 +37,7 @@ const KEYS: Partial<Record<View, string>> = { home: "G H", tasks: "G T", worktre
         </CommandItem>
       </CommandGroup>
       <CommandGroup heading="Actions">
+        <CommandItem value="action new chat create" @select="run(() => void router.push(newChatTo()))"><component :is="ACTION_ICON.newChat" aria-hidden="true" />New chat</CommandItem>
         <CommandItem value="action new project create" @select="run(() => { newProjectOpen = true })"><component :is="ACTION_ICON.newProject" aria-hidden="true" />New project</CommandItem>
         <CommandItem value="action refresh check github" @select="run(requestRefresh)"><component :is="ACTION_ICON.refresh" aria-hidden="true" />Refresh</CommandItem>
         <CommandItem value="action theme light" @select="run(setMode('light'))"><component :is="THEME_ICON.light" aria-hidden="true" />Light theme</CommandItem>
@@ -45,6 +46,15 @@ const KEYS: Partial<Record<View, string>> = { home: "G H", tasks: "G T", worktre
         <CommandItem value="action keyboard shortcuts" @select="run(showShortcuts)"><component :is="ACTION_ICON.shortcuts" aria-hidden="true" />Keyboard shortcuts<CommandShortcut>?</CommandShortcut></CommandItem>
       </CommandGroup>
       <CommandSeparator />
+      <CommandGroup v-if="chats.length" heading="Chats">
+        <CommandItem v-for="c in chats" :key="c.id" :value="`chat ${c.title} ${c.id}`" @select="run(() => void router.push(chatTo(c.id)))">
+          <component :is="VIEW_ICON.chat" class="text-muted-foreground" aria-hidden="true" />
+          <span class="flex min-w-0 flex-col">
+            <span class="truncate">{{ c.title }}</span>
+            <span class="truncate text-xs text-muted-foreground"><ProjectLink :slug="c.project" :link="false" /></span>
+          </span>
+        </CommandItem>
+      </CommandGroup>
       <CommandGroup heading="Projects">
         <CommandItem v-for="p in projects" :key="p.slug" :value="`project ${p.name} ${p.slug}`" @select="run(() => openProject(p.slug))">
           <ProjectIcon :project="p" />{{ p.name }}

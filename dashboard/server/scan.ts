@@ -15,6 +15,7 @@ import path from "node:path";
 import type { Obj } from "./util.ts";
 import { readSummary } from "./summarizer.ts";
 import { readSessionRecord } from "./session-record.ts";
+import { attachedTasks, listChats } from "./chat.ts";
 import { type DispatchView, listDispatches } from "./dispatch.ts";
 import {
   attachClone, cacheAttached, cachePath, ensureCache, fetchCache, lastCacheFetch, listCaches, updateFromCache,
@@ -644,6 +645,7 @@ export class Center {
       worktrees: worktrees.sort((a, b) => cmpTuple(wkey(a), wkey(b))),
       tasks,
       sessions,
+      chats: this.chats(),
       counts,
     };
   }
@@ -848,7 +850,7 @@ export class Center {
     }
     const dispatchState = (v: DispatchView) => (v.running ? "working" : v.failed ? "needs-you" : "waiting");
     const dispatchField = (v: DispatchView) => ({ id: v.id, running: v.running, failed: v.failed, tokens: v.tokens,
-      agent: v.meta.agent, isolated: v.meta.isolated === true });
+      agent: v.meta.agent, isolated: v.meta.isolated === true, chat_id: v.meta.chat_id ?? null });
     const where = (cwdRaw: string) => {
       const cwd = realpath(cwdRaw);
       const hit = wtPaths.find(([p]) => cwd === p || cwd.startsWith(p + path.sep));
@@ -912,7 +914,7 @@ export class Center {
       if (named.has(id)) continue;
       const { wt, project } = where(v.meta.cwd);
       out.push({
-        id, agent: v.meta.agent, mode: "dispatched", task: v.meta.task,
+        id, agent: v.meta.agent, mode: "dispatched", task: v.meta.task ?? null,
         state: dispatchState(v), cwd: v.meta.cwd, project,
         worktree_id: wt ? wt.id : null,
         started_at: v.meta.created_at, last_activity: v.last_at, ended_at: null,
@@ -927,6 +929,28 @@ export class Center {
     const key = (s: Obj) => [order[s.state] ?? 9, -(parseTime(s.last_activity) ?? now())];
     out.sort((a, b) => cmpTuple(key(a), key(b)));
     return out;
+  }
+
+  /**
+   * One summary per chat, newest activity first. State: working when any of its
+   * dispatches runs; needs-you when the newest turn of any dispatch failed;
+   * else waiting. Chats are not cut off by age, as sessions are.
+   */
+  chats(): Obj[] {
+    const byChat = new Map<string, DispatchView[]>();
+    for (const v of listDispatches(this.root)) {
+      if (v.meta.chat_id) byChat.set(v.meta.chat_id, [...(byChat.get(v.meta.chat_id) ?? []), v]);
+    }
+    const out = listChats(this.root).map((m) => {
+      const views = byChat.get(m.chat_id) ?? [];
+      const lasts = views.map((v) => v.last_at).filter(Boolean).sort();
+      const last_at = lasts.length ? lasts[lasts.length - 1] : m.created_at;
+      const state = views.some((v) => v.running) ? "working" : views.some((v) => v.failed) ? "needs-you" : "waiting";
+      const agents = [...new Set(views.slice().reverse().map((v) => v.meta.agent))];
+      return { id: m.chat_id, project: m.project, title: m.title, created_at: m.created_at, last_at, state,
+        tasks: attachedTasks(m).map((t) => t.task), agents };
+    });
+    return out.sort((a, b) => cmpStr(b.last_at, a.last_at));
   }
 
   // ---- tasks -------------------------------------------------------------------

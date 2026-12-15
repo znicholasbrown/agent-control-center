@@ -7,16 +7,20 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  attachedTasks, type ChatEvent, type ChatMeta, createChat, deleteChat, listChats, migrateDispatches, pruneChats, readChat,
+  updateChat,
+} from "./chat.ts";
 import { statusMain } from "./cli.ts";
 import {
-  appendItems, closeStale, createDispatch, type DispatchMeta, dispatchDir, lockState, pruneDispatches,
-  readItems, readLock, readMeta, releaseLock, setIsolated, takeLock, taskDispatches, viewDispatch, writeLock, writeMeta,
+  appendItems, chatDispatches, closeStale, createDispatch, type DispatchMeta, dispatchDir, lockState, pruneDispatches,
+  readItems, readLock, readMeta, releaseLock, setIsolated, takeLock, updateMeta, viewDispatch, writeLock,
 } from "./dispatch.ts";
 import type { ChatItem, Tokens } from "./dispatch-types.ts";
-import { codexHooksTrusted, HARNESSES, taskPrompt } from "./harness.ts";
+import { chatPrompt, codexHooksTrusted, HARNESSES, taskPrompt } from "./harness.ts";
 import { Center } from "./scan.ts";
 import { sessionNote } from "./session-note.ts";
-import { iso, now, parseFrontmatter } from "./util.ts";
+import { iso, now, parseFrontmatter, ValueError } from "./util.ts";
 
 export interface AccCommand {
   name: string;
@@ -272,6 +276,8 @@ async function dispatchMain(args: string[], root: string): Promise<number> {
     if (other("turn") || wait || positional.length) return errorLine(DISPATCH_USAGE);
     return turnMain(root, opts.turn);
   }
+  const migrated = migrate(root);
+  if (migrated !== null) return errorLine(migrated);
   if (opts.stop !== undefined) {
     if (other("stop") || wait || positional.length) return errorLine(DISPATCH_USAGE);
     return stopTurn(root, opts.stop);
@@ -312,14 +318,14 @@ async function dispatchMain(args: string[], root: string): Promise<number> {
   const agent = opts.agent ?? "claude";
   if (!HARNESSES[agent]) return errorLine(unknownAgent(agent));
   if (codexRefused(agent)) return errorLine(CODEX_UNTRUSTED);
-  const id = crypto.randomUUID();
-  createDispatch(root, {
-    // The model applies to this first turn only; its user item records it.
-    dispatch_id: id, agent, model: null, task: `${t.project}/${t.task}`, cwd: t.cwd,
-    // Claude takes the session id we give it; Codex names its thread in the stream.
-    session_id: agent === "claude" ? id : null, created_at: stamp(),
+  // A task dispatch is a chat with that one task attached.
+  // With no message, the task slug names the chat, as it does for a migrated dispatch.
+  const message = positional[1] ?? "";
+  const chat = createChat(root, t.project, titleFrom(message) ? NEW_CHAT_TITLE : t.task);
+  updateChat(root, chat.chat_id, (m) => {
+    m.events.push({ type: "attach", task: `${t.project}/${t.task}`, by: actor(), at: stamp() });
   });
-  return startTurn(root, id, positional[1] ?? "", opts.model ?? null, wait);
+  return sendChat(root, chat.chat_id, agent, message, opts.model ?? null, wait);
 }
 
 /** Lock the dispatch, start the detached runner, and print the id. */
@@ -437,12 +443,61 @@ function killGroup(pid: number, signal: NodeJS.Signals): boolean {
 
 const joinParts = (...parts: (string | null)[]) => parts.filter(Boolean).join("\n\n");
 
-/** The note about the other sessions on this dispatch's task, or null. */
-function buildNote(root: string, id: string): string | null {
+/**
+ * The note about the chat's other sessions and its task changes since this
+ * session's last message, or null. The first turn gets no task changes: its
+ * prompt lists the attached tasks.
+ */
+function buildNote(root: string, id: string, chat: ChatMeta | null): string | null {
   const self = viewDispatch(root, id);
-  if (!self || self.meta.isolated) return null;
-  const others = taskDispatches(root, self.meta.task).filter((v) => v.id !== id);
-  return sessionNote(self, others, (d) => readItems(root, d), (d) => path.join(dispatchDir(root, d), "turns.jsonl"));
+  if (!self || self.meta.isolated || !chat) return null;
+  const others = chatDispatches(root, chat.chat_id).filter((v) => v.id !== id);
+  const mine = readItems(root, id).filter((i) => i.type === "user");
+  const last = mine[mine.length - 1];
+  // Events are only appended, so the count on the last user item marks what
+  // that turn already covered. An item without a count (a session from before
+  // chats) falls back to the time: at or after it, as item times have
+  // one-second precision.
+  let changes: ChatEvent[] = [];
+  if (last?.type === "user" && typeof last.chat_events === "number") changes = chat.events.slice(last.chat_events);
+  else if (last) changes = chat.events.filter((e) => e.at >= last.at);
+  const attachments = changes.map((e) => (e.type === "attach" ? { ...e, handoff: handoffPath(root, e.task) } : e));
+  return sessionNote(
+    self, others, (d) => readItems(root, d), (d) => path.join(dispatchDir(root, d), "turns.jsonl"), attachments,
+  );
+}
+
+/** The first prompt: the task prompt for a migrated session whose chat still has only its task, else the chat prompt. */
+function firstPrompt(root: string, meta: DispatchMeta, chat: ChatMeta | null): string | null {
+  const tasks = chat ? attachedTasks(chat).map((t) => t.task) : [];
+  const task = chat ? (tasks.length === 1 && tasks[0] === meta.task ? meta.task : null) : meta.task;
+  if (task) {
+    const [project, slug] = task.split("/");
+    return taskPrompt(project, slug, handoffPath(root, task));
+  }
+  if (!chat) return null;
+  return chatPrompt({
+    project: chat.project,
+    projectDir: path.join(root, "projects", chat.project),
+    tasks: tasks.map((t) => ({ task: t, handoff: handoffPath(root, t) })),
+  });
+}
+
+/**
+ * The environment of a harness turn. ACC_TASK is set only when the chat has exactly one task.
+ * <root>/bin goes first on PATH: the session runs in projects/<slug>/, and its prompt names
+ * `acc` and `wt-new` without a folder.
+ */
+function turnEnv(root: string, meta: DispatchMeta, chat: ChatMeta | null): NodeJS.ProcessEnv {
+  // The runner inherits the caller's environment, which may be another agent's turn.
+  const { ACC_TASK: _t, ACC_CHAT: _c, ACC_AGENT: _a, ...env } = process.env;
+  const tasks = chat ? attachedTasks(chat).map((t) => t.task) : meta.task ? [meta.task] : [];
+  return {
+    ...env, PATH: [path.join(root, "bin"), env.PATH].filter(Boolean).join(path.delimiter),
+    ACC_MODE: "dispatched", ACC_AGENT: meta.agent,
+    ...(chat ? { ACC_CHAT: chat.chat_id } : {}),
+    ...(tasks.length === 1 ? { ACC_TASK: tasks[0] } : {}),
+  };
 }
 
 /** The runner: one turn of the harness, written to the dispatch folder. */
@@ -485,8 +540,9 @@ async function turnMain(root: string, id: string): Promise<number> {
     fs.rmSync(turnFile, { force: true });
     try {
       pruneDispatches(root, DISPATCH_KEEP_DAYS);
+      pruneChats(root, DISPATCH_KEEP_DAYS);
     } catch (e: any) {
-      process.stderr.write(`acc: cannot remove old dispatches: ${e.message}\n`);
+      process.stderr.write(`acc: cannot remove old dispatches and chats: ${e.message}\n`);
     }
     if (await runScript(root, "bin/sync.sh", ["pull"]) !== 0) {
       process.stderr.write("acc: sync pull failed; continuing with the local docs\n");
@@ -499,15 +555,17 @@ async function turnMain(root: string, id: string): Promise<number> {
       : meta.session_id === null;
     // Built after the pull, before this turn's user item, so that "since your
     // last message" counts from the previous message of this session.
+    const chat = meta.chat_id ? readChat(root, meta.chat_id) : null;
     let note: string | null = null;
     try {
-      note = buildNote(root, id);
+      note = buildNote(root, id, chat);
     } catch (e: any) {
       // A note is help for the agent, not a condition for the turn.
       process.stderr.write(`acc: cannot build the notes about other sessions: ${e?.message ?? e}\n`);
     }
     const user: ChatItem = { type: "user", text: message || STARTED_FROM_HANDOFF, at: stamp(), model };
     if (note) user.note = note;
+    if (chat) user.chat_events = chat.events.length;
     appendItems(root, id, [user]);
     const harness = HARNESSES[meta.agent];
     if (!harness) {
@@ -518,9 +576,8 @@ async function turnMain(root: string, id: string): Promise<number> {
     }
     let argv: string[];
     if (first) {
-      const [project, task] = meta.task.split("/");
-      const handoff = path.join(root, "projects", project, "handoffs", `${task}.md`);
-      const prompt = taskPrompt(project, task, handoff);
+      const prompt = firstPrompt(root, meta, chat);
+      if (prompt === null) throw new Error(`acc: dispatch ${id} has no chat and no task`);
       argv = harness.firstTurn(joinParts(prompt, note, message), model, id);
     } else {
       argv = harness.nextTurn(meta.session_id as string, joinParts(note, message), model);
@@ -539,7 +596,7 @@ async function turnMain(root: string, id: string): Promise<number> {
       let drainTimer: NodeJS.Timeout | undefined;
       const child = spawn(argv[0], argv.slice(1), {
         cwd: meta.cwd,
-        env: { ...process.env, ACC_MODE: "dispatched", ACC_TASK: meta.task },
+        env: turnEnv(root, meta, chat),
         stdio: ["ignore", "pipe", "pipe"],
         detached: true,
       });
@@ -574,8 +631,7 @@ async function turnMain(root: string, id: string): Promise<number> {
         if (u.sessionId && meta.session_id === null) {
           meta.session_id = u.sessionId;
           // Write a fresh copy: an old folder's isolation may have changed since this turn began.
-          const fresh = readMeta(root, id);
-          if (fresh) writeMeta(root, { ...fresh, session_id: u.sessionId });
+          updateMeta(root, id, (fresh) => ({ ...fresh, session_id: u.sessionId as string }));
         }
         if (u.tokens) tokens = u.tokens;
         if (u.error) error = u.error;
@@ -629,6 +685,228 @@ async function turnMain(root: string, id: string): Promise<number> {
   return 0;
 }
 
+// --- acc chat ----------------------------------------------------------------
+// A chat belongs to one project and has at most one dispatch per harness. Its
+// dispatches run in the project folder. Tasks attach to it and detach from it.
+
+const CHAT_USAGE = "usage: acc chat new <project> [--task <task>]... [--title <title>]"
+  + " | send <chat> --agent claude|codex [--model <model>] [--wait] -- <message>"
+  + " | attach [<chat>] <task> | detach [<chat>] <task> | rename <chat> <title> | rm <chat> | ls [<project>] [--json]";
+const NEW_CHAT_TITLE = "New chat";
+const TITLE_MAX = 80;
+const SLUG_RE = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/;
+
+/** Who acts: the harness of the turn that runs this command, else the user. */
+function actor(): string {
+  const agent = process.env.ACC_AGENT;
+  return agent && HARNESSES[agent] ? agent : "user";
+}
+
+const handoffPath = (root: string, task: string) => {
+  const [project, slug] = task.split("/");
+  return path.join(root, "projects", project, "handoffs", `${slug}.md`);
+};
+
+/** Give old task dispatches their chats. Returns the error line, or null. */
+function migrate(root: string): string | null {
+  try {
+    migrateDispatches(root);
+    return null;
+  } catch (e: any) {
+    return `acc: cannot move old dispatches into chats: ${e?.message ?? e}`;
+  }
+}
+
+/** project/task for `task` or `project/task` in the chat's project, or the error line. */
+function chatTask(root: string, project: string, arg: string): string {
+  const full = arg.includes("/") ? arg : `${project}/${arg}`;
+  const m = TASK_RE.exec(full);
+  if (!m) return `acc: '${arg}' is not a task`;
+  if (m[1] !== project) return `acc: task ${full} is not in project ${project}`;
+  const t = resolveTask(root, full);
+  return typeof t === "string" ? t : `${t.project}/${t.task}`;
+}
+
+/** The chat, or the error line. */
+function findChat(root: string, id: string): ChatMeta | string {
+  try {
+    return readChat(root, id) ?? `acc: no chat ${id}`;
+  } catch {
+    return `acc: no chat ${id}`;
+  }
+}
+
+/** The title that a first message gives: its first line that is not empty, at most TITLE_MAX characters. */
+function titleFrom(message: string): string {
+  const line = message.split(/\r?\n/).map((l) => l.trim()).find(Boolean) ?? "";
+  return line.slice(0, TITLE_MAX);
+}
+
+/**
+ * Send a message to the chat's session of this harness: find that dispatch or
+ * create it, then start the turn. The caller checks the agent and Codex trust.
+ */
+async function sendChat(
+  root: string, chatId: string, agent: string, message: string, model: string | null, wait: boolean,
+): Promise<number> {
+  let id = "";
+  let created = false;
+  // Under the chat's guard, so that two sends never create two sessions of one harness.
+  // A delete or a prune can remove the chat meanwhile: updateChat then throws "no chat <id>".
+  try {
+    updateChat(root, chatId, (m) => {
+      const found = chatDispatches(root, chatId).find((v) => v.meta.agent === agent);
+      if (found) id = found.id;
+      else {
+        id = crypto.randomUUID();
+        created = true;
+        createDispatch(root, {
+          // The model applies to one turn only; its user item records it.
+          dispatch_id: id, agent, model: null, chat_id: chatId, cwd: path.join(root, "projects", m.project),
+          // Claude takes the session id we give it; Codex names its thread in the stream.
+          session_id: agent === "claude" ? id : null, created_at: stamp(),
+        });
+      }
+      if (m.title === NEW_CHAT_TITLE && titleFrom(message)) m.title = titleFrom(message);
+    });
+  } catch (e) {
+    if (e instanceof ValueError) return errorLine(`acc: ${e.message}`);
+    throw e;
+  }
+  if (created) return startTurn(root, id, message, model, wait);
+  const meta = findDispatch(root, id);
+  if (!meta) return errorLine(`acc: no dispatch ${id}`);
+  try {
+    closeStale(root, id);
+  } catch (e: any) {
+    return errorLine(`acc: ${e.message}`);
+  }
+  if (lockState(root, id) === "running") return errorLine(BUSY);
+  // meta.model is null except in folders from before the model became per turn.
+  return startTurn(root, id, message, model ?? meta.model, wait);
+}
+
+async function chatMain(args: string[], root: string): Promise<number> {
+  const [sub, ...rest] = args;
+  const migrated = migrate(root);
+  if (migrated !== null) return errorLine(migrated);
+  const opts: Record<string, string[]> = {};
+  const positional: string[] = [];
+  const flags = new Set<string>();
+  let tail = false;
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i];
+    if (tail || !a.startsWith("-")) positional.push(a);
+    else if (a === "--") tail = true;
+    else if (a === "--wait" || a === "--json") flags.add(a.slice(2));
+    else if (["--task", "--title", "--agent", "--model"].includes(a) && rest[i + 1] !== undefined) {
+      (opts[a.slice(2)] ??= []).push(rest[++i]);
+    } else return errorLine(CHAT_USAGE);
+  }
+  // True when the command got an option or flag outside the allowed ones, or an option twice.
+  const extra = (allowed: string[], repeat: string[] = []) =>
+    [...Object.keys(opts), ...flags].some((k) => !allowed.includes(k))
+    || Object.entries(opts).some(([k, v]) => v.length > 1 && !repeat.includes(k));
+  const one = (k: string) => opts[k]?.[0];
+
+  if (sub === "new") {
+    if (extra(["task", "title"], ["task"]) || positional.length !== 1) return errorLine(CHAT_USAGE);
+    const project = positional[0];
+    if (!SLUG_RE.test(project) || !fs.existsSync(path.join(root, "projects", project, "PROJECT.md"))) {
+      return errorLine(`acc: no project ${project}`);
+    }
+    const tasks: string[] = [];
+    for (const arg of opts.task ?? []) {
+      const t = chatTask(root, project, arg);
+      if (t.startsWith("acc:")) return errorLine(t);
+      if (!tasks.includes(t)) tasks.push(t);
+    }
+    const title = one("title")?.trim() || NEW_CHAT_TITLE;
+    const chat = createChat(root, project, title);
+    if (tasks.length) {
+      const by = actor();
+      updateChat(root, chat.chat_id, (m) => {
+        for (const task of tasks) m.events.push({ type: "attach", task, by, at: stamp() });
+      });
+    }
+    await writeOut(`${chat.chat_id}\n`);
+    return 0;
+  }
+
+  if (sub === "send") {
+    const agent = one("agent");
+    if (extra(["agent", "model", "wait"]) || !agent || positional.length !== 2 || !positional[1]) {
+      return errorLine(CHAT_USAGE);
+    }
+    const chat = findChat(root, positional[0]);
+    if (typeof chat === "string") return errorLine(chat);
+    if (!HARNESSES[agent]) return errorLine(unknownAgent(agent));
+    if (codexRefused(agent)) return errorLine(CODEX_UNTRUSTED);
+    return sendChat(root, chat.chat_id, agent, positional[1], one("model") ?? null, flags.has("wait"));
+  }
+
+  if (sub === "attach" || sub === "detach") {
+    if (extra([]) || positional.length < 1 || positional.length > 2) return errorLine(CHAT_USAGE);
+    const chatId = positional.length === 2 ? positional[0] : process.env.ACC_CHAT;
+    if (!chatId) return errorLine("acc: name the chat, or run this in a chat turn (ACC_CHAT is not set)");
+    const chat = findChat(root, chatId);
+    if (typeof chat === "string") return errorLine(chat);
+    const arg = positional[positional.length - 1];
+    let task: string;
+    if (sub === "attach") {
+      task = chatTask(root, chat.project, arg);
+      if (task.startsWith("acc:")) return errorLine(task);
+    } else {
+      // A detach needs no handoff: the task may be gone.
+      task = arg.includes("/") ? arg : `${chat.project}/${arg}`;
+    }
+    const isAttached = (m: ChatMeta) => attachedTasks(m).some((t) => t.task === task);
+    if (isAttached(chat) === (sub === "attach")) return 0;
+    const by = actor();
+    updateChat(root, chat.chat_id, (m) => {
+      // Check again under the guard: another command may have done it meanwhile.
+      if (isAttached(m) !== (sub === "attach")) m.events.push({ type: sub, task, by, at: stamp() });
+    });
+    return 0;
+  }
+
+  if (sub === "rename") {
+    const title = positional[1]?.trim();
+    if (extra([]) || positional.length !== 2 || !title) return errorLine(CHAT_USAGE);
+    const chat = findChat(root, positional[0]);
+    if (typeof chat === "string") return errorLine(chat);
+    updateChat(root, chat.chat_id, (m) => {
+      m.title = title;
+    });
+    return 0;
+  }
+
+  if (sub === "rm") {
+    if (extra([]) || positional.length !== 1) return errorLine(CHAT_USAGE);
+    const chat = findChat(root, positional[0]);
+    if (typeof chat === "string") return errorLine(chat);
+    if (!deleteChat(root, chat.chat_id)) return errorLine("acc: a turn is running in this chat; stop it first");
+    return 0;
+  }
+
+  if (sub === "ls") {
+    if (extra(["json"]) || positional.length > 1) return errorLine(CHAT_USAGE);
+    const project = positional[0];
+    const chats = listChats(root)
+      .filter((c) => !project || c.project === project)
+      .map((c) => ({ ...c, tasks: attachedTasks(c).map((t) => t.task) }));
+    if (flags.has("json")) {
+      await writeOut(JSON.stringify(chats, null, 1) + "\n");
+      return 0;
+    }
+    await writeOut(chats.map((c) =>
+      [c.chat_id, c.project, c.title, c.tasks.join(",")].join("  ").trimEnd() + "\n").join(""));
+    return 0;
+  }
+
+  return errorLine(CHAT_USAGE);
+}
+
 export const COMMANDS: AccCommand[] = [
   { name: "help", summary: "List the commands", run: async (_a, _r) => { process.stdout.write(helpText()); return 0; } },
   { name: "status", summary: "Show every task, worktree, session, and release", run: (a, r) => statusMain(["--root", r, ...a], "acc status") },
@@ -638,6 +916,12 @@ export const COMMANDS: AccCommand[] = [
     summary: "Run a task without a terminal: dispatch <project>/<task> [--agent a] [--model m] [message],"
       + " --id <id> [--model m] <message>, --isolate <id> on|off, --wait-idle <id>",
     run: dispatchMain,
+  },
+  {
+    name: "chat",
+    summary: "Work with chats: chat new <project> [--task t]..., send <chat> --agent a -- <message>,"
+      + " attach|detach [<chat>] <task>, rename <chat> <title>, rm <chat>, ls [<project>] [--json]",
+    run: chatMain,
   },
   { name: "sessions", summary: "List agent sessions that have not ended (--all, --json)", run: sessionsMain },
   { name: "dashboard", summary: "Start, stop, or inspect the status page", run: script("bin/dashboard") },
@@ -682,6 +966,11 @@ export async function main(argv: string[], root: string): Promise<number> {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [root, ...rest] = process.argv.slice(2);
   main(rest, root).then((code) => process.exit(code), (e) => {
+    // A refusal (a bad id, or a folder that a delete or prune removed meanwhile) is one line, exit 2.
+    if (e instanceof ValueError) {
+      process.stderr.write(`acc: ${e.message}\n`);
+      process.exit(2);
+    }
     console.error(e?.stack || String(e));
     process.exit(1);
   });

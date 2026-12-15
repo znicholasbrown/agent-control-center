@@ -1,7 +1,7 @@
 // The dispatch chat's items grouped into turns: each user message starts a
 // turn, and the tool lines, agent text, and end that follow belong to it.
 // Pure, so the unit tests import it without the page (tests/web-chat.test.ts).
-import type { ChatItem, Tokens } from "./types"
+import type { ChatEvent, ChatItem, Tokens } from "./types"
 
 export const STALE_ERROR = "The turn stopped without finishing"
 
@@ -10,6 +10,8 @@ export interface ChatTurn {
   user: string
   agent: string[]
   tools: { name: string; summary: string }[]
+  /** The paths the turn's edit tools changed, once each, as the tools gave them (absolute or relative to the session's cwd). */
+  edits: string[]
   /** null while the turn runs. */
   end: TurnEnd | "stopped" | null
 }
@@ -19,13 +21,17 @@ export interface ChatTurn {
 function grouped(items: ChatItem[], stale: boolean): { turn: ChatTurn; first: ChatItem }[] {
   const out: { turn: ChatTurn; first: ChatItem }[] = []
   const current = (i: ChatItem): ChatTurn => {
-    if (!out.length) out.push({ turn: { user: "", agent: [], tools: [], end: null }, first: i })
+    if (!out.length) out.push({ turn: { user: "", agent: [], tools: [], edits: [], end: null }, first: i })
     return out[out.length - 1].turn
   }
   for (const i of items) {
-    if (i.type === "user") out.push({ turn: { user: i.text, agent: [], tools: [], end: null }, first: i })
+    if (i.type === "user") out.push({ turn: { user: i.text, agent: [], tools: [], edits: [], end: null }, first: i })
     else if (i.type === "agent") current(i).agent.push(i.text)
-    else if (i.type === "tool") current(i).tools.push({ name: i.name, summary: i.summary })
+    else if (i.type === "tool") {
+      const t = current(i)
+      t.tools.push({ name: i.name, summary: i.summary })
+      if (i.action === "edit") for (const p of i.paths ?? []) if (!t.edits.includes(p)) t.edits.push(p)
+    }
     else if (i.type === "stopped") current(i).end = "stopped"
     else current(i).end = { ok: i.ok, error: i.error ?? null, tokens: i.tokens }
   }
@@ -52,6 +58,14 @@ export function newestDispatch<S extends { task: string | null; started_at: stri
   return sessions
     .filter((s) => s.task === taskId && s.dispatch)
     .sort((a, b) => (b.started_at ?? "").localeCompare(a.started_at ?? ""))[0]
+}
+
+/**
+ * The task's newest chat: the first chat that has the task attached, in the
+ * snapshot's order (newest first). undefined when no chat has it.
+ */
+export function newestTaskChat<C extends { tasks: string[] }>(chats: C[], taskId: string): C | undefined {
+  return chats.find((c) => c.tasks.includes(taskId))
 }
 
 /**
@@ -90,27 +104,31 @@ export function logLoader<L>(fetchLog: (id: string) => Promise<L>, set: (log: L 
   }
 }
 
-/** One dispatch's chat, as GET /api/dispatch/log?task= lists it. */
+/** One dispatch's log, as GET /api/chat?id= lists it. */
 export interface SessionLog {
-  meta: { dispatch_id: string; agent: string; model: string | null; created_at: string; isolated?: boolean }
+  meta: { dispatch_id: string; agent: string; model: string | null; created_at: string; isolated?: boolean; cwd?: string }
   items: ChatItem[]
   running: boolean
   stale: boolean
 }
 
 /**
- * A turn of a task's chat. ChatTurn.agent holds the reply texts, so the
+ * A turn of a chat. ChatTurn.agent holds the reply texts, so the
  * harness that ran the turn is `harness` ("claude" or "codex").
  */
 export interface TaskTurn extends ChatTurn {
   harness: string
   dispatchId: string
+  /** The session's working folder: tool paths are relative to it. */
+  cwd: string
   /** The model the turn ran with; null: the harness default. */
   model: string | null
   /** The notes about other sessions that went to the agent; null: none. */
   note: string | null
   /** Stable across refetches: the dispatch id and the turn's number in its session. */
   key: string
+  /** When the turn started: its user message, or its first item. */
+  at: string
 }
 
 /**
@@ -124,8 +142,8 @@ export function taskChat(sessions: SessionLog[]): TaskTurn[] {
       const user = first.type === "user" ? first : null
       all.push({
         turn: {
-          ...turn, harness: s.meta.agent, dispatchId: s.meta.dispatch_id, model: user?.model ?? null, note: user?.note ?? null,
-          key: `${s.meta.dispatch_id}:${n}`,
+          ...turn, harness: s.meta.agent, dispatchId: s.meta.dispatch_id, cwd: s.meta.cwd ?? "", model: user?.model ?? null, note: user?.note ?? null,
+          key: `${s.meta.dispatch_id}:${n}`, at: first.at,
         },
         at: first.at,
       })
@@ -147,18 +165,6 @@ export function targetSession(sessions: SessionLog[], agent: string): string | n
     if (s.meta.agent === agent && (!best || s.meta.created_at >= best.created_at)) best = s.meta
   }
   return best?.dispatch_id ?? null
-}
-
-/**
- * Where a message to that harness goes: the newest session of the harness,
- * a new session when the task has none, or nowhere yet ("wait") until the
- * task's chat has loaded. Without the loaded chat the page cannot tell
- * whether a session exists, and a start would make a second one.
- */
-export function sendPlan(sessions: SessionLog[], agent: string, loaded: boolean): { kind: "send"; id: string } | { kind: "start" } | { kind: "wait" } {
-  if (!loaded) return { kind: "wait" }
-  const id = targetSession(sessions, agent)
-  return id ? { kind: "send", id } : { kind: "start" }
 }
 
 /** The harness of the last turn, else claude. */
@@ -196,4 +202,52 @@ export function sessionTokens(items: ChatItem[]): Tokens {
     t.cache_read += i.tokens.cache_read
   }
   return t
+}
+
+/** One line of a chat's conversation: a turn, or an attach or detach. */
+export type ChatEntry = { kind: "turn"; turn: TaskTurn } | { kind: "event"; event: ChatEvent }
+
+/**
+ * The chat's turns and its attach and detach events in time order. An event
+ * at the same time as a turn comes first: the turn can use what it attached.
+ */
+export function chatEntries(sessions: SessionLog[], events: ChatEvent[]): ChatEntry[] {
+  const all: { e: ChatEntry; at: string; rank: number }[] = [
+    ...events.map((event) => ({ e: { kind: "event" as const, event }, at: event.at, rank: 0 })),
+    ...taskChat(sessions).map((turn) => ({ e: { kind: "turn" as const, turn }, at: turn.at, rank: 1 })),
+  ]
+  return all.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.rank - b.rank)).map((x) => x.e)
+}
+
+/**
+ * The chats the sidebar lists (newest first, as the snapshot orders them):
+ * every title that contains the query (case ignored), or without a query the
+ * first n.
+ */
+export function recentChats<C extends { title: string }>(chats: C[], q: string, n = 10): C[] {
+  const want = q.trim().toLowerCase()
+  return want ? chats.filter((c) => c.title.toLowerCase().includes(want)) : chats.slice(0, n)
+}
+
+/**
+ * Sessions that work on the chat's attached tasks (by task, or by one of
+ * their worktrees) but are not the chat's own, most recent first.
+ */
+export function relatedSessions<S extends { id: string; task: string | null; worktree_id: string | null; last_activity: string | null }>(
+  sessions: S[], tasks: string[], worktreeIds: string[], chatSessionIds: string[],
+): S[] {
+  const t = new Set(tasks), w = new Set(worktreeIds), own = new Set(chatSessionIds)
+  return sessions
+    .filter((s) => !own.has(s.id) && ((s.task !== null && t.has(s.task)) || (s.worktree_id !== null && w.has(s.worktree_id))))
+    .sort((a, b) => (b.last_activity ?? "").localeCompare(a.last_activity ?? ""))
+}
+
+/**
+ * What the New chat screen does with a ?task= that was not in the snapshot when
+ * the page opened. "drop" when the project is no longer the one the page chose
+ * (the user picked another), "apply" once the task is in the snapshot, else "wait".
+ */
+export function pendingTaskStep(hasRow: boolean, project: string, autoProject: string): "apply" | "drop" | "wait" {
+  if (project !== autoProject) return "drop"
+  return hasRow ? "apply" : "wait"
 }

@@ -6,7 +6,7 @@ import { parse, setProject } from "./query"
 
 const Empty = defineComponent({ render: () => null })
 
-export type View = "home" | "tasks" | "worktrees" | "releases" | "sessions" | "projects" | "project" | "task" | "settings"
+export type View = "home" | "tasks" | "worktrees" | "releases" | "sessions" | "projects" | "project" | "task" | "settings" | "chat" | "chat-new"
 export const VIEWS: View[] = ["home", "tasks", "worktrees", "releases", "sessions", "projects", "settings"]
 export const VIEW_TITLE: Record<View, string> = {
   project: "Project",
@@ -18,6 +18,8 @@ export const VIEW_TITLE: Record<View, string> = {
   sessions: "Sessions",
   projects: "Projects",
   settings: "Settings",
+  chat: "Chat",
+  "chat-new": "New chat",
 }
 // The tabs of the Tasks page, in order. Active is the default and has no ?tab.
 export type TaskTab = "active" | "paused" | "cleanup" | "finished"
@@ -29,6 +31,9 @@ export const TAB_TITLE: Record<TaskTab, string> = { active: "Active", paused: "P
 // link all work:
 //   /<view>  or  /projects/<slug>       the page
 //   /projects/<slug>/tasks/<task>      one task as a full page (the panel's expand button)
+//   /chats/<id>                         one chat
+//   /chats/new?task=<project/task>      the New chat screen; ?task attaches that task
+//                                       (here ?task is not the task panel)
 //   /projects/<slug>/tasks|worktrees|sessions   that page for one project. The
 //                                       path sets the project, so these pages
 //                                       never put a project: chip in the query.
@@ -66,6 +71,8 @@ export const router = createRouter({
     { path: "/projects/:slug", name: "project", component: Empty },
     ...SCOPED_VIEWS.map((v) => ({ path: `/projects/:slug/${v}`, name: `project-${v}`, component: Empty, meta: { view: v } })),
     { path: "/projects/:slug/tasks/:task", name: "task", component: Empty, meta: { view: "task" } },
+    { path: "/chats/new", name: "chat-new", component: Empty },
+    { path: "/chats/:id", name: "chat", component: Empty },
     ...TASK_TABS.map((tab) => ({ path: `/${tab}`, redirect: (to: { query: Record<string, unknown> }) => ({ path: "/tasks", query: { ...to.query, tab: tab === "active" ? undefined : tab } }) })),
     { path: "/:rest(.*)*", redirect: "/" },
   ],
@@ -126,6 +133,7 @@ export const ui = reactive({
   get query(): string { return query.value },
   set query(v: string) { query.value = v },
   get selected(): null | { kind: ItemKind; id: string } {
+    if (route.value.name === "chat-new") return null   // ?task= attaches a task there
     for (const kind of KINDS) {
       const id = param(kind)
       if (id) return { kind, id }
@@ -157,6 +165,15 @@ export const pageTaskId = computed(() => (route.value.name === "task" ? `${route
 /** The Tasks page on one tab; with a slug, that project's Tasks page. */
 export const tasksTo = (tab: TaskTab = "active", slug: string | null = null) =>
   withQuery({ ...pageOnly, tab: tab === "active" ? null : tab }, slug ? `/projects/${encodeURIComponent(slug)}/tasks` : "/tasks")
+/** One chat. */
+export const chatTo = (id: string) => withQuery(pageOnly, `/chats/${encodeURIComponent(id)}`)
+/** The New chat screen; with a task ("project/task"), that task attached and its project chosen. */
+export const newChatTo = (task?: string) => withQuery({ ...pageOnly, task: task ?? null }, "/chats/new")
+/** The chat the chat page shows. */
+export const pageChatId = computed(() => (route.value.name === "chat" ? String(route.value.params.id) : null))
+/** The task the New chat screen attaches first (?task=). */
+export const newChatTask = computed(() => (route.value.name === "chat-new" ? param("task") : null))
+
 /** The Tasks page section a link asks for (?tab=); the page opens and scrolls to it. */
 export const taskTab = computed<TaskTab>(() => {
   const t = param("tab")
@@ -244,5 +261,3 @@ export function confirm(req: ConfirmRequest): Promise<{ ok: boolean; checked: st
 export const paletteOpen = ref(false)
 export const shortcutsOpen = ref(false)
 export const newProjectOpen = ref(false)
-/** The task id ("project/task") the Dispatch dialog is open for. */
-export const dispatchTaskId = ref<string | null>(null)

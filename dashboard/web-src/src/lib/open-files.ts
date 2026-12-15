@@ -1,0 +1,110 @@
+// The files open in a chat's panel, per chat, in memory only: a reload or a
+// new page starts with none. Each file keeps its read text, your edits
+// (draft), and the mtime that a save sends back. The panel's active tab is
+// here too ("context", "files", or a file path), so a file chip in the
+// conversation can open a file and show it.
+import { computed, reactive, watch } from "vue"
+import { readFile, saveFile } from "./chats"
+import { openTab } from "./files"
+import { ApiError } from "./store"
+
+export interface OpenFile {
+  path: string
+  /** The text as last read or saved; null until the first read ends. */
+  base: string | null
+  draft: string
+  mtime: number
+  mode: "preview" | "edit"
+  loading: boolean
+  loadError: string | null
+  saving: boolean
+  saveError: string | null
+  /** The last save was refused because the file changed on disk. */
+  conflict: boolean
+}
+
+interface PanelFiles { files: OpenFile[]; active: string }
+
+const byChat = reactive(new Map<string, PanelFiles>())
+
+export function panelFiles(chat: string): PanelFiles {
+  if (!byChat.has(chat)) byChat.set(chat, { files: [], active: "context" })
+  return byChat.get(chat)!
+}
+
+export const isEdited = (f: OpenFile) => f.base !== null && f.draft !== f.base
+
+/** True while any chat has an open file with unsaved edits. */
+export const hasUnsavedEdits = computed(() => [...byChat.values()].some((p) => p.files.some(isEdited)))
+
+// The open files live only in this page, so closing or reloading the page drops
+// their edits. While any file has unsaved edits, the browser asks first.
+function confirmUnload(e: BeforeUnloadEvent) {
+  e.preventDefault()
+  e.returnValue = ""
+}
+watch(hasUnsavedEdits, (on) => {
+  if (on) window.addEventListener("beforeunload", confirmUnload)
+  else window.removeEventListener("beforeunload", confirmUnload)
+})
+
+/** Opens the file in a tab (or shows its tab) and makes it the active tab. */
+export function openFile(chat: string, path: string) {
+  const p = panelFiles(chat)
+  const edited = new Set(p.files.filter(isEdited).map((f) => f.path))
+  const tabs = openTab(p.files.map((f) => f.path), path, edited)
+  const known = new Map(p.files.map((f) => [f.path, f]))
+  p.files = tabs.map((t) => known.get(t) ?? {
+    path: t, base: null, draft: "", mtime: 0, mode: "preview",
+    loading: false, loadError: null, saving: false, saveError: null, conflict: false,
+  })
+  p.active = path
+  const f = p.files.find((x) => x.path === path)!
+  if (f.base === null && !f.loading) void loadFile(chat, path)
+}
+
+export function closeFile(chat: string, path: string) {
+  const p = panelFiles(chat)
+  const i = p.files.findIndex((f) => f.path === path)
+  if (i < 0) return
+  p.files = p.files.filter((f) => f.path !== path)
+  if (p.active === path) p.active = p.files[Math.min(i, p.files.length - 1)]?.path ?? "files"
+}
+
+/** Reads the file again; your edits are dropped. */
+export async function loadFile(chat: string, path: string) {
+  const f = panelFiles(chat).files.find((x) => x.path === path)
+  if (!f) return
+  f.loading = true
+  try {
+    const r = await readFile(chat, path)
+    f.base = r.text
+    f.draft = r.text
+    f.mtime = r.mtime
+    f.loadError = null
+    f.saveError = null
+    f.conflict = false
+  } catch (e) {
+    f.loadError = (e as Error).message
+  } finally {
+    f.loading = false
+  }
+}
+
+export async function saveOpenFile(chat: string, path: string) {
+  const f = panelFiles(chat).files.find((x) => x.path === path)
+  if (!f || f.saving || f.base === null) return
+  const text = f.draft
+  f.saving = true
+  try {
+    f.mtime = await saveFile(chat, path, text, f.mtime)
+    f.base = text
+    f.saveError = null
+    f.conflict = false
+  } catch (e) {
+    f.saveError = (e as Error).message
+    f.conflict = e instanceof ApiError && e.status === 409
+  } finally {
+    f.saving = false
+  }
+}

@@ -17,11 +17,15 @@ cp -R "$ROOT/bin/." "$C/bin/"
 cp -R "$ROOT/dashboard/server" "$C/dashboard/"
 echo "name=sandbox" >"$C/.control-center"
 printf -- '---\nname: Demo\nslug: demo\nstatus: active\nrepos: []\n---\n' >"$C/projects/demo/PROJECT.md"
-# One task per group of tests, so that the notes about other sessions on a
-# task only list the dispatches that the group means to list.
+# Each `acc dispatch <project>/<task>` starts its own one-task chat. Notes
+# only list the sessions of one chat, so the groups that test notes add the
+# second session with `acc chat send`.
 for t in t1 nomsg cx model notes iso idle par stop cstop; do
   printf -- '---\nstatus: active\n---\nBody\n' >"$C/projects/demo/handoffs/$t.md"
 done
+# A task bound to a worktree: its dispatches still run in the project folder.
+mkdir -p "$C/projects/demo/code/repo/wt"
+printf -- '---\nstatus: active\nworktree: code/repo/wt\n---\nBody\n' >"$C/projects/demo/handoffs/wt.md"
 
 ACC="$C/bin/acc"
 FIX="$ROOT/tests/fixtures/dispatch"
@@ -100,7 +104,12 @@ export HOME="$H"
 export PATH="$STUBS:$PATH"
 
 DEMO="$(cd "$C/projects/demo" && pwd -P)"
-prompt_for() { echo "Continue the control-center task demo/$1. Read $C/projects/demo/handoffs/$1.md first, then work from its Next steps."; }
+# The first prompt of a dispatch: the chat prompt with its one task.
+prompt_for() {
+  printf 'You work in the control-center project demo, in %s.\nAttached tasks:\n- demo/%s: read %s first.\n' \
+    "$C/projects/demo" "$1" "$C/projects/demo/handoffs/$1.md"
+  printf '%s\n' 'When this chat starts work on a task, attach it with `acc chat attach <task>`. Detach a finished one with `acc chat detach <task>`. For new work, create the worktree and handoff with `wt-new <repo> <task>`, then attach the task.'
+}
 PROMPT="$(prompt_for t1)"
 DD="$C/.state/dispatch"
 BUSY="acc: a turn is already running for this dispatch"
@@ -133,7 +142,7 @@ disp demo/t1 --wait hello
 check "claude --wait exits 0" '[ $rc = 0 ]'
 check "prints one id line" '[ "$(wc -l <"$TMP/out" | tr -d " ")" = 1 ] && [[ "$id" =~ ^[0-9a-f-]{36}$ ]]'
 check "meta session_id is the dispatch id" '[ "$(jq -r .session_id "$DD/$id/meta.json")" = "$id" ]'
-check "meta agent and task" '[ "$(jq -r "[.agent,.task]|join(\",\")" "$DD/$id/meta.json")" = "claude,demo/t1" ]'
+check "meta agent, no task, and a chat with the task" '[ "$(jq -r "[.agent, has(\"task\")]|join(\",\")" "$DD/$id/meta.json")" = "claude,false" ] && [ "$(jq -c "[.events[].task]" "$C/.state/chat/$(jq -r .chat_id "$DD/$id/meta.json")/meta.json")" = "[\"demo/t1\"]" ]'
 check "items are user, tool, agent, turn_end" '[ "$(types "$id")" = "user,tool,agent,turn_end" ]'
 check "user item text is the message" '[ "$(jq -r "select(.type==\"user\").text" "$DD/$id/turns.jsonl")" = hello ]'
 check "items carry a time" '[ "$(jq -r "select(.at == null) | .type" "$DD/$id/turns.jsonl")" = "" ]'
@@ -160,12 +169,17 @@ disp --id "$first" --wait -- "- fix the tests"
 check "a message that starts with a dash: --wait exits 0" '[ $rc = 0 ]'
 check "a message that starts with a dash follows --" '[ "$(jq -c ".argv[-2:]" "$STUB_LOG")" = "[\"--\",\"- fix the tests\"]" ]'
 
+# --- a task with a worktree ----------------------------------------------------------
+reset
+disp demo/wt --wait hello
+check "a task with a worktree still runs in the project folder" '[ $rc = 0 ] && [ "$(jq -r .cwd "$STUB_LOG")" = "$DEMO" ]'
+
 # --- no message --------------------------------------------------------------------
 reset
 disp demo/nomsg --wait
 check "no message: exit 0" '[ $rc = 0 ]'
 check "no message: user item is Started from the handoff" '[ "$(jq -r "select(.type==\"user\").text" "$DD/$id/turns.jsonl")" = "Started from the handoff" ]'
-check "no message: prompt is the task prompt only" '[ "$(jq -r ".argv[-1]" "$STUB_LOG")" = "$(prompt_for nomsg)" ]'
+check "no message: prompt is the chat prompt only" '[ "$(jq -r ".argv[-1]" "$STUB_LOG")" = "$(prompt_for nomsg)" ]'
 
 # --- model --------------------------------------------------------------------------
 reset
@@ -368,15 +382,16 @@ disp --id "$cmid" --model m2 --wait more
 check "--id --model m2 runs codex with -m m2 before resume" '[ "$(jq -c ".argv[3:7]" "$STUB_LOG")" = "[\"-m\",\"m2\",\"resume\",\"01a2771f-5993-75b3-ace7-616e0f506fd2\"]" ]'
 
 # --- notes about other sessions -----------------------------------------------------------------
-NOTE_HEAD="Other sessions on this task:"
-NOTE_TAIL='Read a log when you need the detail. Before you edit files that a running session may also edit, wait for it with `acc dispatch --wait-idle <dispatch_id>`, or propose your changes in a stacked worktree (`bin/wt-new`).'
+NOTE_HEAD="Other sessions in this chat:"
+NOTE_TAIL='Read a log when you need the detail. Before you edit files that a running session may also edit, wait for it with `acc dispatch --wait-idle <dispatch_id>`, or propose your changes in a stacked worktree (`wt-new`).'
 note1() { printf '%s\n- %s session %s: %s. Chat log: %s\n%s' "$NOTE_HEAD" "$1" "$2" "$3" "$DD/$2/turns.jsonl" "$NOTE_TAIL"; }
 reset
 disp demo/notes --wait one
 na="$id"
-check "the first session on a task gets no note" '[ "$(jq -r ".argv[-1]" "$STUB_LOG")" = "$(prompt_for notes)"$'"'"'\n\none'"'"' ] && [ "$(jq -c "select(.type==\"user\") | has(\"note\")" "$DD/$na/turns.jsonl")" = false ]'
+check "the first session in a chat gets no note" '[ "$(jq -r ".argv[-1]" "$STUB_LOG")" = "$(prompt_for notes)"$'"'"'\n\none'"'"' ] && [ "$(jq -c "select(.type==\"user\") | has(\"note\")" "$DD/$na/turns.jsonl")" = false ]'
 reset
-disp demo/notes --agent codex --wait two
+csend() { "$ACC" chat send "$(jq -r .chat_id "$DD/$1/meta.json")" --agent "$2" --wait -- "$3" >"$TMP/out" 2>"$TMP/err"; rc=$?; id="$(head -1 "$TMP/out")"; }
+csend "$na" codex two
 nb="$id"
 want="$(note1 Claude "$na" "1 new turn since your last message")"
 check "a first turn puts the note between the task prompt and the message" '[ "$(jq -r ".argv[-1]" "$STUB_LOG")" = "$(prompt_for notes)"$'"'"'\n\n'"'"'"$want"$'"'"'\n\ntwo'"'"' ]'
@@ -391,7 +406,7 @@ check "the later user item keeps the text and stores the note" '[ "$(jq -r "sele
 reset
 disp demo/iso --wait one
 ia="$id"
-disp demo/iso --agent codex --wait two
+csend "$ia" codex two
 ib="$id"
 "$ACC" dispatch --isolate "$ia" on 2>"$TMP/err"; rc=$?
 check "--isolate on exits 0 and creates the isolated file" '[ $rc = 0 ] && [ -e "$DD/$ia/isolated" ]'
@@ -445,7 +460,7 @@ check "--wait-idle with a bad timeout exits 2 with usage" '[ $rc = 2 ] && grep -
 reset
 disp demo/par --wait one
 pa="$id"
-disp demo/par --agent codex --wait two
+csend "$pa" codex two
 pb="$id"
 reset
 STUB_SLEEP=4 disp --id "$pa" three

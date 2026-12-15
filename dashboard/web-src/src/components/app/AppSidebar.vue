@@ -1,25 +1,30 @@
 <script setup lang="ts">
-// Two levels: the pages that show every project (Home, Tasks,
-// Worktrees, Releases, Sessions), then the projects. The current project
+// The pages that show every project (Home, Tasks, Worktrees, Releases,
+// Sessions), then the chats, then the projects.
+// Chats: the 10 most recent, each with its state, its title, and its
+// project's color. Search turns the group's label row into a search box
+// that lists every title that matches; Escape, or leaving it empty, closes it. The current project
 // expands to links to its own Tasks, Worktrees, and Sessions pages
 // (/projects/<slug>/...). The chevron expands any other project.
-import { computed, ref, watch, type Component } from "vue"
+import { computed, nextTick, ref, watch, type Component } from "vue"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import SidebarProjectItem from "./SidebarProjectItem.vue"
-import { ChevronRight, Plus } from "@lucide/vue"
+import { ChevronRight, Plus, Search } from "@lucide/vue"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { VIEW_ICON } from "@/lib/icons"
 import { plural } from "@/lib/format"
-import { SidebarGroupAction,
+import { SidebarGroupAction, SidebarInput,
   Sidebar, SidebarContent, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader,
   SidebarFooter, SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem,
 } from "@/components/ui/sidebar"
 import ProjectIcon from "./ProjectIcon.vue"
 import IconPicker from "./IconPicker.vue"
 import { setCenterAppearance } from "@/lib/actions"
-import { projects, repos, sessions, snapshot, tasks, worktrees } from "@/lib/store"
+import { chats, projects, repos, sessions, snapshot, tasks, worktrees } from "@/lib/store"
 import { RouterLink } from "vue-router"
-import { inProject, newProjectOpen, tasksTo, ui, viewTo, type View } from "@/lib/ui"
+import { chatTo, inProject, newChatTo, newProjectOpen, pageChatId, tasksTo, ui, viewTo, type View } from "@/lib/ui"
+import { recentChats } from "@/lib/chat"
+import { colorVar, projectColor } from "@/lib/projectLook"
 
 const counts = computed(() => {
   const ts = tasks.value.filter((t) => inProject(t.project))
@@ -47,6 +52,27 @@ const archiveOpen = ref(localStorage.getItem(ARCHIVE_KEY) === "1")
 watch(archiveOpen, (v) => localStorage.setItem(ARCHIVE_KEY, v ? "1" : "0"))
 // Viewing a finished project opens the group, so its link is in view.
 watch(() => ui.scope, (slug) => { if (slug && finishedProjects.value.some((p) => p.slug === slug)) archiveOpen.value = true }, { immediate: true })
+
+// The chats, and the search over their titles.
+const searching = ref(false)
+const chatQuery = ref("")
+const searchBox = ref<InstanceType<typeof SidebarInput> | null>(null)
+const shownChats = computed(() => recentChats(chats.value, chatQuery.value))
+async function openSearch() {
+  searching.value = true
+  await nextTick()
+  ;(searchBox.value?.$el as HTMLInputElement | undefined)?.focus()
+}
+function closeSearch() {
+  searching.value = false
+  chatQuery.value = ""
+}
+const CHAT_STATE: Record<string, { mark: string; label: string }> = {
+  working: { mark: "bg-session-working", label: "Working" },
+  "needs-you": { mark: "bg-session-permission", label: "Needs you" },
+  waiting: { mark: "bg-session-idle", label: "Waiting for your message" },
+}
+const chatColor = (slug: string) => colorVar(projectColor(projects.value.find((p) => p.slug === slug) ?? { slug, color: null }))
 
 // A project is current on its own pages.
 const current = computed(() => ui.scope)
@@ -92,6 +118,42 @@ function toggle(slug: string) {
               </SidebarMenuButton>
               <SidebarMenuBadge :title="what ? `${counts[view]} ${what}` : undefined">{{ counts[view] }}</SidebarMenuBadge>
             </SidebarMenuItem>
+          </SidebarMenu>
+        </SidebarGroupContent>
+      </SidebarGroup>
+      <SidebarGroup>
+        <div class="relative flex h-8 items-center">
+          <SidebarGroupLabel>Chats</SidebarGroupLabel>
+          <div class="ml-auto flex items-center gap-1 pr-1">
+            <Tooltip>
+              <TooltipTrigger as-child>
+                <button type="button" aria-label="Search chats" class="grid size-6 place-items-center rounded-md text-sidebar-foreground outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring [&>svg]:size-4" @click="openSearch"><Search /></button>
+              </TooltipTrigger>
+              <TooltipContent side="right">Search chats</TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger as-child>
+                <RouterLink :to="newChatTo()" aria-label="New chat" class="grid size-6 place-items-center rounded-md text-sidebar-foreground outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring [&>svg]:size-4"><Plus /></RouterLink>
+              </TooltipTrigger>
+              <TooltipContent side="right">New chat</TooltipContent>
+            </Tooltip>
+          </div>
+          <SidebarInput v-if="searching" ref="searchBox" v-model="chatQuery" aria-label="Search chats" placeholder="Search chats" class="absolute inset-0 h-8"
+            @keydown.escape.prevent="closeSearch" @blur="!chatQuery.trim() && closeSearch()" />
+        </div>
+        <SidebarGroupContent>
+          <SidebarMenu>
+            <SidebarMenuItem v-for="c in shownChats" :key="c.id">
+              <SidebarMenuButton as-child :is-active="pageChatId === c.id">
+                <RouterLink :to="chatTo(c.id)">
+                  <span class="size-2 shrink-0 rounded-full" :class="CHAT_STATE[c.state]?.mark" aria-hidden="true" />
+                  <span class="sr-only">{{ CHAT_STATE[c.state]?.label }}:</span>
+                  <span class="min-w-0 flex-1 truncate">{{ c.title }}</span>
+                  <span class="size-2.5 shrink-0 rounded-[3px]" :style="{ backgroundColor: chatColor(c.project) }" :title="c.project" aria-hidden="true" />
+                </RouterLink>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+            <li v-if="!shownChats.length" class="px-2 py-1 text-xs text-sidebar-foreground/70">{{ chatQuery.trim() ? "No matching chats" : "No chats yet" }}</li>
           </SidebarMenu>
         </SidebarGroupContent>
       </SidebarGroup>

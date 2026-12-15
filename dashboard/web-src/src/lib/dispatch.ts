@@ -1,24 +1,17 @@
-// The dispatch API: start a task without a terminal, send a message (one turn
-// each), stop a turn, and read the chat. The server answers a refusal (a turn
-// already runs, Codex hooks not trusted) with one error line, which the
-// rejected promise carries. The pure turn grouping lives in lib/chat.ts.
+// The dispatch API: read one dispatch's log, send it a message (one turn
+// each), stop a turn, and set its notes switch. Chats (lib/chats.ts) start
+// dispatches. The server answers a refusal (a turn already runs, Codex hooks
+// not trusted) with one error line, which the rejected promise carries. The
+// pure turn grouping lives in lib/chat.ts.
 import { getJSON, post } from "./store"
-import type { DispatchLog, TaskLog } from "./types"
+import type { DispatchLog } from "./types"
 
 export {
-  AGENTS, agentLabel, chatTurns, defaultAgent, findSession, logLoader, logTurns, modelSuggestions, newestDispatch, sendPlan, sessionTokens,
-  showTurns, STALE_ERROR, targetSession, taskChat, type ChatTurn, type TaskTurn,
+  AGENTS, agentLabel, chatEntries, chatTurns, defaultAgent, findSession, logLoader, logTurns, modelSuggestions, newestDispatch, recentChats,
+  relatedSessions, sessionTokens, showTurns, STALE_ERROR, targetSession, taskChat, type ChatEntry, type ChatTurn, type TaskTurn,
 } from "./chat"
 
 export const fetchLog = (id: string) => getJSON<DispatchLog>(`/api/dispatch/log?id=${encodeURIComponent(id)}`)
-
-/** The chat of every dispatch of a task ("project/task"), oldest first. */
-export const fetchTaskLog = (task: string) => getJSON<TaskLog>(`/api/dispatch/log?task=${encodeURIComponent(task)}`)
-
-/** Returns the new dispatch id. */
-export async function startDispatch(b: { task: string; agent: string; model?: string; message?: string }): Promise<string> {
-  return (await post<{ id: string }>("/api/dispatch/start", b)).id
-}
 
 /** model applies to this turn only; leave it out for the session's model. */
 export async function sendMessage(id: string, message: string, model?: string): Promise<void> {

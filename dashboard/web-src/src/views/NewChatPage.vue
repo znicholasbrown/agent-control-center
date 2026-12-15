@@ -1,0 +1,121 @@
+<script setup lang="ts">
+// The New chat screen (/chats/new): the message box, the project, the tasks
+// to attach, and the harness and model of the first message. Start creates
+// the chat with the first message and opens it. ?task=<project/task> chooses
+// that task's project and attaches the task. Under the box, the project's
+// active tasks attach with one click.
+// When the chat was created but its first message failed, the chat opens
+// anyway with the error under its message box, so you can send again.
+import { computed, ref, watch } from "vue"
+import { X } from "@lucide/vue"
+import { Button } from "@/components/ui/button"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { SidebarTrigger } from "@/components/ui/sidebar"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import AttachTaskButton from "@/components/app/AttachTaskButton.vue"
+import ChatComposer from "@/components/app/ChatComposer.vue"
+import ProjectIcon from "@/components/app/ProjectIcon.vue"
+import { ApiError, activeTasks, chats, projectName, projects, taskById } from "@/lib/store"
+import { pendingTaskStep } from "@/lib/chat"
+import { newChat } from "@/lib/chats"
+import { chatTo, newChatTask, router } from "@/lib/ui"
+
+const openProjects = computed(() => projects.value.filter((p) => p.status !== "done").sort((a, b) => a.name.localeCompare(b.name)))
+const project = ref<string>("")
+const attached = ref<string[]>([])
+// The project and tasks the URL asks for; else the project of the newest chat, else the first project.
+// A ?task= that the snapshot does not have yet stays pending: it applies once the
+// task arrives, unless you picked another project first.
+const pending = ref<string | null>(null)
+let autoProject = ""
+const choose = (p: string) => { project.value = p; autoProject = p }
+function fromUrl() {
+  const t = newChatTask.value
+  const row = t ? taskById.value.get(t) : undefined
+  if (row?.task) {
+    pending.value = null
+    choose(row.project)
+    attached.value = [row.id]
+    return
+  }
+  pending.value = t || null
+  attached.value = []
+  choose(chats.value[0]?.project ?? openProjects.value[0]?.slug ?? "")
+}
+watch(newChatTask, fromUrl, { immediate: true })
+// The snapshot can arrive after the page: choose then.
+watch(() => projects.value.length + taskById.value.size + chats.value.length, () => {
+  if (!pending.value) {
+    if (!project.value) fromUrl()
+    return
+  }
+  const step = pendingTaskStep(!!taskById.value.get(pending.value)?.task, project.value, autoProject)
+  if (step === "drop") pending.value = null
+  else if (step === "apply") fromUrl()
+  else if (!project.value) choose(chats.value[0]?.project ?? openProjects.value[0]?.slug ?? "")
+})
+// Every attached task belongs to the chat's project.
+watch(project, (p) => { attached.value = attached.value.filter((t) => t.startsWith(`${p}/`)) })
+
+const slug = (task: string) => task.split("/").slice(1).join("/") || task
+const suggestions = computed(() => (project.value ? activeTasks(project.value).filter((t) => !attached.value.includes(t.id)) : []))
+const attach = (t: string) => { if (!attached.value.includes(t)) attached.value = [...attached.value, t] }
+const detach = (t: string) => { attached.value = attached.value.filter((x) => x !== t) }
+
+const error = ref<string | null>(null)
+async function start(b: { agent: string; model?: string; message: string }) {
+  try {
+    const id = await newChat({ project: project.value, tasks: attached.value, agent: b.agent, model: b.model, message: b.message })
+    void router.push(chatTo(id))
+  } catch (e) {
+    if (e instanceof ApiError && e.id) {
+      void router.push({ ...chatTo(e.id), state: { chatError: e.message } })
+      return
+    }
+    throw e
+  }
+}
+</script>
+
+<template>
+  <div class="flex min-h-svh flex-col">
+    <div class="px-5 pt-4 md:px-6"><SidebarTrigger class="-ml-1" /></div>
+    <div class="mx-auto flex w-full max-w-[780px] flex-col gap-6 px-5 pt-20 pb-16">
+      <h1 class="text-2xl font-semibold tracking-tight">New chat</h1>
+      <ChatComposer v-model:error="error" :send="start" submit-label="Start" :disabled="!project" autofocus>
+        <template #chips>
+          <ul v-if="attached.length" class="flex flex-wrap gap-1.5 px-1" aria-label="Attached tasks">
+            <li v-for="t in attached" :key="t" class="inline-flex items-center gap-1 rounded-md border bg-muted/50 py-0.5 pr-0.5 pl-2 font-mono text-xs">
+              {{ slug(t) }}
+              <Tooltip>
+                <TooltipTrigger as-child>
+                  <Button type="button" variant="ghost" size="icon-xs" :aria-label="`Remove ${slug(t)}`" @click="detach(t)"><X /></Button>
+                </TooltipTrigger>
+                <TooltipContent>Remove</TooltipContent>
+              </Tooltip>
+            </li>
+          </ul>
+        </template>
+        <template #start>
+          <Select v-model="project">
+            <SelectTrigger size="sm" class="h-8 max-w-56" aria-label="Project">
+              <SelectValue placeholder="Project" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem v-for="p in openProjects" :key="p.slug" :value="p.slug">
+                <ProjectIcon :project="p" />{{ p.name }}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+          <AttachTaskButton :project="project || null" :attached="attached" @pick="attach" />
+        </template>
+      </ChatComposer>
+      <section v-if="project && suggestions.length" aria-labelledby="new-chat-active-h" class="flex flex-col gap-2">
+        <h2 id="new-chat-active-h" class="text-xs font-medium text-muted-foreground">Active tasks in {{ projectName(project) }}</h2>
+        <div class="flex flex-wrap gap-2">
+          <Button v-for="t in suggestions" :key="t.id" type="button" variant="outline" size="sm" class="font-mono text-xs" @click="attach(t.id)">{{ t.task }}</Button>
+        </div>
+      </section>
+    </div>
+  </div>
+</template>

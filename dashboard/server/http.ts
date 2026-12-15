@@ -23,7 +23,9 @@ import * as actions from "./actions.ts";
 import { iconFile, readIndex } from "./icons.ts";
 import * as summarizer from "./summarizer.ts";
 import * as newProject from "./new-project.ts";
-import { dispatchDir, isIsolated, lockState, readItems, readMeta, taskDispatches } from "./dispatch.ts";
+import { attachedTasks, readChat } from "./chat.ts";
+import { chatWorktrees, projectDocs, recentFiles, resolveProjectPath, searchFiles } from "./chat-files.ts";
+import { chatDispatches, dispatchDir, isIsolated, lockState, readItems, readMeta } from "./dispatch.ts";
 import { ValueError, asciiJson, isFile, iso, now, pyStr, realpath, truthy } from "./util.ts";
 
 const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "web");
@@ -37,7 +39,11 @@ const CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 's
 // Icon files come from other repos. Served alone, an SVG is a document at this
 // origin, so it gets no script and no outside loads even if the import check missed one.
 const ICON_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox";
+const CHAT_ID = /^[0-9a-f-]{36}$/;
 const TASK_ID = /^([a-z0-9][a-z0-9._-]*)\/([A-Za-z0-9][A-Za-z0-9._-]*)$/;
+const FILE_MAX = 1 << 20;
+// A save carries the text as JSON, which can be several times its byte size.
+const SAVE_BODY_MAX = 8 << 20;
 const PING_MS = 20_000;
 const CHANGE_CHECK_MS = 2_000;
 
@@ -62,6 +68,7 @@ export class State {
   summarizer: summarizer.Summarizer;
   port = 0;
   startedAt = now();
+  startErrors: string[] = []; // errors from start-up steps; the page lists them with the scan errors
   private lastHash: string | null = null;
   private checking = false;
   private wakeSet = false;
@@ -181,6 +188,7 @@ export class State {
     if (this.git === null) return null;
     if (this.assembled && now() - this.assembled.at < 2) return this.assembled.snap;
     const snap = await this.center.assemble(this.git);
+    snap.errors = [...this.startErrors, ...snap.errors];
     snap.scanning = this.gitRunning;
     snap.git_passes = this.gitPasses;
     snap.actions = this.log.slice(0, 20);
@@ -427,18 +435,10 @@ export function makeServer(state: State, port: number, token: string): http.Serv
       return send(res, 200, { messages: summarizer.parseContext(fs.readFileSync(f, "utf8")), at: iso(fs.statSync(f).mtimeMs / 1000) });
     }
     if (p === "/api/dispatch/log") {
-      // The chat of one dispatch, or of every dispatch of a task. Read only: a stale lock is
+      // The log of one dispatch. Read only: a stale lock is
       // reported, never repaired here.
       const params = new URLSearchParams(query);
       const root = state.center.root;
-      const taskParam = params.get("task");
-      if (taskParam !== null) {
-        if (!TASK_ID.test(taskParam)) return send(res, 400, { error: "bad task id" });
-        const sessions = taskDispatches(root, taskParam)
-          .sort((a, b) => (a.meta.created_at < b.meta.created_at ? -1 : a.meta.created_at > b.meta.created_at ? 1 : 0))
-          .map((v) => ({ meta: v.meta, items: readItems(root, v.id), running: v.running, stale: v.stale }));
-        return send(res, 200, { sessions });
-      }
       const id = params.get("id") ?? "";
       try {
         dispatchDir(root, id);
@@ -452,6 +452,70 @@ export function makeServer(state: State, port: number, token: string): http.Serv
         meta: { ...meta, isolated: isIsolated(root, id, meta) }, items: readItems(root, id),
         running: lock === "running", stale: lock === "stale",
       });
+    }
+    if (p === "/api/chat") {
+      // One chat: its attached tasks and the log of each of its sessions, oldest first. Read only.
+      const id = new URLSearchParams(query).get("id") ?? "";
+      if (!CHAT_ID.test(id)) return send(res, 400, { error: "bad chat id" });
+      const root = state.center.root;
+      const chat = readChat(root, id);
+      if (!chat) return send(res, 404, { error: "no such chat" });
+      const sessions = chatDispatches(root, id)
+        .sort((a, b) => (a.meta.created_at < b.meta.created_at ? -1 : a.meta.created_at > b.meta.created_at ? 1 : 0))
+        .map((v) => ({ meta: v.meta, items: readItems(root, v.id), running: v.running, stale: v.stale }));
+      return send(res, 200, { chat, tasks: attachedTasks(chat), sessions });
+    }
+    if (p === "/api/chat/files" || p === "/api/chat/search") {
+      // What a chat can open: files its agents touched, its project docs, its worktrees. Read only.
+      const params = new URLSearchParams(query);
+      const id = params.get("id") ?? "";
+      if (!CHAT_ID.test(id)) return send(res, 400, { error: "bad chat id" });
+      const root = state.center.root;
+      const chat = readChat(root, id);
+      if (!chat) return send(res, 404, { error: "no such chat" });
+      if (p === "/api/chat/search") {
+        // in: list one worktree of the chat (its center-relative path).
+        const within = params.get("in") ?? undefined;
+        if (within !== undefined && !chatWorktrees(root, chat).some((w) => w.path === within)) {
+          return send(res, 400, { error: "not a worktree of this chat" });
+        }
+        return send(res, 200, { paths: searchFiles(root, chat, params.get("q") ?? "", within) });
+      }
+      return send(res, 200, { recent: recentFiles(root, id), docs: projectDocs(root, chat), worktrees: chatWorktrees(root, chat) });
+    }
+    if (p === "/api/file") {
+      // One text file of the chat's project, with the mtime that a later save must send back.
+      const params = new URLSearchParams(query);
+      const id = params.get("chat") ?? "";
+      if (!CHAT_ID.test(id)) return send(res, 400, { error: "bad chat id" });
+      const chat = readChat(state.center.root, id);
+      if (!chat) return send(res, 404, { error: "no such chat" });
+      const rel = params.get("path") ?? "";
+      const real = resolveProjectPath(state.center.root, chat.project, rel, false);
+      if (!real) return send(res, 400, { error: "not a file in this project" });
+      let buf: Buffer;
+      let mtime: number;
+      try {
+        const fd = fs.openSync(real, "r");
+        try {
+          const st = fs.fstatSync(fd);
+          if (st.size > FILE_MAX) return send(res, 413, { error: "file is larger than 1 MiB" });
+          buf = fs.readFileSync(fd);
+          mtime = st.mtimeMs;
+        } finally {
+          fs.closeSync(fd);
+        }
+      } catch {
+        return send(res, 404, { error: "no such file" });
+      }
+      let text: string;
+      try {
+        if (buf.includes(0)) throw new Error("NUL");
+        text = new TextDecoder("utf-8", { fatal: true }).decode(buf);
+      } catch {
+        return send(res, 415, { error: "not a UTF-8 text file" });
+      }
+      return send(res, 200, { path: rel, text, mtime });
     }
     if (p === "/api/handoff") {
       const q: Record<string, string> = {};
@@ -479,7 +543,8 @@ export function makeServer(state: State, port: number, token: string): http.Serv
     const cl = req.headers["content-length"];
     if (cl !== undefined && !/^\s*[+-]?\d+\s*$/.test(cl)) return send(res, 400, { error: "body is not JSON" });
     const n = cl === undefined ? 0 : parseInt(cl, 10);
-    if (!(n >= 0 && n < 65536)) return send(res, 400, { error: "bad Content-Length" });
+    const limit = req.url === "/api/file/save" ? SAVE_BODY_MAX : 65536;
+    if (!(n >= 0 && n < limit)) return send(res, 400, { error: "bad Content-Length" });
     try {
       const raw = n ? await readBody(req, n) : Buffer.alloc(0);
       body = JSON.parse(raw.length ? new TextDecoder("utf-8", { fatal: true }).decode(raw) : "{}");
@@ -545,10 +610,17 @@ export function makeServer(state: State, port: number, token: string): http.Serv
 
     // The dispatch POSTs run `bin/acc dispatch` (no shell). A message goes after `--`, so
     // that one starting with "-" is still a message.
-    const acc = (kind: string, target: string, args: string[], answer: (out: string) => object, onExit1?: object) => {
+    // `prefix` is the acc command: "dispatch" or "chat". `badCode` is the HTTP status of exit 2
+    // (the CLI refused the request): 409 for a busy dispatch, 400 for a bad chat argument.
+    // `onError` adds fields to an error answer (the chat id of a chat whose first send failed).
+    // Page actions are the user's. The server may have started inside an agent's turn,
+    // so drop the variables that make acc record that agent as the actor.
+    const { ACC_AGENT: _a, ACC_CHAT: _c, ACC_TASK: _t, ...pageEnv } = process.env;
+    const accCmd = (prefix: string, badCode: number, kind: string, target: string, args: string[],
+      answer: (out: string) => object, onExit1?: object, onError: object = {}) => {
       const bin = path.join(state.center.root, "bin", "acc");
       return new Promise<void>((resolve) => {
-        execFile(bin, ["dispatch", ...args], { timeout: 15000, encoding: "utf8" }, (err, stdout, stderr) => {
+        execFile(bin, [prefix, ...args], { timeout: 15000, encoding: "utf8", env: pageEnv }, (err, stdout, stderr) => {
           const line = String(stderr).trim().split("\n").filter(Boolean).pop() ?? "";
           if (err && (err as any).code === 1 && onExit1) {
             // an expected race: the turn ended just before the request
@@ -558,7 +630,7 @@ export function makeServer(state: State, port: number, token: string): http.Serv
             const code = (err as any).code;
             const msg = line || errText(err);
             state.record(kind, target, false, msg);
-            send(res, code === 2 ? 409 : 500, { error: msg });
+            send(res, code === 2 ? badCode : 500, { error: msg, ...onError });
           } else {
             state.record(kind, target, true, `${kind} ${target}`);
             state.assembled = null;
@@ -570,6 +642,8 @@ export function makeServer(state: State, port: number, token: string): http.Serv
         });
       });
     };
+    const acc = (kind: string, target: string, args: string[], answer: (out: string) => object, onExit1?: object) =>
+      accCmd("dispatch", 409, kind, target, args, answer, onExit1);
     const dispatchId = (): string | null => {
       const id = str("id");
       try {
@@ -579,17 +653,6 @@ export function makeServer(state: State, port: number, token: string): http.Serv
         return null;
       }
     };
-    if (p === "/api/dispatch/start") {
-      const task = str("task");
-      if (!task || task.startsWith("-")) return send(res, 400, { error: "task is required" });
-      const agent = str("agent");
-      const model = str("model");
-      const message = str("message");
-      if (agent.startsWith("-") || model.startsWith("-")) return send(res, 400, { error: "bad agent or model" });
-      const args = [task, ...(agent ? ["--agent", agent] : []), ...(model ? ["--model", model] : [])];
-      if (message.trim()) args.push("--", message);
-      return acc("dispatch", task, args, (out) => ({ id: out }));
-    }
     if (p === "/api/dispatch/send") {
       const id = dispatchId();
       if (!id) return send(res, 400, { error: "bad dispatch id" });
@@ -598,6 +661,105 @@ export function makeServer(state: State, port: number, token: string): http.Serv
       const model = str("model");
       if (model.startsWith("-")) return send(res, 400, { error: "bad model" });
       return acc("dispatch-send", id, ["--id", id, ...(model ? ["--model", model] : []), "--", message], () => ({ id }));
+    }
+    // Chats. Ids and strings that become arguments are checked here; the CLI checks the rest.
+    const chatId = (): string | null => {
+      const id = str("id");
+      return CHAT_ID.test(id) ? id : null;
+    };
+    if (p === "/api/chat/new") {
+      const project = str("project");
+      const agent = str("agent");
+      const model = str("model");
+      const message = str("message");
+      const tasks = body.tasks === undefined ? [] : body.tasks;
+      if (!project || project.startsWith("-")) return send(res, 400, { error: "project is required" });
+      if (!Array.isArray(tasks) || tasks.some((t) => typeof t !== "string" || !t || t.startsWith("-"))) {
+        return send(res, 400, { error: "bad task" });
+      }
+      if (!agent || agent.startsWith("-") || model.startsWith("-")) return send(res, 400, { error: "bad agent or model" });
+      if (!message.trim()) return send(res, 400, { error: "message is required" });
+      const created = await new Promise<{ id: string } | { code: number; error: string }>((resolve) => {
+        const bin = path.join(state.center.root, "bin", "acc");
+        execFile(bin, ["chat", "new", project, ...tasks.flatMap((t: string) => ["--task", t])],
+          { timeout: 15000, encoding: "utf8", env: pageEnv }, (err, stdout, stderr) => {
+            if (!err) return resolve({ id: String(stdout).trim() });
+            const line = String(stderr).trim().split("\n").filter(Boolean).pop() ?? "";
+            resolve({ code: (err as any).code === 2 ? 400 : 500, error: line || errText(err) });
+          });
+      });
+      if ("error" in created) {
+        state.record("chat-new", project, false, created.error);
+        return send(res, created.code, { error: created.error });
+      }
+      // The chat now exists. When the send fails the chat stays: the error names it, so the
+      // page can open it and the user can send again.
+      const id = created.id;
+      return accCmd("chat", 409, "chat-new", id,
+        ["send", id, "--agent", agent, ...(model ? ["--model", model] : []), "--", message], () => ({ id }), undefined, { id });
+    }
+    if (p === "/api/chat/send") {
+      const id = chatId();
+      if (!id) return send(res, 400, { error: "bad chat id" });
+      const agent = str("agent");
+      const model = str("model");
+      const message = str("message");
+      if (!agent || agent.startsWith("-") || model.startsWith("-")) return send(res, 400, { error: "bad agent or model" });
+      if (!message.trim()) return send(res, 400, { error: "message is required" });
+      return accCmd("chat", 409, "chat-send", id,
+        ["send", id, "--agent", agent, ...(model ? ["--model", model] : []), "--", message], () => ({ id }));
+    }
+    if (p === "/api/chat/attach" || p === "/api/chat/detach") {
+      const id = chatId();
+      if (!id) return send(res, 400, { error: "bad chat id" });
+      const task = str("task");
+      if (!task || task.startsWith("-")) return send(res, 400, { error: "task is required" });
+      const verb = p === "/api/chat/attach" ? "attach" : "detach";
+      return accCmd("chat", 400, `chat-${verb}`, id, [verb, id, task], () => ({ ok: true }));
+    }
+    if (p === "/api/chat/rename") {
+      const id = chatId();
+      if (!id) return send(res, 400, { error: "bad chat id" });
+      const title = str("title").trim();
+      if (!title) return send(res, 400, { error: "title is required" });
+      return accCmd("chat", 400, "chat-rename", id, ["rename", id, "--", title], () => ({ ok: true }));
+    }
+    if (p === "/api/chat/delete") {
+      const id = chatId();
+      if (!id) return send(res, 400, { error: "bad chat id" });
+      // Exit 2: a turn runs in the chat, or the chat is gone.
+      return accCmd("chat", 409, "chat-delete", id, ["rm", id], () => ({ ok: true }));
+    }
+    if (p === "/api/file/save") {
+      const id = str("chat");
+      if (!CHAT_ID.test(id)) return send(res, 400, { error: "bad chat id" });
+      const root = state.center.root;
+      const chat = readChat(root, id);
+      if (!chat) return send(res, 404, { error: "no such chat" });
+      if (typeof body.path !== "string" || typeof body.text !== "string" || typeof body.mtime !== "number") {
+        return send(res, 400, { error: "path, text, and mtime are required" });
+      }
+      if (Buffer.byteLength(body.text) > FILE_MAX) return send(res, 413, { error: "text is larger than 1 MiB" });
+      const real = resolveProjectPath(root, chat.project, body.path, true);
+      if (!real) return send(res, 403, { error: "this file cannot be saved" });
+      const stale = () => fs.statSync(real).mtimeMs !== body.mtime;
+      const tmp = path.join(path.dirname(real), `.${path.basename(real)}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`);
+      try {
+        if (stale()) return send(res, 409, { error: "This file changed since you opened it" });
+        fs.writeFileSync(tmp, body.text, { mode: fs.statSync(real).mode & 0o7777 });
+        fs.chmodSync(tmp, fs.statSync(real).mode & 0o7777);
+        if (stale()) {
+          fs.rmSync(tmp, { force: true });
+          return send(res, 409, { error: "This file changed since you opened it" });
+        }
+        fs.renameSync(tmp, real);
+      } catch (e) {
+        fs.rmSync(tmp, { force: true });
+        state.record("file-save", body.path, false, errText(e));
+        return send(res, 500, { error: errText(e) });
+      }
+      state.record("file-save", body.path, true, "saved a file");
+      return send(res, 200, { mtime: fs.statSync(real).mtimeMs });
     }
     if (p === "/api/dispatch/isolate") {
       const id = dispatchId();
