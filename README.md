@@ -159,6 +159,7 @@ bin/wt-new <repo> <task-slug>
 |---|---|
 | `acc status` | Shows every task, worktree, session, and release (same as `bin/status`). |
 | `acc run <project>/<task> [--agent claude\|codex] [--model <model>] [--dry-run]` | Pulls the docs, starts the agent in the task's worktree with a prompt that points at the handoff, then pushes the docs when the agent exits. `--dry-run` prints the command and starts nothing. |
+| `acc dispatch <project>/<task> [--agent claude\|codex] [--model <model>] [--wait] [-- <message>]` | Starts a session without a terminal and prints its dispatch id. `acc dispatch --id <id> [--wait] [--] <message>` continues it. `acc dispatch --stop <id>` stops the running turn. |
 | `acc sessions [--json] [--all]` | Lists agent sessions that have not ended, with the command that resumes each one. `--all` includes ended sessions. |
 | `acc dashboard` | Starts, stops, or inspects the status page. |
 | `acc wt new\|ls\|prune` | Creates, lists, or prunes worktrees. |
@@ -174,6 +175,15 @@ Examples:
 acc run my-project/my-task
 acc run my-project/my-task --agent codex --model gpt-5
 ```
+
+A dispatched session runs each turn in the background in auto mode.
+It writes the chat to `.state/dispatch/<id>/turns.jsonl`. The status
+page shows a `Dispatch` action on a task row and in the task panel. The
+session panel shows the chat, a reply box, a Stop button while a turn
+runs, errors, and token totals. If auto mode refuses an action, the
+agent ends its turn and asks you a question. Your reply continues the
+session. Codex dispatch needs the Codex hooks trusted once: run
+`/hooks` in Codex.
 
 `bin/link.sh` also installs a global `acc` in
 `~/.config/agent-control-center/`. It links that file into

@@ -67,6 +67,14 @@ saved messages as plain text. Each message is a paragraph that starts
 with `User:` or `Agent:`. Blank lines can appear inside a message. The
 server shows these messages and the summarizer reads them.
 
+## Dispatched sessions
+
+A dispatched session is one that `acc dispatch` starts. The server takes
+its state from the dispatch folder, `.state/dispatch/<id>/`, not only
+from the session record. The state is `working` while a turn runs,
+`needs-you` after a failed turn, and `waiting` otherwise. See
+`dashboard/server/dispatch.ts`.
+
 ## Old records
 
 A record with no `version` comes from the first Claude-only hook. The
