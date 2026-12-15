@@ -78,6 +78,8 @@ const error = ref<string | null>(null)
 watch(id, () => {
   const e = (window.history.state as { chatError?: unknown } | null)?.chatError
   error.value = typeof e === "string" ? e : null
+  // Shown once: the state survives a reload, which would show the error again.
+  if (e !== undefined) window.history.replaceState({ ...window.history.state, chatError: undefined }, "")
 }, { immediate: true })
 
 // Rename in place: click the title, Enter saves, Escape cancels.

@@ -23,6 +23,7 @@ check() {  # name got expected
 check "status before start"      "$("$D" status >/dev/null 2>&1; echo $?)" 1
 mkdir -p "$C/.state"; echo "$$" >"$C/.state/dashboard.pid"  # a pid that is not ours
 out="$("$D" start --no-open --port "$PORT")"
+check "start runs in background" "$(echo "$out" | grep -c "running at http://127.0.0.1:$PORT/")" 1
 pid1="$(cat "$C/.state/dashboard.pid")"
 check "stale pid file replaced"  "$([ "$pid1" != "$$" ] && echo yes)" yes
 check "page answers"             "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/")" 200
