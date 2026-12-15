@@ -215,6 +215,12 @@ const DISPATCH_KEEP_DAYS = 30;
 // The runner waits this long for the parent to name it in the lock.
 const OWNER_WAIT_MS = 5000;
 const WAIT_POLL_MS = 100;
+// A stop sends SIGTERM to the harness's process group, and SIGKILL this
+// long after if the turn has not ended.
+const STOP_KILL_MS = 10_000;
+// After the harness exits, read its remaining output for at most this long.
+// A child that the harness left running can hold the pipes open for ever.
+const EXIT_DRAIN_MS = 2000;
 const ACC_TS = fileURLToPath(import.meta.url);
 
 const stamp = () => iso(now()) as string;
@@ -352,21 +358,41 @@ function stopTurn(root: string, id: string): number {
   return 0;
 }
 
-/** Call fn with each line of a stream, including a last line without a newline. */
-function eachLine(stream: NodeJS.ReadableStream, fn: (line: string) => void): void {
+/**
+ * Call fn with each line of a stream, including a last line without a
+ * newline. Returns a function that ends the reading early: it passes the
+ * last partial line to fn and ignores any later data.
+ */
+function eachLine(stream: NodeJS.ReadableStream, fn: (line: string) => void): () => void {
   let buf = "";
+  let ended = false;
+  const end = () => {
+    if (ended) return;
+    ended = true;
+    if (buf) fn(buf);
+    buf = "";
+  };
   stream.setEncoding("utf8");
   stream.on("data", (d: string) => {
+    if (ended) return;
     buf += d;
     for (let i = buf.indexOf("\n"); i >= 0; i = buf.indexOf("\n")) {
       fn(buf.slice(0, i).replace(/\r$/, ""));
       buf = buf.slice(i + 1);
     }
   });
-  stream.on("end", () => {
-    if (buf) fn(buf);
-    buf = "";
-  });
+  stream.on("end", end);
+  return end;
+}
+
+/** Send a signal to the process group that pid leads. False when the group is gone. */
+function killGroup(pid: number, signal: NodeJS.Signals): boolean {
+  try {
+    process.kill(-pid, signal);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** The runner: one turn of the harness, written to the dispatch folder. */
@@ -375,9 +401,17 @@ async function turnMain(root: string, id: string): Promise<number> {
   if (!meta) return errorLine(`acc: no dispatch ${id}`);
   let stopping = false;
   let harnessChild: ChildProcess | null = null;
+  let killTimer: NodeJS.Timeout | undefined;
+  // The harness leads its own process group, so that the stop also reaches
+  // the tools it started. SIGKILL follows if the turn does not end.
   const stop = () => {
     stopping = true;
-    harnessChild?.kill("SIGTERM");
+    const pid = harnessChild?.pid;
+    if (pid === undefined || killTimer) return;
+    killGroup(pid, "SIGTERM");
+    killTimer = setTimeout(() => {
+      if (harnessChild?.pid === pid) killGroup(pid, "SIGKILL");
+    }, STOP_KILL_MS);
   };
   process.on("SIGTERM", stop);
   process.on("SIGINT", stop);
@@ -438,10 +472,12 @@ async function turnMain(root: string, id: string): Promise<number> {
       let tokens: Tokens | null = null;
       const errLines: string[] = [];
       let done = false;
+      let drainTimer: NodeJS.Timeout | undefined;
       const child = spawn(argv[0], argv.slice(1), {
         cwd: meta.cwd,
         env: { ...process.env, ACC_MODE: "dispatched", ACC_TASK: meta.task },
         stdio: ["ignore", "pipe", "pipe"],
+        detached: true,
       });
       harnessChild = child;
       const guard = <A extends unknown[]>(fn: (...a: A) => void) => (...a: A) => {
@@ -450,7 +486,7 @@ async function turnMain(root: string, id: string): Promise<number> {
         } catch (e) {
           if (failure === undefined) {
             failure = e;
-            child.kill("SIGTERM");
+            if (child.pid !== undefined) killGroup(child.pid, "SIGTERM");
           }
         }
       };
@@ -458,6 +494,8 @@ async function turnMain(root: string, id: string): Promise<number> {
         if (done) return;
         done = true;
         harnessChild = null;
+        clearTimeout(killTimer);
+        clearTimeout(drainTimer);
         if (failure !== undefined) return reject(failure);
         try {
           appendItems(root, id, [stopping ? { type: "stopped", at: stamp() } : item]);
@@ -466,7 +504,7 @@ async function turnMain(root: string, id: string): Promise<number> {
           reject(e);
         }
       };
-      eachLine(child.stdout!, guard((line: string) => {
+      const endOut = eachLine(child.stdout!, guard((line: string) => {
         const u = harness.parseLine(line);
         appendItems(root, id, u.items.map((i) => ({ ...i, at: stamp() }) as ChatItem));
         if (u.sessionId && meta.session_id === null) {
@@ -476,7 +514,7 @@ async function turnMain(root: string, id: string): Promise<number> {
         if (u.tokens) tokens = u.tokens;
         if (u.error) error = u.error;
       }));
-      eachLine(child.stderr!, guard((line: string) => {
+      const endErr = eachLine(child.stderr!, guard((line: string) => {
         errLines.push(line);
         if (errLines.length > STDERR_KEEP) errLines.shift();
       }));
@@ -489,12 +527,24 @@ async function turnMain(root: string, id: string): Promise<number> {
           });
         }
       });
-      child.on("close", (code) => {
+      const endTurn = (code: number | null) => {
+        if (done) return;
+        endOut();
+        endErr();
+        child.stdout?.destroy();
+        child.stderr?.destroy();
         const ok = code === 0 && error === undefined;
         const end: ChatItem = { type: "turn_end", at: stamp(), ok, exit_code: code, tokens };
         if (!ok) end.error = error ?? (errLines.join("\n") || `${argv[0]} exited with code ${code}`);
         finish(end);
+      };
+      // 'close' waits for every process that holds the pipes. A child that
+      // the harness left running can hold them, so the turn also ends a
+      // short time after the harness itself exits.
+      child.on("exit", (code) => {
+        drainTimer = setTimeout(() => endTurn(code), EXIT_DRAIN_MS);
       });
+      child.on("close", (code) => endTurn(code));
     });
   } catch (e: any) {
     // Without a turn_end the chat would show the message with no answer.

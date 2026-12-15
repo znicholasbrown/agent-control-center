@@ -41,6 +41,10 @@ if [ -z "\$fixture" ]; then
     *) fixture="$FIX/codex-turn.jsonl" ;;
   esac
 fi
+# STUB_IGNORE_TERM: ignore SIGTERM, here and in the sleep below
+[ -n "\${STUB_IGNORE_TERM-}" ] && trap '' TERM
+# STUB_BG: leave a background child that holds stdout open for that many seconds
+[ -n "\${STUB_BG-}" ] && sleep "\$STUB_BG" &
 # STUB_EARLY: print that many fixture lines before the sleep
 early="\${STUB_EARLY:-0}"
 [ "\$early" -gt 0 ] && head -n "\$early" "\$fixture"
@@ -246,6 +250,26 @@ reset
 disp --id "$stop" --wait more
 want="$(jq -nc --arg id "$stop" '["-p","--resume",$id,"--permission-mode","auto","--output-format","stream-json","--verbose","--","more"]')"
 check "after a stopped first Claude turn, --id resumes the session" '[ $rc = 0 ] && [ "$(jq -c .argv "$STUB_LOG")" = "$want" ]'
+
+# --- stop a harness that ignores SIGTERM ----------------------------------------------------
+# The runner sends SIGTERM to the harness's process group, then SIGKILL about 10 s later.
+reset
+STUB_IGNORE_TERM=1 STUB_SLEEP=60 disp demo/t1 hello
+hard="$id"
+wait_for 5 '[ -s "$STUB_LOG" ]'
+"$ACC" dispatch --stop "$hard" 2>"$TMP/err"; rc=$?
+check "--stop a harness that ignores SIGTERM exits 0" '[ $rc = 0 ]'
+wait_for 20 'unlocked "$hard"'
+check "a harness that ignores SIGTERM still stops" 'unlocked "$hard" && [ "$(jq -r .type "$DD/$hard/turns.jsonl" | tail -1)" = stopped ]'
+check "the stopped turn has no turn_end" '! grep -q turn_end "$DD/$hard/turns.jsonl"'
+
+# --- a background child that holds stdout does not keep the turn open ---------------------
+reset
+STUB_BG=30 disp demo/t1 hello
+bg="$id"
+wait_for 8 'unlocked "$bg"'
+check "the turn ends after the harness exits, while its child holds stdout" 'unlocked "$bg"'
+check "that turn has all items and one ok turn_end" '[ "$(types "$bg")" = "user,tool,agent,turn_end" ] && [ "$(jq -r "select(.type==\"turn_end\").ok" "$DD/$bg/turns.jsonl")" = true ]'
 
 # --- stop a Codex first turn after the thread id arrived -----------------------------------
 reset
