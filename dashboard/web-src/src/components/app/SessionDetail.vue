@@ -30,7 +30,7 @@ import { renderMarkdown } from "@/lib/markdown"
 import { getJSON, taskById, worktreeById } from "@/lib/store"
 import { copy, removeSessions } from "@/lib/actions"
 import { itemTo } from "@/lib/ui"
-import { chatTurns, fetchLog, sendMessage, stopTurn } from "@/lib/dispatch"
+import { fetchLog, logLoader, logTurns, sendMessage, stopTurn } from "@/lib/dispatch"
 import type { DispatchLog, Session } from "@/lib/types"
 
 const props = defineProps<{ session: Session }>()
@@ -51,26 +51,18 @@ const LONG = 600
 
 const dispatch = computed(() => s.value.dispatch ?? null)
 const log = ref<DispatchLog | null>(null)
-let logSeq = 0   // only the newest log response applies
-async function loadLog(did: string) {
-  const seq = ++logSeq
-  try {
-    const l = await fetchLog(did)
-    if (seq === logSeq) log.value = l
-  } catch {
-    if (seq === logSeq) log.value = null
-  }
-}
+const logs = logLoader(fetchLog, (l) => { log.value = l })
 
 // Refetch when the session changes, or when it records something new.
 watch(() => [s.value.id, s.value.last_activity, dispatch.value?.id, dispatch.value?.running], async ([id, , did]) => {
+  // A session without a dispatch passes null, which clears the chat log.
+  const load = logs.load((did as string | undefined) ?? null)
   if (did) {
     messages.value = null
     savedAt.value = null
-    await loadLog(did as string)
+    await load
     return
   }
-  log.value = null
   try {
     const r = await getJSON<{ messages: Msg[]; at: string }>(`/api/session/context?id=${encodeURIComponent(id as string)}`)
     messages.value = r.messages
@@ -114,7 +106,7 @@ const NOTE_TIP = "The agent runs in auto mode. If auto mode refuses an action, t
 const entries = computed<Entry[]>(() => {
   if (!dispatch.value) return all.value.map((m) => ({ kind: "msg" as const, ...m }))
   const out: Entry[] = [{ kind: "note" }]
-  for (const t of chatTurns(log.value?.items ?? [], log.value?.stale ?? false)) {
+  for (const t of logTurns(log.value)) {
     if (t.user) out.push({ kind: "msg", who: "user", text: t.user })
     if (t.tools.length) out.push({ kind: "steps", tools: t.tools })
     if (t.agent.length) out.push({ kind: "msg", who: "agent", text: t.agent.join("\n\n") })
@@ -151,7 +143,8 @@ async function send() {
   try {
     await sendMessage(did, text)
     reply.value = ""
-    await loadLog(did)
+    // Reload the dispatch shown now: the panel can change during the send.
+    await logs.load(dispatch.value?.id ?? null)
   } catch (e) {
     chatError.value = (e as Error).message
   } finally {
@@ -172,7 +165,7 @@ async function stop() {
   chatError.value = null
   try {
     await stopTurn(did)
-    await loadLog(did)
+    await logs.load(dispatch.value?.id ?? null)
   } catch (e) {
     chatError.value = (e as Error).message
   } finally {

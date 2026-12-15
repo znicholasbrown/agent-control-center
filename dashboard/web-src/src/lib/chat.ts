@@ -14,7 +14,7 @@ export interface ChatTurn {
   end: TurnEnd | "stopped" | null
 }
 
-/** stale: the runner died, so a last turn without an end failed. */
+/** stale: no turn runs, so a last turn without an end failed. */
 export function chatTurns(items: ChatItem[], stale: boolean): ChatTurn[] {
   const turns: ChatTurn[] = []
   const current = (): ChatTurn => {
@@ -33,6 +33,14 @@ export function chatTurns(items: ChatItem[], stale: boolean): ChatTurn[] {
   return turns
 }
 
+/**
+ * The turns of a fetched dispatch log. A last turn without an end while no
+ * turn runs failed: its runner died, possibly in the middle of a write.
+ */
+export function logTurns(log: { items: ChatItem[]; running: boolean; stale: boolean } | null): ChatTurn[] {
+  return log ? chatTurns(log.items, log.stale || !log.running) : []
+}
+
 /** The task's most recent dispatched session ("project/task" id), if any. */
 export function newestDispatch<S extends { task: string | null; started_at: string | null; dispatch?: unknown }>(sessions: S[], taskId: string): S | undefined {
   return sessions
@@ -47,4 +55,31 @@ export function newestDispatch<S extends { task: string | null; started_at: stri
  */
 export function findSession<S extends { id: string; dispatch?: { id: string } | null }>(sessions: S[], id: string): S | undefined {
   return sessions.find((s) => s.id === id) ?? sessions.find((s) => s.dispatch?.id === id)
+}
+
+/**
+ * Loads the log of the dispatch a panel shows. Only the newest request
+ * sets the log. When the dispatch changes, or the panel shows a session
+ * without one (null), the old log is cleared at once, so that one session
+ * never shows the chat of another.
+ */
+export function logLoader<L>(fetchLog: (id: string) => Promise<L>, set: (log: L | null) => void) {
+  let seq = 0
+  let shown: string | null = null
+  return {
+    async load(did: string | null) {
+      const s = ++seq
+      if (did !== shown) {
+        shown = did
+        set(null)
+      }
+      if (!did) return
+      try {
+        const l = await fetchLog(did)
+        if (s === seq) set(l)
+      } catch {
+        if (s === seq) set(null)
+      }
+    },
+  }
 }
