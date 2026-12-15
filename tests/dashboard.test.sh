@@ -230,6 +230,51 @@ check "chat rename answers 200" "$code" 200
 check "chat rename args"           "$(tail -1 "$C/acc.args")" "chat rename $CID -- -Fix it"
 code="$(post "$TOKEN" /api/chat/rename '{"id":"'"$CID"'","title":" "}')"
 check "chat rename: empty title is 400" "$code" 400
+# files API: read, search, and save inside the chat's project
+mkdir -p "$C/projects/p/handoffs" "$C/projects/p/notes" "$C/projects/p/code/r/main" "$C/projects/q"
+printf -- '---\nstatus: active\n---\nBody\n' >"$C/projects/p/handoffs/t.md"
+printf -- '---\nslug: p\n---\n' >"$C/projects/p/PROJECT.md"
+printf 'one\n' >"$C/projects/p/notes/n.md"
+printf 'main\n' >"$C/projects/p/code/r/main/f.md"
+printf 'secret\n' >"$C/projects/q/s.md"
+ln -s "$C/projects/q/s.md" "$C/projects/p/notes/link.md"
+printf '\000\001' >"$C/projects/p/notes/bin.md"
+head -c 1100000 /dev/zero | tr '\0' a >"$C/projects/p/notes/big.md"
+get() { curl -s -o "$TMP/resp" -w "%{http_code}" "http://127.0.0.1:$PORT$1"; }
+FQ="/api/file?chat=$CID&path="
+check "GET file: reads a handoff" "$(get "${FQ}projects/p/handoffs/t.md")" 200
+check "GET file: the text"        "$(jq -r .text "$TMP/resp" | head -1)" "---"
+M1="$(jq .mtime "$TMP/resp")"
+check "GET file: outside the project is 400" "$(get "${FQ}projects/q/s.md")" 400
+check "GET file: dot-dot is 400"  "$(get "${FQ}projects/p/../q/s.md")" 400
+check "GET file: a symlink out is 400" "$(get "${FQ}projects/p/notes/link.md")" 400
+check "GET file: over 1 MiB is 413" "$(get "${FQ}projects/p/notes/big.md")" 413
+check "GET file: binary is 415"   "$(get "${FQ}projects/p/notes/bin.md")" 415
+check "GET file: bad chat id is 400" "$(get "/api/file?chat=nope&path=projects/p/notes/n.md")" 400
+check "GET file: unknown chat is 404" "$(get "/api/file?chat=dddddddd-0000-0000-0000-0000000000ff&path=projects/p/notes/n.md")" 404
+check "GET chat files: answers 200" "$(get "/api/chat/files?id=$CID")" 200
+check "GET chat files: docs"      "$(jq -c '[.docs[0], .docs[-1], (.recent | length), (.worktrees | length)]' "$TMP/resp")" '["projects/p/handoffs/t.md","projects/p/PROJECT.md",0,0]'
+check "GET chat search: answers 200" "$(get "/api/chat/search?id=$CID&q=NOTES/N.MD")" 200
+check "GET chat search: finds the note" "$(jq -c .paths "$TMP/resp")" '["projects/p/notes/n.md"]'
+NF=projects/p/notes/n.md
+code="$(post "$TOKEN" /api/file/save "{\"chat\":\"$CID\",\"path\":\"$NF\",\"text\":\"two\\n\",\"mtime\":$(node -e 'console.log(require("fs").statSync(process.argv[1]).mtimeMs)' "$C/$NF")}")"
+check "save: answers 200"         "$code" 200
+check "save: the file has the text" "$(cat "$C/$NF")" "two"
+M2="$(jq .mtime "$TMP/resp")"
+code="$(post "$TOKEN" /api/file/save "{\"chat\":\"$CID\",\"path\":\"$NF\",\"text\":\"three\\n\",\"mtime\":1}")"
+check "save: a stale mtime is 409" "$code" 409
+check "save: the 409 text"        "$(jq -r .error "$TMP/resp")" "This file changed since you opened it"
+check "save: the stale save left the file" "$(cat "$C/$NF")" "two"
+code="$(post "$TOKEN" /api/file/save "{\"chat\":\"$CID\",\"path\":\"projects/p/code/r/main/f.md\",\"text\":\"x\",\"mtime\":1}")"
+check "save: into main is 403"    "$code" 403
+check "save: main is unchanged"   "$(cat "$C/projects/p/code/r/main/f.md")" "main"
+code="$(post "$TOKEN" /api/file/save "{\"chat\":\"$CID\",\"path\":\"projects/p/notes/link.md\",\"text\":\"x\",\"mtime\":1}")"
+check "save: through a symlink out is 403" "$code" 403
+check "save: the other project is unchanged" "$(cat "$C/projects/q/s.md")" "secret"
+code="$(post "$TOKEN" /api/file/save "{\"chat\":\"$CID\",\"path\":\"projects/p/../q/s.md\",\"text\":\"x\",\"mtime\":1}")"
+check "save: dot-dot is 403"      "$code" 403
+check "save: no token is 403"     "$(post wrong /api/file/save "{\"chat\":\"$CID\",\"path\":\"$NF\",\"text\":\"x\",\"mtime\":1}")" 403
+check "save: a missing mtime is 400" "$(post "$TOKEN" /api/file/save "{\"chat\":\"$CID\",\"path\":\"$NF\",\"text\":\"x\"}")" 400
 kill "$srv"; wait "$srv" 2>/dev/null
 
 [ "$fail" = 0 ] && echo "PASS" || { echo "FAIL"; exit 1; }
