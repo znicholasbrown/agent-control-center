@@ -532,12 +532,16 @@ export function makeServer(state: State, port: number, token: string): http.Serv
 
     // The dispatch POSTs run `bin/acc dispatch` (no shell). A message goes after `--`, so
     // that one starting with "-" is still a message.
-    const acc = (kind: string, target: string, args: string[], answer: (out: string) => object) => {
+    const acc = (kind: string, target: string, args: string[], answer: (out: string) => object, onExit1?: object) => {
       const bin = path.join(state.center.root, "bin", "acc");
       return new Promise<void>((resolve) => {
         execFile(bin, ["dispatch", ...args], { timeout: 15000, encoding: "utf8" }, (err, stdout, stderr) => {
           const line = String(stderr).trim().split("\n").filter(Boolean).pop() ?? "";
-          if (err) {
+          if (err && (err as any).code === 1 && onExit1) {
+            // an expected race: the turn ended just before the request
+            state.record(kind, target, true, `${kind} ${target}: no turn was running`);
+            send(res, 200, onExit1);
+          } else if (err) {
             const code = (err as any).code;
             const msg = line || errText(err);
             state.record(kind, target, false, msg);
@@ -583,7 +587,7 @@ export function makeServer(state: State, port: number, token: string): http.Serv
     if (p === "/api/dispatch/stop") {
       const id = dispatchId();
       if (!id) return send(res, 400, { error: "bad dispatch id" });
-      return acc("dispatch-stop", id, ["--stop", id], () => ({ ok: true }));
+      return acc("dispatch-stop", id, ["--stop", id], () => ({ ok: true }), { ok: true, running: false });
     }
 
     const ign: string[] | null = Array.isArray(body.ignored) ? body.ignored : null;

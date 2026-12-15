@@ -840,10 +840,11 @@ export class Center {
     const projRe = new RegExp("^" + escapeRe(path.join(this.root, "projects")) + "/([^/]+)");
     // Dispatched chats: their folders are the truth for state; a session record may lag or be missing.
     const dispatches = new Map<string, DispatchView>();
-    for (const v of listDispatches(this.root)) {
+    const views = listDispatches(this.root); // read once per scan; newest first
+    for (const v of views) {
       const at = parseTime(v.last_at);
       if (at !== null && at < cutoff) continue;
-      if (v.meta.session_id) dispatches.set(v.meta.session_id, v);
+      if (v.meta.session_id && !dispatches.has(v.meta.session_id)) dispatches.set(v.meta.session_id, v); // keep the newest
     }
     const dispatchState = (v: DispatchView) => (v.running ? "working" : v.failed ? "needs-you" : "waiting");
     const dispatchField = (v: DispatchView) => ({ id: v.id, running: v.running, failed: v.failed, tokens: v.tokens });
@@ -903,7 +904,7 @@ export class Center {
     const out = rows.filter((r): r is Obj => r !== null);
     // A dispatch no record names (yet): show it from its folder alone.
     const named = new Set(out.map((r) => r.id));
-    for (const v of listDispatches(this.root)) {
+    for (const v of views) {
       const at = parseTime(v.last_at);
       if (at !== null && at < cutoff) continue;
       const id = v.meta.session_id ?? v.id;

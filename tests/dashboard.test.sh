@@ -111,7 +111,7 @@ cat >"$C/bin/acc" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$(dirname "$0")/../acc.args"
 case " $* " in
-  *" --stop "*) exit 0 ;;
+  *" --stop "*) [ -e "$(dirname "$0")/../no-turn" ] && { echo "acc: no turn is running for this dispatch" >&2; exit 1; }; exit 0 ;;
   *" --id "*) echo "acc: a turn is already running for this dispatch" >&2; exit 2 ;;
   *) echo cccccccc-0000-0000-0000-000000000001 ;;
 esac
@@ -138,6 +138,11 @@ check "start id in the body"       "$(jq -r .id "$TMP/resp")" cccccccc-0000-0000
 check "start passes its options"   "$(tail -1 "$C/acc.args")" "dispatch p/t --agent codex --model m1 -- go"
 check "start: no task is 400"      "$(post "$TOKEN" /api/dispatch/start '{"agent":"claude"}')" 400
 check "stop answers ok"            "$(post "$TOKEN" /api/dispatch/stop "{\"id\":\"$DID\"}")" 200
+check "stop with a turn: running not set" "$(jq -c . "$TMP/resp")" '{"ok":true}'
+touch "$C/no-turn"
+check "stop with no turn is 200"   "$(post "$TOKEN" /api/dispatch/stop "{\"id\":\"$DID\"}")" 200
+check "stop with no turn: running false" "$(jq -c . "$TMP/resp")" '{"ok":true,"running":false}'
+rm "$C/no-turn"
 check "stop passes the id"         "$(tail -1 "$C/acc.args")" "dispatch --stop $DID"
 kill "$srv"; wait "$srv" 2>/dev/null
 
