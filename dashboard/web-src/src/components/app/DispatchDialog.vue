@@ -13,7 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea"
 import { fetchState, sessions, taskById } from "@/lib/store"
 import { dispatchTaskId, open } from "@/lib/ui"
-import { newestDispatch, startDispatch } from "@/lib/dispatch"
+import { findSession, newestDispatch, startDispatch } from "@/lib/dispatch"
 import { plain } from "@/lib/format"
 
 const AGENTS = ["claude", "codex"]
@@ -77,7 +77,7 @@ async function start() {
 watch([sessions, pending], () => {
   const did = pending.value
   if (!did) return
-  const row = sessions.value.find((s) => s.dispatch?.id === did)
+  const row = findSession(sessions.value, did)
   if (row) openChat(row.id)
 })
 </script>

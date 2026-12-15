@@ -39,3 +39,12 @@ export function newestDispatch<S extends { task: string | null; started_at: stri
     .filter((s) => s.task === taskId && s.dispatch)
     .sort((a, b) => (b.started_at ?? "").localeCompare(a.started_at ?? ""))[0]
 }
+
+/**
+ * The session row a panel id names. A Codex dispatch's row starts with the
+ * dispatch id as its id and takes the thread id once the first turn reports
+ * it, so an id that names no row falls back to the row with that dispatch id.
+ */
+export function findSession<S extends { id: string; dispatch?: { id: string } | null }>(sessions: S[], id: string): S | undefined {
+  return sessions.find((s) => s.id === id) ?? sessions.find((s) => s.dispatch?.id === id)
+}

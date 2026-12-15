@@ -5,7 +5,7 @@
 import { getJSON, post } from "./store"
 import type { DispatchLog } from "./types"
 
-export { chatTurns, newestDispatch, STALE_ERROR, type ChatTurn } from "./chat"
+export { chatTurns, findSession, newestDispatch, STALE_ERROR, type ChatTurn } from "./chat"
 
 export const fetchLog = (id: string) => getJSON<DispatchLog>(`/api/dispatch/log?id=${encodeURIComponent(id)}`)
 

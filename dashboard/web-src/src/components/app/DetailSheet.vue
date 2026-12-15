@@ -18,6 +18,7 @@ import { Maximize2 } from "@lucide/vue"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { RouterLink } from "vue-router"
 import { sessions, taskById, worktreeById } from "@/lib/store"
+import { findSession } from "@/lib/dispatch"
 import { itemTo, releaseTo, taskTo, ui } from "@/lib/ui"
 import { repoUrl, worktreeRepo } from "@/lib/links"
 import { BUCKET_ICON, SESSION_ICON } from "@/lib/icons"
@@ -33,7 +34,8 @@ const worktree = computed<Worktree | undefined>(() => {
   if (ui.selected?.kind === "worktree") return worktreeById.value.get(ui.selected.id)
   return task.value?.worktree_id ? worktreeById.value.get(task.value.worktree_id) : undefined
 })
-const session = computed(() => (ui.selected?.kind === "session" ? sessions.value.find((s) => s.id === ui.selected!.id) : undefined))
+// findSession: a Codex dispatch's row id changes after its first turn; the dispatch id still finds it.
+const session = computed(() => (ui.selected?.kind === "session" ? findSession(sessions.value, ui.selected.id) : undefined))
 const repo = computed(() => (worktree.value ? worktreeRepo(worktree.value) : undefined))
 const linkedTask = computed(() => {
   if (worktree.value?.task_id && ui.selected?.kind === "worktree") return taskById.value.get(worktree.value.task_id)

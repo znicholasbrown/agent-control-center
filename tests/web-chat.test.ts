@@ -2,7 +2,7 @@
 // Run: tests/web-chat.test.sh (node --test tests/web-chat.test.ts)
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { STALE_ERROR, chatTurns, newestDispatch } from "../dashboard/web-src/src/lib/chat.ts";
+import { STALE_ERROR, chatTurns, findSession, newestDispatch } from "../dashboard/web-src/src/lib/chat.ts";
 import type { ChatItem } from "../dashboard/web-src/src/lib/types.ts";
 
 const at = "2026-12-14T10:00:00Z";
@@ -56,4 +56,18 @@ test("newestDispatch picks the task's latest dispatched session", () => {
   ];
   assert.equal(newestDispatch(rows, "p/t")?.id, "new");
   assert.equal(newestDispatch(rows, "p/none"), undefined);
+});
+
+test("findSession resolves a Codex row by its thread id and by its dispatch id", () => {
+  const d = { id: "dispatch-1", running: false, failed: false, tokens };
+  const rows = [{ id: "other", dispatch: null }, { id: "thread-9", dispatch: d }];
+  assert.equal(findSession(rows, "thread-9")?.id, "thread-9");
+  assert.equal(findSession(rows, "dispatch-1")?.id, "thread-9");
+  assert.equal(findSession(rows, "other")?.id, "other");
+  assert.equal(findSession(rows, "missing"), undefined);
+});
+
+test("findSession prefers a row whose own id matches", () => {
+  const rows = [{ id: "x", dispatch: { id: "y" } }, { id: "y", dispatch: null }];
+  assert.equal(findSession(rows, "y")?.id, "y");
 });
