@@ -160,6 +160,7 @@ bin/wt-new <repo> <task-slug>
 | `acc status` | Shows every task, worktree, session, and release (same as `bin/status`). |
 | `acc run <project>/<task> [--agent claude\|codex] [--model <model>] [--dry-run]` | Pulls the docs, starts the agent in the task's worktree with a prompt that points at the handoff, then pushes the docs when the agent exits. `--dry-run` prints the command and starts nothing. |
 | `acc dispatch <project>/<task> [--agent claude\|codex] [--model <model>] [--wait] [-- <message>]` | Starts a session without a terminal and prints its dispatch id. `acc dispatch --id <id> [--model <model>] [--wait] [--] <message>` continues it; `--model` applies to that turn only. `acc dispatch --stop <id>` stops the running turn. `acc dispatch --isolate <id> on\|off` turns the notes about other sessions off or on. `acc dispatch --wait-idle <id> [--timeout <seconds>]` waits until no turn runs (default 300 s); it exits 1 on timeout. |
+| `acc chat new <project> [--task <task>]... [--title <title>]` | Starts a chat in the project and prints its id. `acc chat send <chat> --agent claude\|codex [--model <model>] [--wait] -- <message>` sends a message to that harness's session in the chat. `acc chat attach [<chat>] <task>` and `acc chat detach [<chat>] <task>` attach or detach a task; in a chat turn, the chat id is optional. `acc chat rename <chat> <title>` renames it. `acc chat ls [<project>] [--json]` lists chats. |
 | `acc sessions [--json] [--all]` | Lists agent sessions that have not ended, with the command that resumes each one. `--all` includes ended sessions. |
 | `acc dashboard` | Starts, stops, or inspects the status page. |
 | `acc wt new\|ls\|prune` | Creates, lists, or prunes worktrees. |
@@ -197,6 +198,31 @@ On the status page, each task has one chat for all its dispatched
 sessions, with a harness and model picker next to `Send` and a `Show`
 filter for one harness. Each session in the panel has a
 `Notes about other sessions` switch that turns its notes on or off.
+
+A chat belongs to one project, not to one task. Its sessions run in the
+project folder, at most one session per harness. You and its agents can
+attach the project's tasks to the chat and detach them (`acc chat attach`
+and `acc chat detach`). The chat stores its title, its tasks, and each
+attach or detach in `.state/chat/<id>/meta.json`. A task dispatch is a
+chat with that one task attached.
+
+On the status page, the sidebar lists the recent chats, and `New chat`
+starts one. A chat page shows the conversation, the message box, and a
+panel with these tabs:
+
+- `Context`: the attached tasks, the chat's sessions, related sessions,
+  and the tasks' worktrees.
+- `Files`: a search over the attached tasks' worktrees and the project
+  docs, the files the chat's agents read or edited, the handoffs and
+  notes, and the worktrees with their files.
+- One tab for each open file, at most 5. A file shows as rendered
+  Markdown in `Preview`. `Edit` opens an editor, and `Save` (or Cmd+S)
+  writes the file. If the file changed on disk since you opened it, the
+  save stops and `Reload` reads it again. Files in a `code/<repo>/main`
+  reference checkout or a `.git` folder cannot be saved.
+
+Under each agent turn, a chip names each file that the turn edited. A
+click opens the file in the panel.
 
 `bin/link.sh` also installs a global `acc` in
 `~/.config/agent-control-center/`. It links that file into
