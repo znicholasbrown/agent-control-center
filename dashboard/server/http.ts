@@ -471,7 +471,14 @@ export function makeServer(state: State, port: number, token: string): http.Serv
       const root = state.center.root;
       const chat = readChat(root, id);
       if (!chat) return send(res, 404, { error: "no such chat" });
-      if (p === "/api/chat/search") return send(res, 200, { paths: searchFiles(root, chat, params.get("q") ?? "") });
+      if (p === "/api/chat/search") {
+        // in: list one worktree of the chat (its center-relative path).
+        const within = params.get("in") ?? undefined;
+        if (within !== undefined && !chatWorktrees(root, chat).some((w) => w.path === within)) {
+          return send(res, 400, { error: "not a worktree of this chat" });
+        }
+        return send(res, 200, { paths: searchFiles(root, chat, params.get("q") ?? "", within) });
+      }
       return send(res, 200, { recent: recentFiles(root, id), docs: projectDocs(root, chat), worktrees: chatWorktrees(root, chat) });
     }
     if (p === "/api/file") {

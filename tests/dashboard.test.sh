@@ -255,6 +255,7 @@ check "GET chat files: answers 200" "$(get "/api/chat/files?id=$CID")" 200
 check "GET chat files: docs"      "$(jq -c '[.docs[0], .docs[-1], (.recent | length), (.worktrees | length)]' "$TMP/resp")" '["projects/p/handoffs/t.md","projects/p/PROJECT.md",0,0]'
 check "GET chat search: answers 200" "$(get "/api/chat/search?id=$CID&q=NOTES/N.MD")" 200
 check "GET chat search: finds the note" "$(jq -c .paths "$TMP/resp")" '["projects/p/notes/n.md"]'
+check "GET chat search: in a path that is not one of the chat's worktrees is 400" "$(get "/api/chat/search?id=$CID&q=&in=projects/p/notes")" 400
 NF=projects/p/notes/n.md
 code="$(post "$TOKEN" /api/file/save "{\"chat\":\"$CID\",\"path\":\"$NF\",\"text\":\"two\\n\",\"mtime\":$(node -e 'console.log(require("fs").statSync(process.argv[1]).mtimeMs)' "$C/$NF")}")"
 check "save: answers 200"         "$code" 200

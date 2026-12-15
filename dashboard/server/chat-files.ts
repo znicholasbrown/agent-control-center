@@ -167,16 +167,22 @@ export function chatWorktrees(root: string, chat: ChatMeta): ChatWorktree[] {
   });
 }
 
-/** Case-insensitive substring match on the files (tracked and new) of each attached worktree, plus the project docs. */
-export function searchFiles(root: string, chat: ChatMeta, q: string): string[] {
+/**
+ * Case-insensitive substring match on the files (tracked and new) of each
+ * attached worktree, plus the project docs. With `within` (a worktree's
+ * center-relative path, as chatWorktrees gives it), only that worktree's
+ * files: the page lists one worktree this way.
+ */
+export function searchFiles(root: string, chat: ChatMeta, q: string, within?: string): string[] {
   const needle = q.toLowerCase();
   const out: string[] = [];
   const add = (p: string, shown: string) => {
     if (out.length < MAX_RESULTS && shown.toLowerCase().includes(needle)) out.push(p);
   };
   const prefix = `projects/${chat.project}/`;
-  for (const d of projectDocs(root, chat)) add(d, d.slice(prefix.length));
+  if (within === undefined) for (const d of projectDocs(root, chat)) add(d, d.slice(prefix.length));
   for (const wt of worktreeDirs(root, chat)) {
+    if (within !== undefined && wt.rel !== within) continue;
     const listed = git(wt.dir, ["ls-files", "--cached", "--others", "--exclude-standard"]);
     if (listed === null) continue;
     for (const f of listed.split("\n")) if (f) add(`${wt.rel}/${f}`, f);

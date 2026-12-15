@@ -36,8 +36,10 @@ export async function renameChat(id: string, title: string): Promise<void> {
 // The chat's files (server chat-files.ts): every path is relative to the center root.
 export const fetchChatFiles = (id: string) => getJSON<ChatFiles>(`/api/chat/files?id=${encodeURIComponent(id)}`)
 
-export async function searchChatFiles(id: string, q: string): Promise<string[]> {
-  return (await getJSON<{ paths: string[] }>(`/api/chat/search?id=${encodeURIComponent(id)}&q=${encodeURIComponent(q)}`)).paths
+/** within: one worktree's center-relative path, to list only its files (no docs). */
+export async function searchChatFiles(id: string, q: string, within?: string): Promise<string[]> {
+  const inPart = within === undefined ? "" : `&in=${encodeURIComponent(within)}`
+  return (await getJSON<{ paths: string[] }>(`/api/chat/search?id=${encodeURIComponent(id)}&q=${encodeURIComponent(q)}${inPart}`)).paths
 }
 
 export const readFile = (chat: string, path: string) =>

@@ -295,6 +295,10 @@ test("centerPath turns an absolute or cwd-relative tool path into a project path
   assert.equal(centerPath("/home/u/acc/projects/demo/notes/n.md", cwd, "demo"), "projects/demo/notes/n.md");
   assert.equal(centerPath("/etc/passwd", cwd, "demo"), null);
   assert.equal(centerPath("/home/u/acc/projects/other/x.md", cwd, "demo"), null);
+  // A repo that itself holds projects/demo/...: the file stays in the worktree.
+  assert.equal(centerPath("projects/demo/handoffs/t1.md", cwd, "demo"), "projects/demo/code/r/t1/projects/demo/handoffs/t1.md");
+  assert.equal(centerPath("x.md", "/home/u/acc/projects/demo", "demo"), "projects/demo/x.md");
+  assert.equal(centerPath("x.md", "/home/u/elsewhere", "demo"), null);
 });
 
 test("a turn lists the files its edit tools changed, once each", () => {

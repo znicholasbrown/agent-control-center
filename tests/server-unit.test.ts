@@ -1335,3 +1335,23 @@ test("projectDocs, searchFiles, and chatWorktrees follow the attached tasks", ()
   assert.deepEqual(searchFiles(root, chat, "fresh"), ["projects/demo/code/r/t1/src/Fresh.vue"]);
   assert.deepEqual(chatWorktrees(root, chat), [{ id: "demo/r/t1", path: "projects/demo/code/r/t1", dirty: 2 }]);
 });
+
+test("searchFiles within a worktree lists only its files, whatever the docs and other worktrees hold", () => {
+  const { root } = filesCenter();
+  for (let i = 0; i < 60; i++) fs.writeFileSync(path.join(root, `projects/demo/notes/n${i}.md`), "n");
+  fs.writeFileSync(path.join(root, "projects/demo/handoffs/t3.md"), "---\nstatus: active\nworktree: code/r/t3\n---\n");
+  const wt3 = path.join(root, "projects/demo/code/r/t3");
+  fs.mkdirSync(path.join(wt3, "lib"), { recursive: true });
+  spawnSync("git", ["init", "-q"], { cwd: wt3 });
+  fs.writeFileSync(path.join(wt3, "lib/a.ts"), "a");
+  fs.writeFileSync(path.join(wt3, "b.md"), "b");
+  const chat = updateChat(root, createChat(root, "demo", "c").chat_id, (m) => {
+    m.events.push({ type: "attach", task: "demo/t1", by: "user", at: "1" }, { type: "attach", task: "demo/t3", by: "user", at: "2" });
+  });
+  const all = searchFiles(root, chat, "");
+  assert.equal(all.length, 50);
+  assert.ok(!all.some((p) => p.startsWith("projects/demo/code/r/t3/")));
+  assert.deepEqual(searchFiles(root, chat, "", "projects/demo/code/r/t3").sort(), ["projects/demo/code/r/t3/b.md", "projects/demo/code/r/t3/lib/a.ts"]);
+  assert.deepEqual(searchFiles(root, chat, "LIB", "projects/demo/code/r/t3"), ["projects/demo/code/r/t3/lib/a.ts"]);
+  assert.deepEqual(searchFiles(root, chat, "", "projects/demo/code/r/nope"), []);
+});

@@ -3,7 +3,9 @@
 // docs, then the files the chat's agents read or edited (newest first), the
 // attached tasks' handoffs and the project's notes, and the attached tasks'
 // worktrees (open one to list its files). A click opens the file in a tab.
-// The lists are fetched when the tab opens and again when the chat changes.
+// The lists are fetched when the tab opens, when the chat changes, and when
+// one of its turns ends: each fetch runs git status in every worktree, so
+// not on every refresh of a running turn.
 import { computed, onBeforeUnmount, ref, watch } from "vue"
 import { ChevronDown, ChevronRight, Eye, FilePen, Search } from "@lucide/vue"
 import { Input } from "@/components/ui/input"
@@ -38,7 +40,9 @@ async function load() {
     if (seq === loadSeq) loadError.value = (e as Error).message
   }
 }
-watch(() => props.log, () => { void load() }, { immediate: true })
+void load()
+const running = computed(() => props.log.sessions.filter((s) => s.running).map((s) => s.meta.dispatch_id))
+watch(running, (now, before) => { if (before.some((id) => !now.includes(id))) void load() })
 
 // The search: 200 ms after the last key.
 const query = ref("")
@@ -62,24 +66,42 @@ watch(query, (q) => {
 })
 onBeforeUnmount(() => window.clearTimeout(timer))
 
-// A worktree's files: the search with no query lists every file (at most 50
-// paths, docs first); the ones under the worktree's path are its files.
+// A worktree's files: the search inside that worktree, at most 50 paths.
+// When a list is cut at 50, a field under it searches the worktree's files.
 const SEARCH_MAX = 50
-const expanded = ref(new Map<string, { paths: string[] | null; capped: boolean; error: string | null }>())
-async function toggle(w: { path: string }) {
-  const next = new Map(expanded.value)
-  if (next.has(w.path)) { next.delete(w.path); expanded.value = next; return }
-  next.set(w.path, { paths: null, capped: false, error: null })
-  expanded.value = next
+type WorktreeList = { q: string; paths: string[] | null; capped: boolean; error: string | null }
+const expanded = ref(new Map<string, WorktreeList>())
+const listSeq = new Map<string, number>()
+const listTimers = new Map<string, number>()
+function setList(path: string, patch: Partial<WorktreeList>) {
+  const cur = expanded.value.get(path)
+  if (cur) expanded.value = new Map(expanded.value).set(path, { ...cur, ...patch })
+}
+async function listWorktree(path: string) {
+  const seq = (listSeq.get(path) ?? 0) + 1
+  listSeq.set(path, seq)
+  const q = expanded.value.get(path)?.q.trim() ?? ""
   try {
-    const all = await searchChatFiles(chatId.value, "")
-    const under = all.filter((p) => p.startsWith(`${w.path}/`))
-    if (expanded.value.has(w.path)) expanded.value = new Map(expanded.value).set(w.path, { paths: under, capped: all.length >= SEARCH_MAX, error: null })
+    const paths = await searchChatFiles(chatId.value, q, path)
+    if (listSeq.get(path) === seq) setList(path, { paths, capped: paths.length >= SEARCH_MAX, error: null })
   } catch (e) {
-    if (expanded.value.has(w.path)) expanded.value = new Map(expanded.value).set(w.path, { paths: [], capped: false, error: (e as Error).message })
+    if (listSeq.get(path) === seq) setList(path, { paths: [], capped: false, error: (e as Error).message })
   }
 }
-watch(chatId, () => { files.value = null; query.value = ""; expanded.value = new Map() })
+function toggle(w: { path: string }) {
+  const next = new Map(expanded.value)
+  if (next.has(w.path)) { next.delete(w.path); expanded.value = next; return }
+  next.set(w.path, { q: "", paths: null, capped: false, error: null })
+  expanded.value = next
+  void listWorktree(w.path)
+}
+function filterWorktree(path: string, q: string) {
+  setList(path, { q })
+  window.clearTimeout(listTimers.get(path))
+  listTimers.set(path, window.setTimeout(() => { void listWorktree(path) }, 200))
+}
+onBeforeUnmount(() => { for (const t of listTimers.values()) window.clearTimeout(t) })
+watch(chatId, () => { files.value = null; query.value = ""; expanded.value = new Map(); void load() })
 const wtLabel = (id: string) => id.split("/").slice(1).join(" / ")
 const rowClass = "flex min-w-0 flex-1 flex-col rounded-sm text-left outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
 </script>
@@ -154,14 +176,19 @@ const rowClass = "flex min-w-0 flex-1 flex-col rounded-sm text-left outline-none
               <div v-if="expanded.get(w.path)" class="mt-1.5 ml-1.5 border-l pl-3">
                 <p v-if="expanded.get(w.path)!.error" role="alert" class="text-xs text-destructive">{{ expanded.get(w.path)!.error }}</p>
                 <p v-else-if="expanded.get(w.path)!.paths === null" class="text-xs text-muted-foreground">Loading…</p>
-                <p v-else-if="!expanded.get(w.path)!.paths!.length" class="text-xs text-muted-foreground">{{ expanded.get(w.path)!.capped ? "Search to find this worktree's files" : "No files" }}</p>
-                <ul v-else class="flex flex-col gap-1">
+                <template v-else>
+                  <Input v-if="expanded.get(w.path)!.capped || expanded.get(w.path)!.q" :model-value="expanded.get(w.path)!.q" type="search"
+                    class="mb-1.5 h-7 text-xs" :aria-label="`Search files in ${wtLabel(w.id)}`" placeholder="Search files in this worktree"
+                    @update:model-value="(v) => filterWorktree(w.path, String(v))" />
+                  <p v-if="!expanded.get(w.path)!.paths!.length" class="text-xs text-muted-foreground">{{ expanded.get(w.path)!.q.trim() ? "No files match" : "No files" }}</p>
+                  <ul v-else class="flex flex-col gap-1">
                   <li v-for="p in expanded.get(w.path)!.paths!" :key="p" class="flex min-w-0">
                     <button type="button" class="min-w-0 truncate rounded-sm text-left font-mono text-xs outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
                       @click="emit('open', p)">{{ p.slice(w.path.length + 1) }}</button>
                   </li>
                   <li v-if="expanded.get(w.path)!.capped" class="text-xs text-muted-foreground">Search to find more files</li>
-                </ul>
+                  </ul>
+                </template>
               </div>
             </li>
           </ul>

@@ -5,7 +5,8 @@
 // file as plain text; it shows your unsaved edits. Edit loads CodeMirror on
 // first use (its own chunk), so the page does not grow. Save, or Cmd+S,
 // sends the mtime the file was read with: a file that changed on disk since
-// then is refused, and Reload reads it again (your edits are dropped).
+// then is refused, and Reload reads it again; with unsaved edits, Reload
+// asks first, because it drops them.
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue"
 import type { EditorView } from "codemirror"
 import { RotateCw, Save } from "@lucide/vue"
@@ -14,6 +15,8 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { renderDoc } from "@/lib/markdown-view"
 import { isEdited, loadFile, saveOpenFile, type OpenFile } from "@/lib/open-files"
+import { fileName } from "@/lib/files"
+import { confirm } from "@/lib/ui"
 
 const props = defineProps<{ chat: string; project: string; file: OpenFile }>()
 
@@ -27,7 +30,13 @@ const tags = computed(() => Object.entries(doc.value?.frontmatter ?? {}))
 const edited = computed(() => isEdited(props.file))
 
 const save = () => saveOpenFile(props.chat, props.file.path)
-const reload = () => loadFile(props.chat, props.file.path)
+async function reload() {
+  if (edited.value) {
+    const r = await confirm({ title: "Reload and drop your edits?", paragraphs: [`Your edits to ${fileName(props.file.path)} are not saved.`], ok: "Reload", danger: true })
+    if (!r.ok) return
+  }
+  await loadFile(props.chat, props.file.path)
+}
 function onKey(e: KeyboardEvent) {
   if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "s") {
     e.preventDefault()
