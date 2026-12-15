@@ -2,7 +2,7 @@
 // `acc run` gives them.
 import fs from "node:fs";
 import path from "node:path";
-import type { ParsedItem, StreamUpdate } from "./dispatch-types.ts";
+import type { ParsedItem, StreamUpdate, ToolAction } from "./dispatch-types.ts";
 
 export interface Harness {
   name: string;
@@ -60,6 +60,10 @@ function claudeSummary(input: unknown): string {
   return "";
 }
 
+const CLAUDE_ACTIONS: Record<string, ToolAction> = {
+  Read: "read", Edit: "edit", Write: "edit", MultiEdit: "edit", NotebookEdit: "edit",
+};
+
 function parseClaude(line: string): StreamUpdate {
   const out: StreamUpdate = { items: [] };
   const ev = parseJson(line);
@@ -73,7 +77,15 @@ function parseClaude(line: string): StreamUpdate {
       if (block.type === "text" && str(block.text)?.trim()) {
         out.items.push({ type: "agent", text: block.text as string });
       } else if (block.type === "tool_use") {
-        out.items.push({ type: "tool", name: str(block.name) ?? "", summary: claudeSummary(block.input) });
+        const name = str(block.name) ?? "";
+        const item: ParsedItem = { type: "tool", name, summary: claudeSummary(block.input) };
+        const action = CLAUDE_ACTIONS[name];
+        const file = isObj(block.input) ? str(block.input.file_path) ?? str(block.input.notebook_path) : undefined;
+        if (action && file) {
+          item.paths = [file];
+          item.action = action;
+        }
+        out.items.push(item);
       }
     }
   } else if (ev.type === "result") {
@@ -109,7 +121,7 @@ function codexItem(item: Obj): ParsedItem | null {
     const paths = Array.isArray(item.changes)
       ? item.changes.map((c) => (isObj(c) ? str(c.path) : undefined)).filter((p): p is string => !!p)
       : [];
-    return { type: "tool", name: "Edit", summary: oneLine(paths.join(", ")) };
+    return { type: "tool", name: "Edit", summary: oneLine(paths.join(", ")), paths, action: "edit" };
   }
   if (type === "reasoning") return null;
   return { type: "tool", name: type, summary: "" };
@@ -173,6 +185,19 @@ export const HARNESSES: Record<string, Harness> = {
 
 export function taskPrompt(project: string, task: string, handoffPath: string): string {
   return `Continue the control-center task ${project}/${task}. Read ${handoffPath} first, then work from its Next steps.`;
+}
+
+/** The first prompt of a chat session: the project, its attached tasks, and how to attach more. */
+export function chatPrompt(c: { project: string; projectDir: string; tasks: { task: string; handoff: string }[] }): string {
+  return [
+    `You work in the control-center project ${c.project}, in ${c.projectDir}.`,
+    ...(c.tasks.length
+      ? ["Attached tasks:", ...c.tasks.map((t) => `- ${t.task}: read ${t.handoff} first.`)]
+      : ["No task is attached yet."]),
+    "When this chat starts work on a task, attach it with `acc chat attach <task>`."
+      + " Detach a finished one with `acc chat detach <task>`. For new work, create the worktree and handoff with"
+      + " `bin/wt-new <repo> <task>`, then attach the task.",
+  ].join("\n");
 }
 
 /**

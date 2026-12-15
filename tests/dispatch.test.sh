@@ -368,7 +368,7 @@ disp --id "$cmid" --model m2 --wait more
 check "--id --model m2 runs codex with -m m2 before resume" '[ "$(jq -c ".argv[3:7]" "$STUB_LOG")" = "[\"-m\",\"m2\",\"resume\",\"01a2771f-5993-75b3-ace7-616e0f506fd2\"]" ]'
 
 # --- notes about other sessions -----------------------------------------------------------------
-NOTE_HEAD="Other sessions on this task:"
+NOTE_HEAD="Other sessions in this chat:"
 NOTE_TAIL='Read a log when you need the detail. Before you edit files that a running session may also edit, wait for it with `acc dispatch --wait-idle <dispatch_id>`, or propose your changes in a stacked worktree (`bin/wt-new`).'
 note1() { printf '%s\n- %s session %s: %s. Chat log: %s\n%s' "$NOTE_HEAD" "$1" "$2" "$3" "$DD/$2/turns.jsonl" "$NOTE_TAIL"; }
 reset

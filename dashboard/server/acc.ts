@@ -442,7 +442,7 @@ function buildNote(root: string, id: string): string | null {
   const self = viewDispatch(root, id);
   if (!self || self.meta.isolated || !self.meta.task) return null;
   const others = taskDispatches(root, self.meta.task).filter((v) => v.id !== id);
-  return sessionNote(self, others, (d) => readItems(root, d), (d) => path.join(dispatchDir(root, d), "turns.jsonl"));
+  return sessionNote(self, others, (d) => readItems(root, d), (d) => path.join(dispatchDir(root, d), "turns.jsonl"), []);
 }
 
 /** The runner: one turn of the harness, written to the dispatch folder. */

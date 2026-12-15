@@ -12,11 +12,12 @@ import {
   readItems, readLock, readMeta, releaseLock, setIsolated, takeLock, taskDispatches, viewDispatch, writeLock, writeMeta,
 } from "../dashboard/server/dispatch.ts";
 import type { DispatchMeta, DispatchView } from "../dashboard/server/dispatch.ts";
+import type { ChatEvent } from "../dashboard/server/chat.ts";
 import type { ChatItem } from "../dashboard/server/dispatch-types.ts";
 import {
   attachedTasks, chatDir, createChat, listChats, migrateDispatches, readChat, updateChat,
 } from "../dashboard/server/chat.ts";
-import { HARNESSES } from "../dashboard/server/harness.ts";
+import { chatPrompt, HARNESSES } from "../dashboard/server/harness.ts";
 import { Center } from "../dashboard/server/scan.ts";
 import { readSessionRecord } from "../dashboard/server/session-record.ts";
 import { sessionNote } from "../dashboard/server/session-note.ts";
@@ -527,9 +528,49 @@ test("codex parser handles failures, started items, and other item types", () =>
   assert.deepEqual(h.parseLine(JSON.stringify({ type: "item.started", item: { type: "command_execution", command: "ls" } })).items, []);
   assert.deepEqual(h.parseLine(JSON.stringify({
     type: "item.completed", item: { type: "file_change", changes: [{ path: "a.ts" }, { path: "b.ts" }] },
-  })).items, [{ type: "tool", name: "Edit", summary: "a.ts, b.ts" }]);
+  })).items, [{ type: "tool", name: "Edit", summary: "a.ts, b.ts", paths: ["a.ts", "b.ts"], action: "edit" }]);
   assert.deepEqual(h.parseLine(JSON.stringify({ type: "item.completed", item: { type: "web_search" } })).items,
     [{ type: "tool", name: "web_search", summary: "" }]);
+});
+
+test("claude parser records paths and action on file tools", () => {
+  assert.deepEqual(parseAll("claude", "claude-tools.jsonl").items, [
+    { type: "tool", name: "Read", summary: "/w/a.ts", paths: ["/w/a.ts"], action: "read" },
+    { type: "tool", name: "Write", summary: "/w/b.ts", paths: ["/w/b.ts"], action: "edit" },
+    { type: "tool", name: "NotebookEdit", summary: "/w/n.ipynb", paths: ["/w/n.ipynb"], action: "edit" },
+    { type: "tool", name: "Bash", summary: "ls" },
+  ]);
+});
+
+test("codex parser records paths and action on a file change", () => {
+  assert.deepEqual(parseAll("codex", "codex-file-change.jsonl").items, [
+    { type: "tool", name: "Edit", summary: "/w/a.ts, /w/b.ts", paths: ["/w/a.ts", "/w/b.ts"], action: "edit" },
+  ]);
+});
+
+const CHAT_TAIL = "When this chat starts work on a task, attach it with `acc chat attach <task>`."
+  + " Detach a finished one with `acc chat detach <task>`. For new work, create the worktree and handoff with"
+  + " `bin/wt-new <repo> <task>`, then attach the task.";
+
+test("chatPrompt with no tasks", () => {
+  assert.equal(chatPrompt({ project: "demo", projectDir: "projects/demo", tasks: [] }), [
+    "You work in the control-center project demo, in projects/demo.",
+    "No task is attached yet.",
+    CHAT_TAIL,
+  ].join("\n"));
+});
+
+test("chatPrompt with two tasks", () => {
+  assert.equal(chatPrompt({
+    project: "demo", projectDir: "projects/demo",
+    tasks: [{ task: "demo/a", handoff: "projects/demo/handoffs/a.md" }, { task: "demo/b", handoff: "projects/demo/handoffs/b.md" }],
+  }), [
+    "You work in the control-center project demo, in projects/demo.",
+    "Attached tasks:",
+    "- demo/a: read projects/demo/handoffs/a.md first.",
+    "- demo/b: read projects/demo/handoffs/b.md first.",
+    CHAT_TAIL,
+  ].join("\n"));
 });
 
 test("parsers ignore lines that are not JSON", () => {
@@ -905,7 +946,7 @@ test("an old meta.json with isolated true counts as on, and setIsolated off clea
 
 // notes about other sessions
 
-const NOTE_HEAD = "Other sessions on this task:";
+const NOTE_HEAD = "Other sessions in this chat:";
 const NOTE_TAIL = "Read a log when you need the detail. Before you edit files that a running session may also edit,"
   + " wait for it with `acc dispatch --wait-idle <dispatch_id>`, or propose your changes in a stacked worktree"
   + " (`bin/wt-new`).";
@@ -922,8 +963,9 @@ const userAt = (at: string): ChatItem => ({ type: "user", text: "m", at });
 const ID_C = "33333333-3333-4333-8333-333333333333";
 const logOf = (id: string) => `/c/.state/dispatch/${id}/turns.jsonl`;
 
-function noteFor(items: Record<string, ChatItem[]>, self: DispatchView, others: DispatchView[]): string | null {
-  return sessionNote(self, others, (id) => items[id] ?? [], logOf);
+function noteFor(items: Record<string, ChatItem[]>, self: DispatchView, others: DispatchView[],
+  attachments: (ChatEvent & { handoff?: string })[] = []): string | null {
+  return sessionNote(self, others, (id) => items[id] ?? [], logOf, attachments);
 }
 
 test("sessionNote: no other session gives no note", () => {
@@ -1026,6 +1068,35 @@ test("sessionNote: new turns imply the ended turns, and the parts keep their ord
   const running = viewFor(ID_B, "codex", "2026-12-15T10:03:00+00:00", { running: true });
   assert.equal(noteFor(items, self, [running])?.split("\n")[1],
     `- Codex session ${ID_B}: 2 new turns since your last message, running a turn now. Chat log: ${logOf(ID_B)}`);
+});
+
+test("sessionNote lists attach and detach events", () => {
+  const self = viewFor(ID_A, "claude", "2026-12-15T10:00:00+00:00");
+  const ev = (type: "attach" | "detach", task: string, by: string, handoff?: string) =>
+    ({ type, task, by, at: "2026-12-15T10:01:00+00:00", ...(handoff ? { handoff } : {}) });
+  const events = [
+    ev("attach", "demo/a", "user", "projects/demo/handoffs/a.md"),
+    ev("detach", "demo/b", "codex"),
+    ev("attach", "demo/c", "claude", "projects/demo/handoffs/c.md"),
+  ];
+  assert.equal(noteFor({}, self, [], events), [
+    "Task changes since your last message:",
+    "- You attached demo/a. Handoff: projects/demo/handoffs/a.md",
+    "- Codex detached demo/b.",
+    "- Claude attached demo/c. Handoff: projects/demo/handoffs/c.md",
+    NOTE_TAIL,
+  ].join("\n"));
+  const other = viewFor(ID_B, "codex", "2026-12-15T10:05:00+00:00", { running: true });
+  const lines = noteFor({ [ID_B]: [] }, self, [other], events.slice(1, 2))?.split("\n");
+  assert.deepEqual(lines, [
+    NOTE_HEAD,
+    `- Codex session ${ID_B}: running a turn now. Chat log: ${logOf(ID_B)}`,
+    "Task changes since your last message:",
+    "- Codex detached demo/b.",
+    NOTE_TAIL,
+  ]);
+  const isolated = viewFor(ID_A, "claude", "2026-12-15T10:00:00+00:00", {}, { isolated: true });
+  assert.equal(noteFor({}, isolated, [], events), null);
 });
 
 test("createChat then readChat round-trips", () => {
