@@ -10,6 +10,8 @@ import { isDir, iso, mtime, now, parseTime, ValueError } from "./util.ts";
 export interface DispatchMeta {
   dispatch_id: string; agent: string; model: string | null; task: string; cwd: string;
   session_id: string | null; created_at: string;
+  // True: the turns of this dispatch get no notes about other sessions. Missing means false.
+  isolated?: boolean;
 }
 export interface Lock { pid: number; started: string; at: string }
 export interface DispatchView {

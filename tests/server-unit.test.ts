@@ -10,10 +10,12 @@ import {
   appendItems, closeStale, createDispatch, dispatchDir, listDispatches, lockState, processStart, pruneDispatches,
   readItems, readLock, readMeta, releaseLock, takeLock, viewDispatch, writeLock, writeMeta,
 } from "../dashboard/server/dispatch.ts";
-import type { DispatchMeta } from "../dashboard/server/dispatch.ts";
+import type { DispatchMeta, DispatchView } from "../dashboard/server/dispatch.ts";
+import type { ChatItem } from "../dashboard/server/dispatch-types.ts";
 import { HARNESSES } from "../dashboard/server/harness.ts";
 import { Center } from "../dashboard/server/scan.ts";
 import { readSessionRecord } from "../dashboard/server/session-record.ts";
+import { sessionNote } from "../dashboard/server/session-note.ts";
 import {
   firstLine, iso, normalizeStatus, parseFrontmatter, parseTime, pySplitLines, pyStrip, section,
 } from "../dashboard/server/util.ts";
@@ -839,4 +841,95 @@ test("closeStale leaves a live lock alone, and an old guard from a dead holder i
     fs.utimesSync(g, old, old);
     assert.equal(takeLock(root, ID_A, process.pid), true);
   });
+});
+
+// notes about other sessions
+
+const NOTE_HEAD = "Other sessions on this task:";
+const NOTE_TAIL = "Read a log when you need the detail. Before you edit files that a running session may also edit,"
+  + " wait for it with `acc dispatch --wait-idle <dispatch_id>`, or propose your changes in a stacked worktree"
+  + " (`bin/wt-new`).";
+
+function viewFor(id: string, agent: string, last_at: string, extra: Partial<DispatchView> = {},
+  meta: Partial<DispatchMeta> = {}): DispatchView {
+  return {
+    id, meta: { ...metaFor(id), agent, ...meta }, running: false, failed: false, stale: false, last_at,
+    tokens: { input: 0, output: 0, cache_read: 0 }, ...extra,
+  };
+}
+
+const userAt = (at: string): ChatItem => ({ type: "user", text: "m", at });
+const ID_C = "33333333-3333-4333-8333-333333333333";
+const logOf = (id: string) => `/c/.state/dispatch/${id}/turns.jsonl`;
+
+function noteFor(items: Record<string, ChatItem[]>, self: DispatchView, others: DispatchView[]): string | null {
+  return sessionNote(self, others, (id) => items[id] ?? [], logOf);
+}
+
+test("sessionNote: no other session gives no note", () => {
+  const self = viewFor(ID_A, "claude", "2026-12-15T10:00:00+00:00");
+  assert.equal(noteFor({ [ID_A]: [userAt("2026-12-15T10:00:00+00:00")] }, self, []), null);
+});
+
+test("sessionNote counts the other session's turns after this session's last message", () => {
+  const self = viewFor(ID_A, "claude", "2026-12-15T10:00:00+00:00");
+  const other = viewFor(ID_B, "codex", "2026-12-15T10:05:00+00:00");
+  const items = {
+    [ID_A]: [userAt("2026-12-15T10:00:00+00:00"), userAt("2026-12-15T10:02:00+00:00")],
+    [ID_B]: [userAt("2026-12-15T10:01:00+00:00"), userAt("2026-12-15T10:03:00+00:00"), userAt("2026-12-15T10:04:00+00:00")],
+  };
+  assert.equal(noteFor(items, self, [other]), [
+    NOTE_HEAD,
+    `- Codex session ${ID_B}: 2 new turns since your last message. Chat log: ${logOf(ID_B)}`,
+    NOTE_TAIL,
+  ].join("\n"));
+  items[ID_B].pop();
+  assert.equal(noteFor(items, self, [other])?.split("\n")[1],
+    `- Codex session ${ID_B}: 1 new turn since your last message. Chat log: ${logOf(ID_B)}`);
+});
+
+test("sessionNote: an other session with no new turns qualifies only while it runs a turn", () => {
+  const self = viewFor(ID_A, "codex", "2026-12-15T10:00:00+00:00");
+  const items = { [ID_A]: [userAt("2026-12-15T10:02:00+00:00")], [ID_B]: [userAt("2026-12-15T10:01:00+00:00")] };
+  assert.equal(noteFor(items, self, [viewFor(ID_B, "claude", "2026-12-15T10:01:00+00:00")]), null);
+  const running = viewFor(ID_B, "claude", "2026-12-15T10:01:00+00:00", { running: true });
+  assert.equal(noteFor(items, self, [running])?.split("\n")[1],
+    `- Claude session ${ID_B}: running a turn now. Chat log: ${logOf(ID_B)}`);
+  items[ID_B].push(userAt("2026-12-15T10:03:00+00:00"));
+  assert.equal(noteFor(items, self, [running])?.split("\n")[1],
+    `- Claude session ${ID_B}: 1 new turn since your last message, running a turn now. Chat log: ${logOf(ID_B)}`);
+});
+
+test("sessionNote: for this session's first turn, every turn of the other session counts", () => {
+  const self = viewFor(ID_A, "claude", "2026-12-15T10:00:00+00:00");
+  const many = Array.from({ length: 7 }, (_, i) => userAt(`2026-12-14T10:0${i}:00+00:00`));
+  const note = noteFor({ [ID_B]: many }, self, [viewFor(ID_B, "codex", "2026-12-14T10:07:00+00:00")]);
+  assert.equal(note?.split("\n").length, 3);
+  assert.equal(note?.split("\n")[1], `- Codex session ${ID_B}: 7 new turns since your last message. Chat log: ${logOf(ID_B)}`);
+});
+
+test("sessionNote lists two other sessions, newest activity first", () => {
+  const self = viewFor(ID_A, "claude", "2026-12-15T09:00:00+00:00");
+  const items = { [ID_B]: [userAt("2026-12-15T10:00:00+00:00")], [ID_C]: [userAt("2026-12-15T10:00:00+00:00")] };
+  const older = viewFor(ID_B, "codex", "2026-12-15T10:01:00+00:00");
+  const newer = viewFor(ID_C, "claude", "2026-12-15T10:09:00+00:00");
+  const lines = noteFor(items, self, [older, newer])?.split("\n");
+  assert.deepEqual(lines?.slice(1, 3), [
+    `- Claude session ${ID_C}: 1 new turn since your last message. Chat log: ${logOf(ID_C)}`,
+    `- Codex session ${ID_B}: 1 new turn since your last message. Chat log: ${logOf(ID_B)}`,
+  ]);
+  assert.equal(lines?.[0], NOTE_HEAD);
+  assert.equal(lines?.[3], NOTE_TAIL);
+});
+
+test("sessionNote: an isolated session gets no note, even while another runs a turn", () => {
+  const self = viewFor(ID_A, "claude", "2026-12-15T09:00:00+00:00", {}, { isolated: true });
+  const running = viewFor(ID_B, "codex", "2026-12-15T10:00:00+00:00", { running: true });
+  assert.equal(noteFor({ [ID_B]: [userAt("2026-12-15T10:00:00+00:00")] }, self, [running]), null);
+});
+
+test("sessionNote: a turn in the same second as this session's last message counts as new", () => {
+  const self = viewFor(ID_A, "claude", "2026-12-15T10:00:00+00:00");
+  const items = { [ID_A]: [userAt("2026-12-15T10:00:00+00:00")], [ID_B]: [userAt("2026-12-15T10:00:00+00:00")] };
+  assert.match(noteFor(items, self, [viewFor(ID_B, "codex", "2026-12-15T10:00:00+00:00")]) ?? "", /1 new turn since/);
 });
