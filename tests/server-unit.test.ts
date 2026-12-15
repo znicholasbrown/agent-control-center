@@ -1100,9 +1100,29 @@ test("migrateDispatches from two processes makes one chat per task", async () =>
     createDispatch(root, { dispatch_id: id, agent: "claude", model: null, task, cwd: root, session_id: null, created_at: "2026-01-01T00:00:00Z" });
   }
   const mod = path.join(ROOT, "dashboard", "server", "chat.ts");
-  const code = `import(${JSON.stringify(mod)}).then(({ migrateDispatches }) => migrateDispatches(${JSON.stringify(root)}));`;
-  const run = () => new Promise<number | null>((res) => spawn("node", ["-e", code], { stdio: "inherit" }).on("close", res));
-  assert.deepEqual(await Promise.all([run(), run()]), [0, 0]);
+  // Each child imports the module, signals ready, and waits for the go file, so both call
+  // migrateDispatches at the same moment.
+  const go = path.join(root, "go");
+  const code = (n: number) => `import(${JSON.stringify(mod)}).then(({ migrateDispatches }) => {
+    require("node:fs").writeFileSync(${JSON.stringify(path.join(root, `ready${n}`))}, "");
+    while (!require("node:fs").existsSync(${JSON.stringify(go)})) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1);
+    process.stdout.write(String(migrateDispatches(${JSON.stringify(root)})));
+  });`;
+  const run = (n: number) => new Promise<{ code: number | null; out: string }>((res) => {
+    const c = spawn("node", ["-e", code(n)], { stdio: ["ignore", "pipe", "inherit"] });
+    let out = "";
+    c.stdout.on("data", (d) => (out += d));
+    c.on("close", (code) => res({ code, out }));
+  });
+  const both = Promise.all([run(1), run(2)]);
+  while (!fs.existsSync(path.join(root, "ready1")) || !fs.existsSync(path.join(root, "ready2"))) {
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  fs.writeFileSync(go, "");
+  const results = await both;
+  assert.deepEqual(results.map((r) => r.code), [0, 0]);
+  // Exactly one process created the two chats.
+  assert.equal(results.reduce((n, r) => n + Number(r.out), 0), 2);
   assert.equal(listChats(root).length, 2);
   assert.equal(readMeta(root, rows[0][0])!.chat_id, readMeta(root, rows[1][0])!.chat_id);
 });
