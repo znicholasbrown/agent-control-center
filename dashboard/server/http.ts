@@ -23,7 +23,7 @@ import * as actions from "./actions.ts";
 import { iconFile, readIndex } from "./icons.ts";
 import * as summarizer from "./summarizer.ts";
 import * as newProject from "./new-project.ts";
-import { dispatchDir, lockState, readItems, readMeta } from "./dispatch.ts";
+import { dispatchDir, isIsolated, lockState, readItems, readMeta, taskDispatches } from "./dispatch.ts";
 import { ValueError, asciiJson, isFile, iso, now, pyStr, realpath, truthy } from "./util.ts";
 
 const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "web");
@@ -427,9 +427,19 @@ export function makeServer(state: State, port: number, token: string): http.Serv
       return send(res, 200, { messages: summarizer.parseContext(fs.readFileSync(f, "utf8")), at: iso(fs.statSync(f).mtimeMs / 1000) });
     }
     if (p === "/api/dispatch/log") {
-      // The chat of one dispatch. Read only: a stale lock is reported, never repaired here.
-      const id = new URLSearchParams(query).get("id") ?? "";
+      // The chat of one dispatch, or of every dispatch of a task. Read only: a stale lock is
+      // reported, never repaired here.
+      const params = new URLSearchParams(query);
       const root = state.center.root;
+      const taskParam = params.get("task");
+      if (taskParam !== null) {
+        if (!TASK_ID.test(taskParam)) return send(res, 400, { error: "bad task id" });
+        const sessions = taskDispatches(root, taskParam)
+          .sort((a, b) => (a.meta.created_at < b.meta.created_at ? -1 : a.meta.created_at > b.meta.created_at ? 1 : 0))
+          .map((v) => ({ meta: v.meta, items: readItems(root, v.id), running: v.running, stale: v.stale }));
+        return send(res, 200, { sessions });
+      }
+      const id = params.get("id") ?? "";
       try {
         dispatchDir(root, id);
       } catch {
@@ -438,7 +448,10 @@ export function makeServer(state: State, port: number, token: string): http.Serv
       const meta = readMeta(root, id);
       if (!meta) return send(res, 404, { error: "no such dispatch" });
       const lock = lockState(root, id);
-      return send(res, 200, { meta, items: readItems(root, id), running: lock === "running", stale: lock === "stale" });
+      return send(res, 200, {
+        meta: { ...meta, isolated: isIsolated(root, id, meta) }, items: readItems(root, id),
+        running: lock === "running", stale: lock === "stale",
+      });
     }
     if (p === "/api/handoff") {
       const q: Record<string, string> = {};
@@ -582,7 +595,15 @@ export function makeServer(state: State, port: number, token: string): http.Serv
       if (!id) return send(res, 400, { error: "bad dispatch id" });
       const message = str("message");
       if (!message.trim()) return send(res, 400, { error: "message is required" });
-      return acc("dispatch-send", id, ["--id", id, "--", message], () => ({ id }));
+      const model = str("model");
+      if (model.startsWith("-")) return send(res, 400, { error: "bad model" });
+      return acc("dispatch-send", id, ["--id", id, ...(model ? ["--model", model] : []), "--", message], () => ({ id }));
+    }
+    if (p === "/api/dispatch/isolate") {
+      const id = dispatchId();
+      if (!id) return send(res, 400, { error: "bad dispatch id" });
+      if (typeof body.isolated !== "boolean") return send(res, 400, { error: "isolated must be true or false" });
+      return acc("dispatch-isolate", id, ["--isolate", id, body.isolated ? "on" : "off"], () => ({ ok: true }));
     }
     if (p === "/api/dispatch/stop") {
       const id = dispatchId();

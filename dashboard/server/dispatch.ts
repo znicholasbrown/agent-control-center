@@ -1,6 +1,6 @@
 // The on-disk store for one dispatched chat: .state/dispatch/<id>/ holds
-// meta.json, turns.jsonl (one ChatItem per line), and turn.lock (present
-// while a turn runs).
+// meta.json, turns.jsonl (one ChatItem per line), turn.lock (present while a
+// turn runs), and isolated (present while the session gets no notes).
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -10,6 +10,10 @@ import { isDir, iso, mtime, now, parseTime, ValueError } from "./util.ts";
 export interface DispatchMeta {
   dispatch_id: string; agent: string; model: string | null; task: string; cwd: string;
   session_id: string | null; created_at: string;
+  // True: the turns of this dispatch get no notes about other sessions. Missing means false.
+  // The `isolated` file holds this switch; only old folders have it in meta.json.
+  // Views and the status page report the result of isIsolated here.
+  isolated?: boolean;
 }
 export interface Lock { pid: number; started: string; at: string }
 export interface DispatchView {
@@ -50,6 +54,31 @@ export function writeMeta(root: string, meta: DispatchMeta): void {
   const tmp = `${target}.tmp-${process.pid}`;
   fs.writeFileSync(tmp, JSON.stringify(meta, null, 2) + "\n");
   fs.renameSync(tmp, target);
+}
+
+/**
+ * True when the turns of the dispatch get no notes. The switch is its own
+ * file, so that `acc dispatch --isolate` and the runner, which writes the
+ * Codex thread id to meta.json, never write the same file.
+ */
+export function isIsolated(root: string, id: string, meta: DispatchMeta): boolean {
+  return fs.existsSync(file(root, id, "isolated")) || meta.isolated === true;
+}
+
+export function setIsolated(root: string, id: string, on: boolean): void {
+  const p = file(root, id, "isolated");
+  if (on) {
+    fs.writeFileSync(p, "");
+    return;
+  }
+  fs.rmSync(p, { force: true });
+  // An old folder keeps the switch in meta.json. Clearing it there can race
+  // with the runner, but only once per old folder.
+  const meta = readMeta(root, id);
+  if (meta && "isolated" in meta) {
+    const { isolated: _, ...rest } = meta;
+    writeMeta(root, rest);
+  }
 }
 
 export function appendItems(root: string, id: string, items: ChatItem[]): void {
@@ -239,8 +268,9 @@ export function closeStale(root: string, id: string): boolean {
 }
 
 export function viewDispatch(root: string, id: string): DispatchView | null {
-  const meta = readMeta(root, id);
-  if (!meta) return null;
+  const raw = readMeta(root, id);
+  if (!raw) return null;
+  const meta = { ...raw, isolated: isIsolated(root, id, raw) };
   const state = lockState(root, id);
   const items = readItems(root, id);
   const ends = items.filter((i): i is Extract<ChatItem, { type: "turn_end" }> => i.type === "turn_end");
@@ -270,9 +300,19 @@ function dispatchIds(root: string): string[] {
   return fs.readdirSync(base).filter((n) => ID_RE.test(n));
 }
 
+const newestFirst = (views: DispatchView[]) =>
+  views.sort((a, b) => (a.last_at < b.last_at ? 1 : a.last_at > b.last_at ? -1 : 0));
+
 export function listDispatches(root: string): DispatchView[] {
-  const views = dispatchIds(root).map((id) => viewDispatch(root, id)).filter((v): v is DispatchView => v !== null);
-  return views.sort((a, b) => (a.last_at < b.last_at ? 1 : a.last_at > b.last_at ? -1 : 0));
+  return newestFirst(dispatchIds(root).map((id) => viewDispatch(root, id)).filter((v): v is DispatchView => v !== null));
+}
+
+/** The dispatches of one task, newest activity first. Reads only meta.json of the other tasks' dispatches. */
+export function taskDispatches(root: string, task: string): DispatchView[] {
+  return newestFirst(dispatchIds(root)
+    .filter((id) => readMeta(root, id)?.task === task)
+    .map((id) => viewDispatch(root, id))
+    .filter((v): v is DispatchView => v !== null));
 }
 
 export function pruneDispatches(root: string, days: number): void {

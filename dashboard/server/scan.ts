@@ -847,7 +847,8 @@ export class Center {
       if (v.meta.session_id && !dispatches.has(v.meta.session_id)) dispatches.set(v.meta.session_id, v); // keep the newest
     }
     const dispatchState = (v: DispatchView) => (v.running ? "working" : v.failed ? "needs-you" : "waiting");
-    const dispatchField = (v: DispatchView) => ({ id: v.id, running: v.running, failed: v.failed, tokens: v.tokens });
+    const dispatchField = (v: DispatchView) => ({ id: v.id, running: v.running, failed: v.failed, tokens: v.tokens,
+      agent: v.meta.agent, isolated: v.meta.isolated === true });
     const where = (cwdRaw: string) => {
       const cwd = realpath(cwdRaw);
       const hit = wtPaths.find(([p]) => cwd === p || cwd.startsWith(p + path.sep));

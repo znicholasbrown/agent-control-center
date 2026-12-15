@@ -13,10 +13,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea"
 import { fetchState, sessions, taskById } from "@/lib/store"
 import { dispatchTaskId, open } from "@/lib/ui"
-import { findSession, newestDispatch, startDispatch } from "@/lib/dispatch"
+import { AGENTS, findSession, newestDispatch, startDispatch } from "@/lib/dispatch"
 import { plain } from "@/lib/format"
 
-const AGENTS = ["claude", "codex"]
 // How long to wait for the new session's row before saying where to find it.
 const APPEAR_MS = 20_000
 

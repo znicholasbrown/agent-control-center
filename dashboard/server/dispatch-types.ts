@@ -3,7 +3,9 @@
 export interface Tokens { input: number; output: number; cache_read: number }
 
 export type ChatItem =
-  | { type: "user"; text: string; at: string }
+  // model: the model the turn ran with (null: the harness default).
+  // note: the notes about other sessions that went to the agent before the text.
+  | { type: "user"; text: string; at: string; model?: string | null; note?: string }
   | { type: "agent"; text: string; at: string }
   | { type: "tool"; name: string; summary: string; at: string }
   | { type: "turn_end"; at: string; ok: boolean; exit_code: number | null; tokens: Tokens | null; error?: string }

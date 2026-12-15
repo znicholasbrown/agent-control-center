@@ -159,7 +159,7 @@ bin/wt-new <repo> <task-slug>
 |---|---|
 | `acc status` | Shows every task, worktree, session, and release (same as `bin/status`). |
 | `acc run <project>/<task> [--agent claude\|codex] [--model <model>] [--dry-run]` | Pulls the docs, starts the agent in the task's worktree with a prompt that points at the handoff, then pushes the docs when the agent exits. `--dry-run` prints the command and starts nothing. |
-| `acc dispatch <project>/<task> [--agent claude\|codex] [--model <model>] [--wait] [-- <message>]` | Starts a session without a terminal and prints its dispatch id. `acc dispatch --id <id> [--wait] [--] <message>` continues it. `acc dispatch --stop <id>` stops the running turn. |
+| `acc dispatch <project>/<task> [--agent claude\|codex] [--model <model>] [--wait] [-- <message>]` | Starts a session without a terminal and prints its dispatch id. `acc dispatch --id <id> [--model <model>] [--wait] [--] <message>` continues it; `--model` applies to that turn only. `acc dispatch --stop <id>` stops the running turn. `acc dispatch --isolate <id> on\|off` turns the notes about other sessions off or on. `acc dispatch --wait-idle <id> [--timeout <seconds>]` waits until no turn runs (default 300 s); it exits 1 on timeout. |
 | `acc sessions [--json] [--all]` | Lists agent sessions that have not ended, with the command that resumes each one. `--all` includes ended sessions. |
 | `acc dashboard` | Starts, stops, or inspects the status page. |
 | `acc wt new\|ls\|prune` | Creates, lists, or prunes worktrees. |
@@ -184,6 +184,19 @@ runs, errors, and token totals. If auto mode refuses an action, the
 agent ends its turn and asks you a question. Your reply continues the
 session. Codex dispatch needs the Codex hooks trusted once: run
 `/hooks` in Codex.
+
+A task can have dispatched sessions of more than one harness, and they
+can run turns at the same time. Each session has its own lock. Before
+each message, the control center adds a note to the prompt. The note
+lists the other sessions on the task that ran or ended turns since this
+session's last message, or that run a turn now, with the path to each
+chat log. The user item in `turns.jsonl` stores the note and the model
+of the turn. A session with `--isolate <id> on` gets no note.
+
+On the status page, each task has one chat for all its dispatched
+sessions, with a harness and model picker next to `Send` and a `Show`
+filter for one harness. Each session in the panel has a
+`Notes about other sessions` switch that turns its notes on or off.
 
 `bin/link.sh` also installs a global `acc` in
 `~/.config/agent-control-center/`. It links that file into

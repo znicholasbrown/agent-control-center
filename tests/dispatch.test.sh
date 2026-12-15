@@ -17,7 +17,11 @@ cp -R "$ROOT/bin/." "$C/bin/"
 cp -R "$ROOT/dashboard/server" "$C/dashboard/"
 echo "name=sandbox" >"$C/.control-center"
 printf -- '---\nname: Demo\nslug: demo\nstatus: active\nrepos: []\n---\n' >"$C/projects/demo/PROJECT.md"
-printf -- '---\nstatus: active\n---\nBody\n' >"$C/projects/demo/handoffs/t1.md"
+# One task per group of tests, so that the notes about other sessions on a
+# task only list the dispatches that the group means to list.
+for t in t1 nomsg cx model notes iso idle par stop cstop; do
+  printf -- '---\nstatus: active\n---\nBody\n' >"$C/projects/demo/handoffs/$t.md"
+done
 
 ACC="$C/bin/acc"
 FIX="$ROOT/tests/fixtures/dispatch"
@@ -45,6 +49,11 @@ fi
 [ -n "\${STUB_IGNORE_TERM-}" ] && trap '' TERM
 # STUB_BG: leave a background child that holds stdout open for that many seconds
 [ -n "\${STUB_BG-}" ] && sleep "\$STUB_BG" &
+# STUB_PRESLEEP: sleep that many seconds before any output
+if [ -n "\${STUB_PRESLEEP-}" ]; then
+  sleep "\$STUB_PRESLEEP" </dev/null >/dev/null 2>&1 &
+  wait \$!
+fi
 # STUB_EARLY: print that many fixture lines before the sleep
 early="\${STUB_EARLY:-0}"
 [ "\$early" -gt 0 ] && head -n "\$early" "\$fixture"
@@ -91,7 +100,8 @@ export HOME="$H"
 export PATH="$STUBS:$PATH"
 
 DEMO="$(cd "$C/projects/demo" && pwd -P)"
-PROMPT="Continue the control-center task demo/t1. Read $C/projects/demo/handoffs/t1.md first, then work from its Next steps."
+prompt_for() { echo "Continue the control-center task demo/$1. Read $C/projects/demo/handoffs/$1.md first, then work from its Next steps."; }
+PROMPT="$(prompt_for t1)"
 DD="$C/.state/dispatch"
 BUSY="acc: a turn is already running for this dispatch"
 TRUST="acc: Codex hooks are not trusted yet. Run /hooks in Codex once, then dispatch again."
@@ -134,7 +144,7 @@ check "harness runs in the project folder" '[ "$(jq -r .cwd "$STUB_LOG")" = "$DE
 check "env has ACC_MODE=dispatched and ACC_TASK" '[ "$(jq -r "[.mode,.task]|join(\",\")" "$STUB_LOG")" = "dispatched,demo/t1" ]'
 check "sync log is pull then push" '[ "$(cat "$TMP/sync.log")" = "$(printf "pull\npush")" ]'
 check "no lock remains" 'unlocked "$id"'
-check "message file is gone" '[ ! -e "$DD/$id/next-message.txt" ]'
+check "turn file is gone" '[ ! -e "$DD/$id/next-turn.json" ]'
 check "runner.log exists" '[ -f "$DD/$id/runner.log" ]'
 first="$id"
 
@@ -152,10 +162,10 @@ check "a message that starts with a dash follows --" '[ "$(jq -c ".argv[-2:]" "$
 
 # --- no message --------------------------------------------------------------------
 reset
-disp demo/t1 --wait
+disp demo/nomsg --wait
 check "no message: exit 0" '[ $rc = 0 ]'
 check "no message: user item is Started from the handoff" '[ "$(jq -r "select(.type==\"user\").text" "$DD/$id/turns.jsonl")" = "Started from the handoff" ]'
-check "no message: prompt is the task prompt only" '[ "$(jq -r ".argv[-1]" "$STUB_LOG")" = "$PROMPT" ]'
+check "no message: prompt is the task prompt only" '[ "$(jq -r ".argv[-1]" "$STUB_LOG")" = "$(prompt_for nomsg)" ]'
 
 # --- model --------------------------------------------------------------------------
 reset
@@ -164,10 +174,10 @@ check "--model goes before the prompt" '[ "$(jq -c ".argv[-4:-2]" "$STUB_LOG")" 
 
 # --- Codex -------------------------------------------------------------------------
 reset
-disp demo/t1 --agent codex --wait hello
+disp demo/cx --agent codex --wait hello
 check "codex first turn exits 0" '[ $rc = 0 ]'
 check "codex meta session_id is the thread id" '[ "$(jq -r .session_id "$DD/$id/meta.json")" = 01a2771f-5993-75b3-ace7-616e0f506fd2 ]'
-want="$(jq -nc --arg p "$PROMPT"$'\n\nhello' '["exec","--json","--approve-for-me","--",$p]')"
+want="$(jq -nc --arg p "$(prompt_for cx)"$'\n\nhello' '["exec","--json","--approve-for-me","--",$p]')"
 check "codex first-turn argv" '[ "$(jq -c .argv "$STUB_LOG")" = "$want" ]'
 check "codex items" '[ "$(types "$id")" = "user,agent,tool,agent,turn_end" ]'
 codex_id="$id"
@@ -235,7 +245,7 @@ check "the turn ends after the parent was killed" '[ -n "$kid" ] && jq -e "selec
 
 # --- stop -------------------------------------------------------------------------------
 reset
-STUB_SLEEP=5 disp demo/t1 hello
+STUB_SLEEP=5 disp demo/stop hello
 stop="$id"
 wait_for 5 '[ -s "$STUB_LOG" ]'
 "$ACC" dispatch --stop "$stop" 2>"$TMP/err"; rc=$?
@@ -273,7 +283,7 @@ check "that turn has all items and one ok turn_end" '[ "$(types "$bg")" = "user,
 
 # --- stop a Codex first turn after the thread id arrived -----------------------------------
 reset
-STUB_EARLY=1 STUB_SLEEP=5 disp demo/t1 --agent codex hello
+STUB_EARLY=1 STUB_SLEEP=5 disp demo/cstop --agent codex hello
 cstop="$id"
 wait_for 5 '[ "$(jq -r .session_id "$DD/$cstop/meta.json")" != null ]'
 "$ACC" dispatch --stop "$cstop" 2>"$TMP/err"; rc=$?
@@ -285,6 +295,24 @@ reset
 disp --id "$cstop" --wait more
 want='["exec","--json","--approve-for-me","resume","01a2771f-5993-75b3-ace7-616e0f506fd2","--","more"]'
 check "after a stopped Codex turn, --id resumes the thread" '[ $rc = 0 ] && [ "$(jq -c .argv "$STUB_LOG")" = "$want" ]'
+
+# --- --isolate during a Codex first turn is kept when the thread id arrives ------------------
+reset
+STUB_PRESLEEP=2 disp demo/iso --agent codex hello
+ciso="$id"
+"$ACC" dispatch --isolate "$ciso" on 2>"$TMP/err"; rc=$?
+check "--isolate while a turn runs exits 0" '[ $rc = 0 ]'
+wait_for 10 'unlocked "$ciso"'
+check "isolation set during a Codex first turn survives the thread id write" '[ -e "$DD/$ciso/isolated" ] && [ "$(jq -r .session_id "$DD/$ciso/meta.json")" = 01a2771f-5993-75b3-ace7-616e0f506fd2 ]'
+check "--isolate does not write meta.json" '[ "$(jq -r "has(\"isolated\")" "$DD/$ciso/meta.json")" = false ]'
+# --isolate while the runner writes the thread id: neither write may undo the other
+reset
+STUB_PRESLEEP=1 disp demo/iso --agent codex hello
+crace="$id"
+for _ in $(seq 1 15); do "$ACC" dispatch --isolate "$crace" on 2>/dev/null; "$ACC" dispatch --isolate "$crace" off 2>/dev/null; done
+"$ACC" dispatch --isolate "$crace" on 2>/dev/null
+wait_for 10 'unlocked "$crace"'
+check "many isolation changes during a Codex first turn keep the thread id" '[ "$(jq -r .session_id "$DD/$crace/meta.json")" = 01a2771f-5993-75b3-ace7-616e0f506fd2 ] && [ -e "$DD/$crace/isolated" ]'
 
 # --- failure ------------------------------------------------------------------------------
 reset
@@ -313,5 +341,122 @@ check "runner exception: --wait exits 1" '[ $rc = 1 ]'
 check "runner exception: the last item is a failed turn_end with the message" 'tail -1 "$DD/$first/turns.jsonl" | jq -e ".type == \"turn_end\" and .ok == false and .exit_code == null and .tokens == null and (.error | contains(\"options.cwd\"))" >/dev/null'
 check "runner exception: no stub ran" '[ ! -e "$STUB_LOG" ]'
 check "runner exception: lock released and pushed" 'unlocked "$first" && [ "$(tail -1 "$TMP/sync.log")" = push ]'
+
+# --- model per turn ---------------------------------------------------------------------------
+reset
+disp demo/model --model m1 --wait hi
+mid="$id"
+check "a start with --model runs that turn with the model" '[ "$(jq -c ".argv | index(\"--model\") as \$i | .[\$i:\$i+2]" "$STUB_LOG")" = "[\"--model\",\"m1\"]" ]'
+check "a start with --model records it on the first user item" '[ "$(jq -r "select(.type==\"user\").model" "$DD/$mid/turns.jsonl")" = m1 ]'
+check "a start with --model leaves meta.model null" '[ "$(jq -r .model "$DD/$mid/meta.json")" = null ]'
+reset
+disp --id "$mid" --model m2 --wait -- hi
+check "--id --model: exit 0" '[ $rc = 0 ]'
+check "--id --model m2 runs claude with --model m2" '[ "$(jq -c ".argv | index(\"--model\") as \$i | .[\$i:\$i+2]" "$STUB_LOG")" = "[\"--model\",\"m2\"]" ]'
+check "the user item records model m2" '[ "$(tail -n +1 "$DD/$mid/turns.jsonl" | jq -r "select(.type==\"user\").model" | tail -1)" = m2 ]'
+check "--model on --id does not change meta.model" '[ "$(jq -r .model "$DD/$mid/meta.json")" = null ]'
+reset
+disp --id "$mid" --wait again
+check "a later turn without --model uses the harness default, not the start model" '[ "$(jq -c ".argv | index(\"--model\")" "$STUB_LOG")" = null ]'
+check "that user item records model null" '[ "$(jq -r "select(.type==\"user\").model" "$DD/$mid/turns.jsonl" | tail -1)" = null ]'
+reset
+disp demo/model --agent codex --wait hi
+cmid="$id"
+check "a turn with no model records model null" '[ "$(jq -c "select(.type==\"user\") | has(\"model\"), .model" "$DD/$cmid/turns.jsonl" | paste -sd, -)" = "true,null" ]'
+reset
+disp --id "$cmid" --model m2 --wait more
+check "--id --model m2 runs codex with -m m2 before resume" '[ "$(jq -c ".argv[3:7]" "$STUB_LOG")" = "[\"-m\",\"m2\",\"resume\",\"01a2771f-5993-75b3-ace7-616e0f506fd2\"]" ]'
+
+# --- notes about other sessions -----------------------------------------------------------------
+NOTE_HEAD="Other sessions on this task:"
+NOTE_TAIL='Read a log when you need the detail. Before you edit files that a running session may also edit, wait for it with `acc dispatch --wait-idle <dispatch_id>`, or propose your changes in a stacked worktree (`bin/wt-new`).'
+note1() { printf '%s\n- %s session %s: %s. Chat log: %s\n%s' "$NOTE_HEAD" "$1" "$2" "$3" "$DD/$2/turns.jsonl" "$NOTE_TAIL"; }
+reset
+disp demo/notes --wait one
+na="$id"
+check "the first session on a task gets no note" '[ "$(jq -r ".argv[-1]" "$STUB_LOG")" = "$(prompt_for notes)"$'"'"'\n\none'"'"' ] && [ "$(jq -c "select(.type==\"user\") | has(\"note\")" "$DD/$na/turns.jsonl")" = false ]'
+reset
+disp demo/notes --agent codex --wait two
+nb="$id"
+want="$(note1 Claude "$na" "1 new turn since your last message")"
+check "a first turn puts the note between the task prompt and the message" '[ "$(jq -r ".argv[-1]" "$STUB_LOG")" = "$(prompt_for notes)"$'"'"'\n\n'"'"'"$want"$'"'"'\n\ntwo'"'"' ]'
+check "the first turn stores the note on the user item" '[ "$(jq -r "select(.type==\"user\").note" "$DD/$nb/turns.jsonl")" = "$want" ]'
+reset
+disp --id "$na" --wait three
+want="$(note1 Codex "$nb" "1 new turn since your last message")"
+check "a later turn sends the note before the message" '[ "$(jq -r ".argv[-1]" "$STUB_LOG")" = "$want"$'"'"'\n\nthree'"'"' ]'
+check "the later user item keeps the text and stores the note" '[ "$(jq -r "select(.type==\"user\") | [.text, .note] | @json" "$DD/$na/turns.jsonl" | tail -1)" = "$(jq -nc --arg n "$want" "[\"three\", \$n]")" ]'
+
+# --- isolate ----------------------------------------------------------------------------------
+reset
+disp demo/iso --wait one
+ia="$id"
+disp demo/iso --agent codex --wait two
+ib="$id"
+"$ACC" dispatch --isolate "$ia" on 2>"$TMP/err"; rc=$?
+check "--isolate on exits 0 and creates the isolated file" '[ $rc = 0 ] && [ -e "$DD/$ia/isolated" ]'
+reset
+disp --id "$ia" --wait three
+check "an isolated session gets no note" '[ "$(jq -r ".argv[-1]" "$STUB_LOG")" = three ] && [ "$(jq -c "select(.type==\"user\") | has(\"note\")" "$DD/$ia/turns.jsonl" | tail -1)" = false ]'
+"$ACC" dispatch --isolate "$ia" off 2>"$TMP/err"; rc=$?
+check "--isolate off exits 0 and removes the isolated file" '[ $rc = 0 ] && [ ! -e "$DD/$ia/isolated" ]'
+# an old folder: isolated true in meta.json still counts as on, and --isolate off clears it
+jq '.isolated = true' "$DD/$ia/meta.json" >"$TMP/meta.json" && mv "$TMP/meta.json" "$DD/$ia/meta.json"
+reset
+disp --id "$ia" --wait four
+check "isolated true in an old meta.json still sends no note" '[ "$(jq -r ".argv[-1]" "$STUB_LOG")" = four ]'
+"$ACC" dispatch --isolate "$ia" off 2>"$TMP/err"; offrc=$?
+disp --id "$ib" --wait between
+reset
+disp --id "$ia" --wait five
+check "--isolate off on an old folder turns the notes on" '[ $offrc = 0 ] && [ ! -e "$DD/$ia/isolated" ] && [ "$(jq -r "has(\"isolated\")" "$DD/$ia/meta.json")" = false ] && [ "$(jq -r ".argv[-1]" "$STUB_LOG")" != five ]'
+"$ACC" dispatch --isolate 00000000-0000-0000-0000-000000000000 on 2>"$TMP/err"; rc=$?
+check "--isolate an unknown id exits 2 with the no dispatch line" '[ $rc = 2 ] && [ "$(cat "$TMP/err")" = "acc: no dispatch 00000000-0000-0000-0000-000000000000" ]'
+"$ACC" dispatch --isolate "$ia" maybe 2>"$TMP/err"; rc=$?
+check "--isolate with another value exits 2 with the usage line" '[ $rc = 2 ] && grep -q "^usage: acc dispatch" "$TMP/err" && [ "$(wc -l <"$TMP/err" | tr -d " ")" = 1 ]'
+
+# --- wait-idle --------------------------------------------------------------------------------
+reset
+disp demo/idle --wait one
+idle="$id"
+t0="$(node -e 'console.log(Date.now())')"
+"$ACC" dispatch --wait-idle "$idle" 2>"$TMP/err"; rc=$?
+t1="$(node -e 'console.log(Date.now())')"
+check "--wait-idle on a free lock exits 0 at once" '[ $rc = 0 ] && [ $((t1 - t0)) -lt 1000 ]'
+dead="$(sh -c 'echo $$')"
+printf '{"pid":%s,"started":"Mon Jan  1 00:00:00 2024","at":"2026-01-01T00:00:00Z"}' "$dead" >"$DD/$idle/turn.lock"
+t0="$(node -e 'console.log(Date.now())')"
+"$ACC" dispatch --wait-idle "$idle" --timeout 5 2>"$TMP/err"; rc=$?
+t1="$(node -e 'console.log(Date.now())')"
+check "--wait-idle on a stale lock exits 0 at once" '[ $rc = 0 ] && [ $((t1 - t0)) -lt 1000 ]'
+rm -f "$DD/$idle/turn.lock"
+STUB_SLEEP=4 disp --id "$idle" two
+wait_for 5 '[ -s "$STUB_LOG" ]'
+"$ACC" dispatch --wait-idle "$idle" --timeout 1 2>"$TMP/err"; rc=$?
+check "--wait-idle times out with exit 1 and the line" '[ $rc = 1 ] && [ "$(cat "$TMP/err")" = "acc: the turn is still running after 1 s" ]'
+"$ACC" dispatch --wait-idle "$idle" --timeout 20 2>"$TMP/err"; rc=$?
+check "--wait-idle returns 0 when the turn ends" '[ $rc = 0 ] && unlocked "$idle"'
+"$ACC" dispatch --wait-idle 00000000-0000-0000-0000-000000000000 2>"$TMP/err"; rc=$?
+check "--wait-idle an unknown id exits 2" '[ $rc = 2 ] && [ "$(cat "$TMP/err")" = "acc: no dispatch 00000000-0000-0000-0000-000000000000" ]'
+"$ACC" dispatch --wait-idle "$idle" --timeout x 2>"$TMP/err"; rc=$?
+check "--wait-idle with a bad timeout exits 2 with usage" '[ $rc = 2 ] && grep -q "^usage: acc dispatch" "$TMP/err"'
+
+# --- two sessions of one task run at once -------------------------------------------------------
+reset
+disp demo/par --wait one
+pa="$id"
+disp demo/par --agent codex --wait two
+pb="$id"
+reset
+STUB_SLEEP=4 disp --id "$pa" three
+wait_for 5 '[ -s "$STUB_LOG" ]'
+reset
+disp --id "$pb" --wait four
+check "a turn on B runs while A runs a turn" '[ $rc = 0 ] && [ -e "$DD/$pa/turn.lock" ]'
+# A's first turn can fall in the same second as B's last message, and then
+# counts as new too, so this checks the end of A's line, not its count.
+got="$(jq -rs "map(select(.type==\"user\"))[-1].note" "$DD/$pb/turns.jsonl")"
+check "B's note says that A runs a turn now" '[ "$(wc -l <<<"$got" | tr -d " ")" = 3 ] && sed -n 2p <<<"$got" | grep -qxE -- "- Claude session $pa: [0-9]+ new turns? since your last message, running a turn now\. Chat log: $DD/$pa/turns\.jsonl"'
+wait_for 10 'unlocked "$pa"'
 
 exit $fail

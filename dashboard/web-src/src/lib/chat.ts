@@ -14,23 +14,29 @@ export interface ChatTurn {
   end: TurnEnd | "stopped" | null
 }
 
-/** stale: no turn runs, so a last turn without an end failed. */
-export function chatTurns(items: ChatItem[], stale: boolean): ChatTurn[] {
-  const turns: ChatTurn[] = []
-  const current = (): ChatTurn => {
-    if (!turns.length) turns.push({ user: "", agent: [], tools: [], end: null })
-    return turns[turns.length - 1]
+// The turns, each with the item that started it: its user message, or the
+// first item when the log starts without one.
+function grouped(items: ChatItem[], stale: boolean): { turn: ChatTurn; first: ChatItem }[] {
+  const out: { turn: ChatTurn; first: ChatItem }[] = []
+  const current = (i: ChatItem): ChatTurn => {
+    if (!out.length) out.push({ turn: { user: "", agent: [], tools: [], end: null }, first: i })
+    return out[out.length - 1].turn
   }
   for (const i of items) {
-    if (i.type === "user") turns.push({ user: i.text, agent: [], tools: [], end: null })
-    else if (i.type === "agent") current().agent.push(i.text)
-    else if (i.type === "tool") current().tools.push({ name: i.name, summary: i.summary })
-    else if (i.type === "stopped") current().end = "stopped"
-    else current().end = { ok: i.ok, error: i.error ?? null, tokens: i.tokens }
+    if (i.type === "user") out.push({ turn: { user: i.text, agent: [], tools: [], end: null }, first: i })
+    else if (i.type === "agent") current(i).agent.push(i.text)
+    else if (i.type === "tool") current(i).tools.push({ name: i.name, summary: i.summary })
+    else if (i.type === "stopped") current(i).end = "stopped"
+    else current(i).end = { ok: i.ok, error: i.error ?? null, tokens: i.tokens }
   }
-  const last = turns[turns.length - 1]
+  const last = out[out.length - 1]?.turn
   if (stale && last && last.end === null) last.end = { ok: false, error: STALE_ERROR, tokens: null }
-  return turns
+  return out
+}
+
+/** stale: no turn runs, so a last turn without an end failed. */
+export function chatTurns(items: ChatItem[], stale: boolean): ChatTurn[] {
+  return grouped(items, stale).map((g) => g.turn)
 }
 
 /**
@@ -82,4 +88,112 @@ export function logLoader<L>(fetchLog: (id: string) => Promise<L>, set: (log: L 
       }
     },
   }
+}
+
+/** One dispatch's chat, as GET /api/dispatch/log?task= lists it. */
+export interface SessionLog {
+  meta: { dispatch_id: string; agent: string; model: string | null; created_at: string; isolated?: boolean }
+  items: ChatItem[]
+  running: boolean
+  stale: boolean
+}
+
+/**
+ * A turn of a task's chat. ChatTurn.agent holds the reply texts, so the
+ * harness that ran the turn is `harness` ("claude" or "codex").
+ */
+export interface TaskTurn extends ChatTurn {
+  harness: string
+  dispatchId: string
+  /** The model the turn ran with; null: the harness default. */
+  model: string | null
+  /** The notes about other sessions that went to the agent; null: none. */
+  note: string | null
+  /** Stable across refetches: the dispatch id and the turn's number in its session. */
+  key: string
+}
+
+/**
+ * Every session's turns in the time order of their user messages. Each
+ * session fails its own open last turn when it runs no turn now.
+ */
+export function taskChat(sessions: SessionLog[]): TaskTurn[] {
+  const all: { turn: TaskTurn; at: string }[] = []
+  for (const s of sessions) {
+    for (const [n, { turn, first }] of grouped(s.items, s.stale || !s.running).entries()) {
+      const user = first.type === "user" ? first : null
+      all.push({
+        turn: {
+          ...turn, harness: s.meta.agent, dispatchId: s.meta.dispatch_id, model: user?.model ?? null, note: user?.note ?? null,
+          key: `${s.meta.dispatch_id}:${n}`,
+        },
+        at: first.at,
+      })
+    }
+  }
+  // A stable sort: turns at the same time keep the session order.
+  return all.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0)).map((x) => x.turn)
+}
+
+/** The turns the chat filter shows: "all", or one harness. */
+export function showTurns(turns: TaskTurn[], show: string): TaskTurn[] {
+  return show === "all" ? turns : turns.filter((t) => t.harness === show)
+}
+
+/** The newest dispatch id of that harness, or null. */
+export function targetSession(sessions: SessionLog[], agent: string): string | null {
+  let best: SessionLog["meta"] | null = null
+  for (const s of sessions) {
+    if (s.meta.agent === agent && (!best || s.meta.created_at >= best.created_at)) best = s.meta
+  }
+  return best?.dispatch_id ?? null
+}
+
+/**
+ * Where a message to that harness goes: the newest session of the harness,
+ * a new session when the task has none, or nowhere yet ("wait") until the
+ * task's chat has loaded. Without the loaded chat the page cannot tell
+ * whether a session exists, and a start would make a second one.
+ */
+export function sendPlan(sessions: SessionLog[], agent: string, loaded: boolean): { kind: "send"; id: string } | { kind: "start" } | { kind: "wait" } {
+  if (!loaded) return { kind: "wait" }
+  const id = targetSession(sessions, agent)
+  return id ? { kind: "send", id } : { kind: "start" }
+}
+
+/** The harness of the last turn, else claude. */
+export function defaultAgent(turns: { harness: string }[]): string {
+  return turns[turns.length - 1]?.harness ?? "claude"
+}
+
+/** The distinct models used with that harness on the task, newest first. */
+export function modelSuggestions(sessions: SessionLog[], agent: string): string[] {
+  const used: { model: string; at: string }[] = []
+  for (const s of sessions) {
+    if (s.meta.agent !== agent) continue
+    if (s.meta.model) used.push({ model: s.meta.model, at: s.meta.created_at })
+    for (const i of s.items) if (i.type === "user" && i.model) used.push({ model: i.model, at: i.at })
+  }
+  used.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0))
+  return [...new Set(used.map((u) => u.model))]
+}
+
+/** The harnesses a dispatch can run, in the order the page lists them. */
+export const AGENTS = ["claude", "codex"]
+
+/** The harness name the page shows. */
+export function agentLabel(agent: string): string {
+  return agent === "codex" ? "Codex" : agent === "claude" ? "Claude" : agent
+}
+
+/** A session's token counts, summed over its turns (as the server sums them). */
+export function sessionTokens(items: ChatItem[]): Tokens {
+  const t: Tokens = { input: 0, output: 0, cache_read: 0 }
+  for (const i of items) {
+    if (i.type !== "turn_end" || !i.tokens) continue
+    t.input += i.tokens.input
+    t.output += i.tokens.output
+    t.cache_read += i.tokens.cache_read
+  }
+  return t
 }

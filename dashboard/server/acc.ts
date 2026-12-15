@@ -9,12 +9,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { statusMain } from "./cli.ts";
 import {
-  appendItems, closeStale, createDispatch, type DispatchMeta, dispatchDir, lockState, pruneDispatches, readItems,
-  readLock, readMeta, releaseLock, takeLock, writeLock, writeMeta,
+  appendItems, closeStale, createDispatch, type DispatchMeta, dispatchDir, lockState, pruneDispatches,
+  readItems, readLock, readMeta, releaseLock, setIsolated, takeLock, taskDispatches, viewDispatch, writeLock, writeMeta,
 } from "./dispatch.ts";
 import type { ChatItem, Tokens } from "./dispatch-types.ts";
 import { codexHooksTrusted, HARNESSES, taskPrompt } from "./harness.ts";
 import { Center } from "./scan.ts";
+import { sessionNote } from "./session-note.ts";
 import { iso, now, parseFrontmatter } from "./util.ts";
 
 export interface AccCommand {
@@ -204,12 +205,15 @@ async function runMain(args: string[], root: string): Promise<number> {
 // writes the chat to .state/dispatch/<id>/. The status page runs these
 // commands and maps exit 2 with its stderr line to HTTP 409.
 
-const DISPATCH_USAGE = "usage: acc dispatch <project>/<task> [--agent claude|codex] [--model <model>] [--wait] [<message>]"
-  + " | --id <dispatch_id> [--wait] <message> | --stop <dispatch_id>";
+const DISPATCH_USAGE = "usage: acc dispatch <project>/<task> [--agent claude|codex] [--model <model>] [--wait] [--] [<message>]"
+  + " | --id <dispatch_id> [--model <model>] [--wait] [--] <message> | --stop <dispatch_id>"
+  + " | --isolate <dispatch_id> on|off | --wait-idle <dispatch_id> [--timeout <seconds>]";
 const BUSY = "acc: a turn is already running for this dispatch";
 const CODEX_UNTRUSTED = "acc: Codex hooks are not trusted yet. Run /hooks in Codex once, then dispatch again.";
 const STARTED_FROM_HANDOFF = "Started from the handoff";
-const MESSAGE_FILE = "next-message.txt";
+// The message and model of the next turn, from startTurn to the runner.
+const TURN_FILE = "next-turn.json";
+const WAIT_IDLE_SECONDS = 300;
 const STDERR_KEEP = 20;
 const DISPATCH_KEEP_DAYS = 30;
 // The runner waits this long for the parent to name it in the lock.
@@ -255,21 +259,40 @@ async function dispatchMain(args: string[], root: string): Promise<number> {
     if (rest || !a.startsWith("-")) positional.push(a);
     else if (a === "--") rest = true;
     else if (a === "--wait") wait = true;
-    else if (["--agent", "--model", "--id", "--stop", "--turn"].includes(a) && args[i + 1] !== undefined) {
+    else if (
+      ["--agent", "--model", "--id", "--stop", "--turn", "--isolate", "--wait-idle", "--timeout"].includes(a)
+      && args[i + 1] !== undefined
+    ) {
       opts[a.slice(2)] = args[++i];
     } else return errorLine(DISPATCH_USAGE);
   }
-  const has = (...keys: string[]) => keys.some((k) => k in opts);
+  // True when an option other than the named ones is present.
+  const other = (...allowed: string[]) => Object.keys(opts).some((k) => !allowed.includes(k));
   if (opts.turn !== undefined) {
-    if (has("agent", "model", "id", "stop") || wait || positional.length) return errorLine(DISPATCH_USAGE);
+    if (other("turn") || wait || positional.length) return errorLine(DISPATCH_USAGE);
     return turnMain(root, opts.turn);
   }
   if (opts.stop !== undefined) {
-    if (has("agent", "model", "id") || wait || positional.length) return errorLine(DISPATCH_USAGE);
+    if (other("stop") || wait || positional.length) return errorLine(DISPATCH_USAGE);
     return stopTurn(root, opts.stop);
   }
+  if (opts.isolate !== undefined) {
+    const value = positional[0];
+    if (other("isolate") || wait || positional.length !== 1 || (value !== "on" && value !== "off")) {
+      return errorLine(DISPATCH_USAGE);
+    }
+    if (!findDispatch(root, opts.isolate)) return errorLine(`acc: no dispatch ${opts.isolate}`);
+    setIsolated(root, opts.isolate, value === "on");
+    return 0;
+  }
+  if (opts["wait-idle"] !== undefined) {
+    const seconds = opts.timeout === undefined ? WAIT_IDLE_SECONDS : Number(opts.timeout);
+    if (other("wait-idle", "timeout") || wait || positional.length || !(seconds >= 0)) return errorLine(DISPATCH_USAGE);
+    return waitIdle(root, opts["wait-idle"], seconds);
+  }
+  if (opts.timeout !== undefined) return errorLine(DISPATCH_USAGE);
   if (opts.id !== undefined) {
-    if (has("agent", "model") || positional.length !== 1 || !positional[0]) return errorLine(DISPATCH_USAGE);
+    if (other("id", "model") || positional.length !== 1 || !positional[0]) return errorLine(DISPATCH_USAGE);
     const id = opts.id;
     const meta = findDispatch(root, id);
     if (!meta) return errorLine(`acc: no dispatch ${id}`);
@@ -280,7 +303,8 @@ async function dispatchMain(args: string[], root: string): Promise<number> {
       return errorLine(`acc: ${e.message}`);
     }
     if (lockState(root, id) === "running") return errorLine(BUSY);
-    return startTurn(root, id, positional[0], wait);
+    // meta.model is null except in folders from before the model became per turn.
+    return startTurn(root, id, positional[0], opts.model ?? meta.model, wait);
   }
   if (positional.length < 1 || positional.length > 2 || !TASK_RE.test(positional[0])) return errorLine(DISPATCH_USAGE);
   const t = resolveTask(root, positional[0]);
@@ -290,15 +314,16 @@ async function dispatchMain(args: string[], root: string): Promise<number> {
   if (codexRefused(agent)) return errorLine(CODEX_UNTRUSTED);
   const id = crypto.randomUUID();
   createDispatch(root, {
-    dispatch_id: id, agent, model: opts.model ?? null, task: `${t.project}/${t.task}`, cwd: t.cwd,
+    // The model applies to this first turn only; its user item records it.
+    dispatch_id: id, agent, model: null, task: `${t.project}/${t.task}`, cwd: t.cwd,
     // Claude takes the session id we give it; Codex names its thread in the stream.
     session_id: agent === "claude" ? id : null, created_at: stamp(),
   });
-  return startTurn(root, id, positional[1] ?? "", wait);
+  return startTurn(root, id, positional[1] ?? "", opts.model ?? null, wait);
 }
 
 /** Lock the dispatch, start the detached runner, and print the id. */
-async function startTurn(root: string, id: string, message: string, wait: boolean): Promise<number> {
+async function startTurn(root: string, id: string, message: string, model: string | null, wait: boolean): Promise<number> {
   let took: boolean;
   try {
     took = takeLock(root, id, process.pid);
@@ -308,7 +333,7 @@ async function startTurn(root: string, id: string, message: string, wait: boolea
   if (!took) return errorLine(BUSY);
   const dir = dispatchDir(root, id);
   const before = readItems(root, id).length;
-  fs.writeFileSync(path.join(dir, MESSAGE_FILE), message);
+  fs.writeFileSync(path.join(dir, TURN_FILE), JSON.stringify({ message, model }));
   const log = fs.openSync(path.join(dir, "runner.log"), "a");
   let child: ChildProcess;
   try {
@@ -348,6 +373,17 @@ async function startTurn(root: string, id: string, message: string, wait: boolea
   const ends = readItems(root, id).slice(before).filter((i) => i.type === "turn_end");
   const last = ends[ends.length - 1];
   return last && last.type === "turn_end" && last.ok ? 0 : 1;
+}
+
+/** Wait until no turn runs on the dispatch. A stale lock counts as idle. */
+async function waitIdle(root: string, id: string, seconds: number): Promise<number> {
+  if (!findDispatch(root, id)) return errorLine(`acc: no dispatch ${id}`);
+  const deadline = Date.now() + seconds * 1000;
+  while (lockState(root, id) === "running") {
+    if (Date.now() >= deadline) return errorLine(`acc: the turn is still running after ${seconds} s`, 1);
+    await sleep(WAIT_POLL_MS);
+  }
+  return 0;
 }
 
 function stopTurn(root: string, id: string): number {
@@ -399,6 +435,16 @@ function killGroup(pid: number, signal: NodeJS.Signals): boolean {
   }
 }
 
+const joinParts = (...parts: (string | null)[]) => parts.filter(Boolean).join("\n\n");
+
+/** The note about the other sessions on this dispatch's task, or null. */
+function buildNote(root: string, id: string): string | null {
+  const self = viewDispatch(root, id);
+  if (!self || self.meta.isolated) return null;
+  const others = taskDispatches(root, self.meta.task).filter((v) => v.id !== id);
+  return sessionNote(self, others, (d) => readItems(root, d), (d) => path.join(dispatchDir(root, d), "turns.jsonl"));
+}
+
 /** The runner: one turn of the harness, written to the dispatch folder. */
 async function turnMain(root: string, id: string): Promise<number> {
   const meta = findDispatch(root, id);
@@ -426,14 +472,17 @@ async function turnMain(root: string, id: string): Promise<number> {
   while (readLock(root, id)?.pid !== process.pid && Date.now() < deadline) await sleep(20);
   if (readLock(root, id)?.pid !== process.pid) writeLock(root, id, process.pid);
   try {
-    const msgFile = path.join(dispatchDir(root, id), MESSAGE_FILE);
+    const turnFile = path.join(dispatchDir(root, id), TURN_FILE);
     let message = "";
+    let model = meta.model;
     try {
-      message = fs.readFileSync(msgFile, "utf8");
+      const next = JSON.parse(fs.readFileSync(turnFile, "utf8"));
+      if (typeof next?.message === "string") message = next.message;
+      if (typeof next?.model === "string" || next?.model === null) model = next.model;
     } catch {
-      // no message file: the turn starts from the handoff
+      // no turn file: the turn starts from the handoff with the dispatch's model
     }
-    fs.rmSync(msgFile, { force: true });
+    fs.rmSync(turnFile, { force: true });
     try {
       pruneDispatches(root, DISPATCH_KEEP_DAYS);
     } catch (e: any) {
@@ -448,7 +497,18 @@ async function turnMain(root: string, id: string): Promise<number> {
     const first = meta.agent === "claude"
       ? !readItems(root, id).some((i) => i.type === "user")
       : meta.session_id === null;
-    appendItems(root, id, [{ type: "user", text: message || STARTED_FROM_HANDOFF, at: stamp() }]);
+    // Built after the pull, before this turn's user item, so that "since your
+    // last message" counts from the previous message of this session.
+    let note: string | null = null;
+    try {
+      note = buildNote(root, id);
+    } catch (e: any) {
+      // A note is help for the agent, not a condition for the turn.
+      process.stderr.write(`acc: cannot build the notes about other sessions: ${e?.message ?? e}\n`);
+    }
+    const user: ChatItem = { type: "user", text: message || STARTED_FROM_HANDOFF, at: stamp(), model };
+    if (note) user.note = note;
+    appendItems(root, id, [user]);
     const harness = HARNESSES[meta.agent];
     if (!harness) {
       appendItems(root, id, [{
@@ -461,9 +521,9 @@ async function turnMain(root: string, id: string): Promise<number> {
       const [project, task] = meta.task.split("/");
       const handoff = path.join(root, "projects", project, "handoffs", `${task}.md`);
       const prompt = taskPrompt(project, task, handoff);
-      argv = harness.firstTurn(message ? `${prompt}\n\n${message}` : prompt, meta.model, id);
+      argv = harness.firstTurn(joinParts(prompt, note, message), model, id);
     } else {
-      argv = harness.nextTurn(meta.session_id as string, message, meta.model);
+      argv = harness.nextTurn(meta.session_id as string, joinParts(note, message), model);
     }
     if (stopping) {
       appendItems(root, id, [{ type: "stopped", at: stamp() }]);
@@ -513,7 +573,9 @@ async function turnMain(root: string, id: string): Promise<number> {
         appendItems(root, id, u.items.map((i) => ({ ...i, at: stamp() }) as ChatItem));
         if (u.sessionId && meta.session_id === null) {
           meta.session_id = u.sessionId;
-          writeMeta(root, meta);
+          // Write a fresh copy: an old folder's isolation may have changed since this turn began.
+          const fresh = readMeta(root, id);
+          if (fresh) writeMeta(root, { ...fresh, session_id: u.sessionId });
         }
         if (u.tokens) tokens = u.tokens;
         if (u.error) error = u.error;
@@ -573,7 +635,8 @@ export const COMMANDS: AccCommand[] = [
   { name: "run", summary: "Start an agent on a task: run <project>/<task> [--agent claude|codex] [--model m] [--dry-run]", run: runMain },
   {
     name: "dispatch",
-    summary: "Run a task without a terminal: dispatch <project>/<task> [--agent a] [--model m] [message], or --id <id> <message>",
+    summary: "Run a task without a terminal: dispatch <project>/<task> [--agent a] [--model m] [message],"
+      + " --id <id> [--model m] <message>, --isolate <id> on|off, --wait-idle <id>",
     run: dispatchMain,
   },
   { name: "sessions", summary: "List agent sessions that have not ended (--all, --json)", run: sessionsMain },
