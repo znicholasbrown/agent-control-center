@@ -22,6 +22,7 @@ import ConfirmDialog from "@/components/app/ConfirmDialog.vue"
 import DetailSheet from "@/components/app/DetailSheet.vue"
 import ShortcutsDialog from "@/components/app/ShortcutsDialog.vue"
 import NewProjectDialog from "@/components/app/NewProjectDialog.vue"
+import DispatchDialog from "@/components/app/DispatchDialog.vue"
 import SelectionBar from "@/components/app/SelectionBar.vue"
 import PageTitle from "@/components/app/PageTitle.vue"
 import CenterFavicon from "@/components/app/CenterFavicon.vue"
@@ -166,6 +167,7 @@ const openPalette = () => { paletteOpen.value = true }
     <CommandPalette />
     <ShortcutsDialog />
     <NewProjectDialog />
+    <DispatchDialog />
     <CenterFavicon />
     <Toaster position="bottom-center" rich-colors />
   </TooltipProvider>

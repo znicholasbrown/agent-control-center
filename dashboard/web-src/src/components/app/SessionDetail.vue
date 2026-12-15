@@ -7,9 +7,15 @@
 // The messages come from the context file the session hook saves for
 // summaries (/api/session/context); without one, the prompts and the agent's
 // last reply stand in.
+// A dispatched session (one the page started without a terminal) shows its
+// chat instead (/api/dispatch/log): a note on how it runs, then each turn
+// (your message, its tool steps folded, the agent's reply, and an error line
+// for a failed turn), a working line with Stop while a turn runs, and a reply
+// box. Its side column adds the token totals.
 import { computed, ref, watch } from "vue"
-import { Bell, Bot, ChevronDown, ChevronUp, Copy, FolderGit2, Hourglass, MessageSquare, Play, Trash2 } from "@lucide/vue"
+import { Bell, Bot, ChevronDown, ChevronRight, ChevronUp, CircleX, Copy, FolderGit2, Hourglass, Info, MessageSquare, Play, Send, Square, Trash2 } from "@lucide/vue"
 import { Button } from "@/components/ui/button"
+import { Textarea } from "@/components/ui/textarea"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import IconTip from "./IconTip.vue"
 import ProjectLink from "./ProjectLink.vue"
@@ -24,7 +30,8 @@ import { renderMarkdown } from "@/lib/markdown"
 import { getJSON, taskById, worktreeById } from "@/lib/store"
 import { copy, removeSessions } from "@/lib/actions"
 import { itemTo } from "@/lib/ui"
-import type { Session } from "@/lib/types"
+import { chatTurns, fetchLog, sendMessage, stopTurn } from "@/lib/dispatch"
+import type { DispatchLog, Session } from "@/lib/types"
 
 const props = defineProps<{ session: Session }>()
 const s = computed(() => props.session)
@@ -42,8 +49,28 @@ const savedAt = ref<string | null>(null)
 const open = ref(new Set<number>())
 const LONG = 600
 
+const dispatch = computed(() => s.value.dispatch ?? null)
+const log = ref<DispatchLog | null>(null)
+let logSeq = 0   // only the newest log response applies
+async function loadLog(did: string) {
+  const seq = ++logSeq
+  try {
+    const l = await fetchLog(did)
+    if (seq === logSeq) log.value = l
+  } catch {
+    if (seq === logSeq) log.value = null
+  }
+}
+
 // Refetch when the session changes, or when it records something new.
-watch(() => [s.value.id, s.value.last_activity], async ([id]) => {
+watch(() => [s.value.id, s.value.last_activity, dispatch.value?.id, dispatch.value?.running], async ([id, , did]) => {
+  if (did) {
+    messages.value = null
+    savedAt.value = null
+    await loadLog(did as string)
+    return
+  }
+  log.value = null
   try {
     const r = await getJSON<{ messages: Msg[]; at: string }>(`/api/session/context?id=${encodeURIComponent(id as string)}`)
     messages.value = r.messages
@@ -74,22 +101,94 @@ const all = computed<Msg[]>(() => {
   if (s.value.last_message) out.push({ who: "agent", text: s.value.last_message })
   return out
 })
+// What the conversation lists: messages, and for a dispatched chat also its
+// note, the folded tool steps, and how each turn ended.
+type Entry =
+  | { kind: "msg"; who: "user" | "agent"; text: string }
+  | { kind: "note" }
+  | { kind: "steps"; tools: { name: string; summary: string }[] }
+  | { kind: "failed"; error: string | null }
+  | { kind: "stopped" }
+const NOTE = "This session runs without a terminal. Each message you send starts one turn."
+const NOTE_TIP = "The agent runs in auto mode. If auto mode refuses an action, the agent ends its turn and asks you here. Your reply continues the session."
+const entries = computed<Entry[]>(() => {
+  if (!dispatch.value) return all.value.map((m) => ({ kind: "msg" as const, ...m }))
+  const out: Entry[] = [{ kind: "note" }]
+  for (const t of chatTurns(log.value?.items ?? [], log.value?.stale ?? false)) {
+    if (t.user) out.push({ kind: "msg", who: "user", text: t.user })
+    if (t.tools.length) out.push({ kind: "steps", tools: t.tools })
+    if (t.agent.length) out.push({ kind: "msg", who: "agent", text: t.agent.join("\n\n") })
+    if (t.end === "stopped") out.push({ kind: "stopped" })
+    else if (t.end && !t.end.ok) out.push({ kind: "failed", error: t.end.error })
+  }
+  return out
+})
+
 // The latest exchange first in view: the last few messages, the rest folded above.
+// A dispatched chat shows every turn.
 const RECENT = 4
 const earlier = ref(false)
 watch(() => s.value.id, () => { earlier.value = false })
-const hidden = computed(() => Math.max(0, all.value.length - RECENT))
-const shown = computed(() => (earlier.value ? all.value : all.value.slice(hidden.value)))
+const hidden = computed(() => (dispatch.value ? 0 : Math.max(0, entries.value.length - RECENT)))
+const shown = computed(() => (earlier.value ? entries.value : entries.value.slice(hidden.value)))
 const offset = computed(() => (earlier.value ? 0 : hidden.value))
 const toggle = (i: number) => { const n = new Set(open.value); if (n.has(i)) n.delete(i); else n.add(i); open.value = n }
 const html = (t: string) => renderMarkdown(t).html
+
+// The dispatched chat's turn: running, since when, and the reply box.
+const running = computed(() => !!(log.value?.running || dispatch.value?.running))
+const turnStart = computed(() => [...(log.value?.items ?? [])].reverse().find((i) => i.type === "user")?.at ?? null)
+const reply = ref("")
+const sending = ref(false)
+const chatError = ref<string | null>(null)
+watch(() => s.value.id, () => { reply.value = ""; chatError.value = null })
+async function send() {
+  const did = dispatch.value?.id
+  const text = reply.value
+  if (!did || !text.trim() || running.value || sending.value) return
+  sending.value = true
+  chatError.value = null
+  try {
+    await sendMessage(did, text)
+    reply.value = ""
+    await loadLog(did)
+  } catch (e) {
+    chatError.value = (e as Error).message
+  } finally {
+    sending.value = false
+  }
+}
+// Enter sends; Shift+Enter (or Enter while an input method composes) adds a line.
+function onEnter(e: KeyboardEvent) {
+  if (e.shiftKey || e.isComposing) return
+  e.preventDefault()
+  void send()
+}
+const stopping = ref(false)
+async function stop() {
+  const did = dispatch.value?.id
+  if (!did) return
+  stopping.value = true
+  chatError.value = null
+  try {
+    await stopTurn(did)
+    await loadLog(did)
+  } catch (e) {
+    chatError.value = (e as Error).message
+  } finally {
+    stopping.value = false
+  }
+}
+const count = (n: number) => n.toLocaleString()
 </script>
 
 <template>
   <div class="@container px-6 pt-5 pb-10">
     <div class="grid gap-8 @3xl:grid-cols-[minmax(0,1fr)_17rem]">
       <div class="flex min-w-0 flex-col gap-6">
-        <!-- What the session needs, or what it is doing now. -->
+        <!-- What the session needs, or what it is doing now. A dispatched
+             chat shows its running turn under the conversation instead. -->
+        <template v-if="!(dispatch && running)">
         <section v-if="waiting" class="flex flex-col gap-3 rounded-lg border border-state-cleanup-foreground/30 bg-state-cleanup/5 p-5">
           <div class="flex items-start gap-3">
             <Bell class="mt-1 size-5 shrink-0 text-state-cleanup-foreground" aria-hidden="true" />
@@ -119,11 +218,12 @@ const html = (t: string) => renderMarkdown(t).html
           <span v-if="s.ended_at" class="text-muted-foreground">{{ ago(s.ended_at) }}<template v-if="END_REASON[s.end_reason ?? '']">, {{ END_REASON[s.end_reason ?? ''] }}</template></span>
           <span v-else class="text-muted-foreground">{{ ago(s.last_activity) }}</span>
         </section>
+        </template>
 
-        <!-- The recent conversation. -->
-        <section v-if="all.length" aria-labelledby="session-messages-h" class="flex flex-col gap-3">
+        <!-- The recent conversation, or the dispatched chat. -->
+        <section v-if="entries.length" aria-labelledby="session-messages-h" class="flex flex-col gap-3">
           <h3 id="session-messages-h" class="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-            Recent messages
+            {{ dispatch ? "Chat" : "Recent messages" }}
             <span v-if="savedAt" class="font-normal" :title="when(savedAt)">{{ ago(savedAt) }}</span>
           </h3>
           <ol class="flex flex-col gap-3">
@@ -131,7 +231,29 @@ const html = (t: string) => renderMarkdown(t).html
               <button type="button" class="inline-flex items-center gap-1 rounded-sm text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                 @click="earlier = true"><ChevronUp class="size-3.5" aria-hidden="true" />Show {{ plural(hidden, "earlier message") }}</button>
             </li>
-            <li v-for="(m, j) in shown" :key="j + offset" class="flex gap-2.5" :class="m.who === 'user' && 'justify-end'">
+            <template v-for="(m, j) in shown" :key="j + offset">
+            <li v-if="m.kind === 'note'" class="flex items-start gap-2 rounded-lg border border-dashed px-3.5 py-2.5 text-sm text-muted-foreground">
+              <IconTip :icon="Info" :label="NOTE_TIP" icon-class="size-4" class="mt-0.5 shrink-0" />
+              <span>{{ NOTE }}</span>
+            </li>
+            <li v-else-if="m.kind === 'steps'" class="pl-6.5">
+              <button type="button" :aria-expanded="open.has(j + offset)"
+                class="inline-flex items-center gap-1 rounded-sm text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                @click="toggle(j + offset)">
+                <component :is="open.has(j + offset) ? ChevronDown : ChevronRight" class="size-3.5" aria-hidden="true" />{{ plural(m.tools.length, "step") }}
+              </button>
+              <ul v-if="open.has(j + offset)" class="mt-1.5 flex flex-col gap-0.5 border-l pl-3 font-mono text-xs text-muted-foreground">
+                <li v-for="(t, k) in m.tools" :key="k" class="[overflow-wrap:anywhere]"><span class="text-foreground">{{ t.name }}</span> {{ t.summary }}</li>
+              </ul>
+            </li>
+            <li v-else-if="m.kind === 'failed'" class="flex flex-col gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3.5 text-sm">
+              <p class="flex items-center gap-2 font-medium text-destructive"><CircleX class="size-4 shrink-0" aria-hidden="true" />The turn failed</p>
+              <pre v-if="m.error" class="max-h-60 overflow-y-auto font-mono text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{{ m.error }}</pre>
+            </li>
+            <li v-else-if="m.kind === 'stopped'" class="flex items-center gap-2 pl-6.5 text-xs text-muted-foreground">
+              <Square class="size-3.5" aria-hidden="true" />You stopped this turn
+            </li>
+            <li v-else class="flex gap-2.5" :class="m.who === 'user' && 'justify-end'">
               <IconTip v-if="m.who === 'agent'" :icon="Bot" label="Agent" icon-class="size-4" class="mt-2 shrink-0 self-start text-muted-foreground" />
               <div class="min-w-0" :class="m.who === 'user' ? 'max-w-[85%] rounded-2xl rounded-br-md bg-muted px-3.5 py-2.5' : 'flex-1'">
                 <div v-if="m.who === 'agent'" class="prose-handoff text-sm [overflow-wrap:anywhere]" :class="m.text.length > LONG && !open.has(j + offset) && 'line-clamp-[10]'" v-html="html(m.text)" />
@@ -143,7 +265,22 @@ const html = (t: string) => renderMarkdown(t).html
                 </button>
               </div>
             </li>
+            </template>
           </ol>
+          <!-- The running turn, and the reply box. -->
+          <div v-if="dispatch && running" class="flex items-center gap-3 rounded-lg border border-state-active-foreground/30 px-3.5 py-2.5 text-sm" aria-live="polite">
+            <WorkingRing class="size-4" />
+            <span class="font-medium text-state-active-foreground">Working</span>
+            <span v-if="turnStart" class="tabular-nums text-muted-foreground">{{ elapsed(turnStart, clock) }}</span>
+            <Button size="sm" variant="outline" class="ml-auto" :disabled="stopping" @click="stop"><Square />Stop</Button>
+          </div>
+          <form v-if="dispatch" class="flex flex-col gap-2" @submit.prevent="send">
+            <Textarea v-model="reply" rows="2" aria-label="Your message" :disabled="running || sending" @keydown.enter="onEnter" />
+            <div class="flex items-start gap-3">
+              <p v-if="chatError" class="min-w-0 text-sm text-destructive [overflow-wrap:anywhere]" role="alert">{{ chatError }}</p>
+              <Button type="submit" size="sm" class="ml-auto shrink-0" :disabled="running || sending || !reply.trim()"><Send />Send</Button>
+            </div>
+          </form>
         </section>
       </div>
 
@@ -174,6 +311,12 @@ const html = (t: string) => renderMarkdown(t).html
           <div class="flex flex-col gap-2">
             <dt class="text-xs font-medium text-muted-foreground">How much</dt>
             <dd>{{ plural(s.turns || 0, "turn") }}<template v-if="s.compactions">, {{ plural(s.compactions, "compaction") }}</template></dd>
+          </div>
+          <div v-if="dispatch" class="flex flex-col gap-1">
+            <dt class="text-xs font-medium text-muted-foreground">Tokens</dt>
+            <dd class="tabular-nums">{{ count(dispatch.tokens.input) }} input</dd>
+            <dd class="tabular-nums">{{ count(dispatch.tokens.output) }} output</dd>
+            <dd class="tabular-nums">{{ count(dispatch.tokens.cache_read) }} cache read</dd>
           </div>
           <div v-if="s.resume" class="flex flex-col gap-2">
             <dt class="text-xs font-medium text-muted-foreground">Resume</dt>

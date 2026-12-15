@@ -17,7 +17,8 @@ import { END_REASON, SESSION, ago, lastEvent, plural, typed } from "@/lib/format
 import { getJSON, repoOf, sessions, worktreeById } from "@/lib/store"
 import { copy, setTaskStatus } from "@/lib/actions"
 import { renderMarkdown } from "@/lib/markdown"
-import { BUCKET_ICON, STATUS_ICON } from "@/lib/icons"
+import { ACTION_ICON, BUCKET_ICON, STATUS_ICON } from "@/lib/icons"
+import { dispatchTaskId } from "@/lib/ui"
 import type { Session, Task, Worktree } from "@/lib/types"
 import { sessionNeeds } from "@/lib/sessions"
 
@@ -172,6 +173,7 @@ function startSplit(e: PointerEvent) {
         </template>
         <template #actions>
           <Button v-if="latestSession?.resume" variant="outline" size="sm" class="bg-background" :title="`From the session active ${ago(latestSession.last_activity)}`" @click="copy(latestSession.resume)"><Copy />Copy session resume command</Button>
+          <Button v-if="task.task" variant="outline" size="sm" class="bg-background" @click="dispatchTaskId = task.id"><component :is="ACTION_ICON.dispatch" />Dispatch</Button>
         </template>
       </WorktreeFacts>
       <template v-else>
@@ -184,8 +186,9 @@ function startSplit(e: PointerEvent) {
           </template>
           <template v-if="last"><dt>Updated</dt><dd class="min-w-0">{{ ago(last.at) }} <span class="text-muted-foreground">({{ last.what.toLowerCase() }})</span></dd></template>
         </dl>
-        <div v-if="latestSession?.resume" class="flex flex-col items-start gap-2">
-          <Button variant="outline" size="sm" class="bg-background" :title="`From the session active ${ago(latestSession.last_activity)}`" @click="copy(latestSession.resume)"><Copy />Copy session resume command</Button>
+        <div v-if="latestSession?.resume || task.task" class="flex flex-col items-start gap-2">
+          <Button v-if="latestSession?.resume" variant="outline" size="sm" class="bg-background" :title="`From the session active ${ago(latestSession.last_activity)}`" @click="copy(latestSession.resume)"><Copy />Copy session resume command</Button>
+          <Button v-if="task.task" variant="outline" size="sm" class="bg-background" @click="dispatchTaskId = task.id"><component :is="ACTION_ICON.dispatch" />Dispatch</Button>
         </div>
       </template>
     </aside>

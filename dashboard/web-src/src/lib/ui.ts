@@ -244,3 +244,5 @@ export function confirm(req: ConfirmRequest): Promise<{ ok: boolean; checked: st
 export const paletteOpen = ref(false)
 export const shortcutsOpen = ref(false)
 export const newProjectOpen = ref(false)
+/** The task id ("project/task") the Dispatch dialog is open for. */
+export const dispatchTaskId = ref<string | null>(null)
