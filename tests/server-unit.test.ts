@@ -1289,6 +1289,16 @@ test("resolveProjectPath refuses dot-dot, symlinks to another project, and write
   assert.equal(resolveProjectPath(root, "../other", "projects/other/secret.md", false), null);
 });
 
+test("resolveProjectPath refuses case variants of main, code, and .git on a write", () => {
+  const { root } = filesCenter();
+  const w = (rel: string) => resolveProjectPath(root, "demo", rel, true);
+  assert.equal(w("projects/demo/code/r/MAIN/f.md"), null);
+  assert.equal(w("projects/demo/CODE/r/main/f.md"), null);
+  assert.equal(w("projects/demo/code/r/t1/.GIT/config"), null);
+  assert.equal(w("projects/demo/code/r/t1/.git/config"), null);
+  assert.equal(fs.readFileSync(path.join(root, "projects/demo/code/r/main/f.md"), "utf8"), "main file");
+});
+
 test("recentFiles keeps the newest action per path, newest first, inside the project", () => {
   const { root, wt } = filesCenter();
   const chat = createChat(root, "demo", "c");
@@ -1321,5 +1331,7 @@ test("projectDocs, searchFiles, and chatWorktrees follow the attached tasks", ()
   assert.deepEqual(searchFiles(root, chat, "WIDGET"), ["projects/demo/code/r/t1/src/Widget.vue"]);
   assert.ok(searchFiles(root, chat, "t1").includes("projects/demo/handoffs/t1.md"));
   assert.equal(searchFiles(root, chat, "").length <= 50, true);
+  fs.writeFileSync(path.join(root, "projects/demo/code/r/t1/src/Fresh.vue"), "new");
+  assert.deepEqual(searchFiles(root, chat, "fresh"), ["projects/demo/code/r/t1/src/Fresh.vue"]);
   assert.deepEqual(chatWorktrees(root, chat), [{ id: "demo/r/t1", path: "projects/demo/code/r/t1", dirty: 2 }]);
 });

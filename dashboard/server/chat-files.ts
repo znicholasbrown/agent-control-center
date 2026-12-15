@@ -20,7 +20,7 @@ const inside = (dir: string, f: string) => f === dir || f.startsWith(dir + path.
 function projectDir(root: string, project: string): string | null {
   if (!SLUG.test(project)) return null;
   try {
-    return fs.realpathSync(path.join(root, "projects", project));
+    return fs.realpathSync.native(path.join(root, "projects", project));
   } catch {
     return null;
   }
@@ -40,7 +40,8 @@ export function resolveProjectPath(root: string, project: string, rel: string, f
   if (!proj) return null;
   let real: string;
   try {
-    real = fs.realpathSync(path.join(root, ...parts));
+    // native: on a case-insensitive disk it returns the on-disk letter case
+    real = fs.realpathSync.native(path.join(root, ...parts));
   } catch {
     return null;
   }
@@ -48,8 +49,9 @@ export function resolveProjectPath(root: string, project: string, rel: string, f
   if (!isFile(real)) return null;
   if (forWrite) {
     const within = path.relative(proj, real).split(path.sep);
-    if (within[0] === "code" && within[2] === "main") return null;
-    if (within.includes(".git")) return null;
+    const lower = within.map((x) => x.toLowerCase());
+    if (lower[0] === "code" && lower[2] === "main") return null;
+    if (lower.includes(".git")) return null;
   }
   return real;
 }
@@ -144,7 +146,7 @@ function worktreeDirs(root: string, chat: ChatMeta): { dir: string; rel: string;
     const dir = path.join(root, "projects", project, key);
     let real: string;
     try {
-      real = fs.realpathSync(dir);
+      real = fs.realpathSync.native(dir);
     } catch {
       continue;
     }
@@ -160,11 +162,12 @@ function worktreeDirs(root: string, chat: ChatMeta): { dir: string; rel: string;
 export function chatWorktrees(root: string, chat: ChatMeta): ChatWorktree[] {
   return worktreeDirs(root, chat).map(({ dir, rel, id }) => {
     const status = git(dir, ["status", "--porcelain"]);
-    return { id, path: rel, dirty: status ? status.split("\n").filter(Boolean).length : 0 };
+    // Like the status page: untracked files are not counted.
+    return { id, path: rel, dirty: status ? status.split("\n").filter((l) => l && !l.startsWith("??")).length : 0 };
   });
 }
 
-/** Case-insensitive substring match on the tracked files of each attached worktree, plus the project docs. */
+/** Case-insensitive substring match on the files (tracked and new) of each attached worktree, plus the project docs. */
 export function searchFiles(root: string, chat: ChatMeta, q: string): string[] {
   const needle = q.toLowerCase();
   const out: string[] = [];
@@ -174,7 +177,7 @@ export function searchFiles(root: string, chat: ChatMeta, q: string): string[] {
   const prefix = `projects/${chat.project}/`;
   for (const d of projectDocs(root, chat)) add(d, d.slice(prefix.length));
   for (const wt of worktreeDirs(root, chat)) {
-    const listed = git(wt.dir, ["ls-files"]);
+    const listed = git(wt.dir, ["ls-files", "--cached", "--others", "--exclude-standard"]);
     if (listed === null) continue;
     for (const f of listed.split("\n")) if (f) add(`${wt.rel}/${f}`, f);
   }
