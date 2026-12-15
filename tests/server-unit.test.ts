@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -12,6 +13,9 @@ import {
 } from "../dashboard/server/dispatch.ts";
 import type { DispatchMeta, DispatchView } from "../dashboard/server/dispatch.ts";
 import type { ChatItem } from "../dashboard/server/dispatch-types.ts";
+import {
+  attachedTasks, chatDir, createChat, listChats, migrateDispatches, readChat, updateChat,
+} from "../dashboard/server/chat.ts";
 import { HARNESSES } from "../dashboard/server/harness.ts";
 import { Center } from "../dashboard/server/scan.ts";
 import { readSessionRecord } from "../dashboard/server/session-record.ts";
@@ -1022,4 +1026,66 @@ test("sessionNote: new turns imply the ended turns, and the parts keep their ord
   const running = viewFor(ID_B, "codex", "2026-12-15T10:03:00+00:00", { running: true });
   assert.equal(noteFor(items, self, [running])?.split("\n")[1],
     `- Codex session ${ID_B}: 2 new turns since your last message, running a turn now. Chat log: ${logOf(ID_B)}`);
+});
+
+test("createChat then readChat round-trips", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "acc-chat-"));
+  const m = createChat(root, "demo", "First chat");
+  assert.match(m.chat_id, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(readChat(root, m.chat_id), m);
+  assert.equal(m.project, "demo");
+  assert.equal(m.title, "First chat");
+  assert.deepEqual(m.events, []);
+  assert.deepEqual(listChats(root).map((c) => c.chat_id), [m.chat_id]);
+  assert.equal(readChat(root, "00000000-0000-0000-0000-000000000000"), null);
+});
+
+test("attachedTasks replays attach, detach, re-attach in order", () => {
+  const ev = (type: "attach" | "detach", task: string, at: string) => ({ type, task, by: "user", at });
+  const m = {
+    chat_id: "x", project: "demo", title: "t", created_at: "2026-01-01T00:00:00Z",
+    events: [
+      ev("attach", "demo/a", "1"), ev("attach", "demo/b", "2"), ev("detach", "demo/a", "3"), ev("attach", "demo/a", "4"),
+    ],
+  };
+  assert.deepEqual(attachedTasks(m).map((t) => [t.task, t.at]), [["demo/b", "2"], ["demo/a", "4"]]);
+});
+
+test("updateChat from two processes keeps both changes", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "acc-chat-"));
+  const m = createChat(root, "demo", "t");
+  const mod = path.join(ROOT, "dashboard", "server", "chat.ts");
+  const code = `import(${JSON.stringify(mod)}).then(({ updateChat }) => { for (let i = 0; i < 20; i++) ` +
+    `updateChat(${JSON.stringify(root)}, ${JSON.stringify(m.chat_id)}, (c) => { c.events.push({ type: "attach", task: "demo/t" + i, by: "user", at: "x" }); }); });`;
+  const run = () => new Promise<number | null>((res) => spawn("node", ["-e", code], { stdio: "inherit" }).on("close", res));
+  assert.deepEqual(await Promise.all([run(), run()]), [0, 0]);
+  assert.equal(readChat(root, m.chat_id)!.events.length, 40);
+});
+
+test("migrateDispatches makes one chat per task and is idempotent", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "acc-chat-"));
+  const ids = [
+    ["11111111-1111-1111-1111-111111111111", "demo/a", "2026-01-02T00:00:00Z"],
+    ["22222222-2222-2222-2222-222222222222", "demo/a", "2026-01-01T00:00:00Z"],
+    ["33333333-3333-3333-3333-333333333333", "demo/b", "2026-01-03T00:00:00Z"],
+  ];
+  for (const [id, task, at] of ids) {
+    createDispatch(root, { dispatch_id: id, agent: "claude", model: null, task, cwd: root, session_id: null, created_at: at });
+  }
+  assert.equal(migrateDispatches(root), 2);
+  assert.equal(migrateDispatches(root), 0);
+  const a1 = readMeta(root, ids[0][0])!.chat_id;
+  assert.ok(a1);
+  assert.equal(readMeta(root, ids[1][0])!.chat_id, a1);
+  assert.notEqual(readMeta(root, ids[2][0])!.chat_id, a1);
+  const chat = readChat(root, a1!)!;
+  assert.equal(chat.project, "demo");
+  assert.equal(chat.title, "a");
+  assert.equal(chat.created_at, "2026-01-01T00:00:00Z");
+  assert.deepEqual(chat.events, [{ type: "attach", task: "demo/a", by: "user", at: "2026-01-01T00:00:00Z" }]);
+  assert.equal(listChats(root).length, 2);
+});
+
+test("chatDir rejects a bad id", () => {
+  assert.throws(() => chatDir("/x", "../x"), /bad chat id/);
 });

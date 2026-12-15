@@ -27,7 +27,7 @@ export function sessionNote(
   const since = mine.length ? mine[mine.length - 1].at : null;
   const lines: string[] = [];
   const sorted = others
-    .filter((o) => o.id !== self.id && o.meta.task === self.meta.task)
+    .filter((o) => o.id !== self.id && self.meta.task !== undefined && o.meta.task === self.meta.task)
     .sort((a, b) => (a.last_at < b.last_at ? 1 : a.last_at > b.last_at ? -1 : 0));
   for (const o of sorted) {
     const theirs = items(o.id);

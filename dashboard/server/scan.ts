@@ -912,7 +912,7 @@ export class Center {
       if (named.has(id)) continue;
       const { wt, project } = where(v.meta.cwd);
       out.push({
-        id, agent: v.meta.agent, mode: "dispatched", task: v.meta.task,
+        id, agent: v.meta.agent, mode: "dispatched", task: v.meta.task ?? null,
         state: dispatchState(v), cwd: v.meta.cwd, project,
         worktree_id: wt ? wt.id : null,
         started_at: v.meta.created_at, last_activity: v.last_at, ended_at: null,

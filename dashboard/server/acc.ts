@@ -440,7 +440,7 @@ const joinParts = (...parts: (string | null)[]) => parts.filter(Boolean).join("\
 /** The note about the other sessions on this dispatch's task, or null. */
 function buildNote(root: string, id: string): string | null {
   const self = viewDispatch(root, id);
-  if (!self || self.meta.isolated) return null;
+  if (!self || self.meta.isolated || !self.meta.task) return null;
   const others = taskDispatches(root, self.meta.task).filter((v) => v.id !== id);
   return sessionNote(self, others, (d) => readItems(root, d), (d) => path.join(dispatchDir(root, d), "turns.jsonl"));
 }
@@ -518,6 +518,8 @@ async function turnMain(root: string, id: string): Promise<number> {
     }
     let argv: string[];
     if (first) {
+      // A dispatch without a task has no handoff to start from; later work gives it a chat prompt.
+      if (!meta.task) return 0;
       const [project, task] = meta.task.split("/");
       const handoff = path.join(root, "projects", project, "handoffs", `${task}.md`);
       const prompt = taskPrompt(project, task, handoff);

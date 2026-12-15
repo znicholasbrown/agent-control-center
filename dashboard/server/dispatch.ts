@@ -8,7 +8,10 @@ import type { ChatItem, Tokens } from "./dispatch-types.ts";
 import { isDir, iso, mtime, now, parseTime, ValueError } from "./util.ts";
 
 export interface DispatchMeta {
-  dispatch_id: string; agent: string; model: string | null; task: string; cwd: string;
+  dispatch_id: string; agent: string; model: string | null; cwd: string;
+  // project/task. Missing on a dispatch that belongs to a chat only.
+  task?: string;
+  chat_id?: string;
   session_id: string | null; created_at: string;
   // True: the turns of this dispatch get no notes about other sessions. Missing means false.
   // The `isolated` file holds this switch; only old folders have it in meta.json.
@@ -192,8 +195,8 @@ function sleepSync(ms: number): void {
  * it is one step across processes. A guard older than GUARD_BREAK_SECONDS
  * belongs to a holder that died, and the next caller may break it.
  */
-function withGuard<T>(root: string, id: string, fn: () => T): T {
-  const g = file(root, id, "turn.guard");
+export function withGuard<T>(dir: string, what: string, fn: () => T, name = "turn.guard"): T {
+  const g = path.join(dir, name);
   const deadline = now() + GUARD_WAIT_SECONDS;
   for (;;) {
     try {
@@ -203,7 +206,7 @@ function withGuard<T>(root: string, id: string, fn: () => T): T {
       if (e.code !== "EEXIST") throw e;
       const at = mtime(g);
       if (at !== null && now() - at > GUARD_BREAK_SECONDS) fs.rmSync(g, { force: true });
-      else if (now() > deadline) throw new Error(`the guard for dispatch ${id} stays held`);
+      else if (now() > deadline) throw new Error(`the guard for ${what} stays held`);
       else sleepSync(5);
     }
   }
@@ -220,7 +223,7 @@ function withGuard<T>(root: string, id: string, fn: () => T): T {
  */
 export function takeLock(root: string, id: string, pid: number): boolean {
   const p = file(root, id, "turn.lock");
-  return withGuard(root, id, () => {
+  return withGuard(dispatchDir(root, id), `dispatch ${id}`, () => {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const fd = fs.openSync(p, "wx");
@@ -257,7 +260,7 @@ export function releaseLock(root: string, id: string, pid: number): void {
 
 /** End a turn whose runner died: record the failure and remove the lock. True if it did. */
 export function closeStale(root: string, id: string): boolean {
-  return withGuard(root, id, () => {
+  return withGuard(dispatchDir(root, id), `dispatch ${id}`, () => {
     if (lockState(root, id) !== "stale") return false;
     appendItems(root, id, [{
       type: "turn_end", at: iso(now()) as string, ok: false, exit_code: null, tokens: null, error: STALE_TURN_ERROR,
@@ -294,7 +297,7 @@ export function viewDispatch(root: string, id: string): DispatchView | null {
   };
 }
 
-function dispatchIds(root: string): string[] {
+export function dispatchIds(root: string): string[] {
   const base = path.join(root, ".state", "dispatch");
   if (!isDir(base)) return [];
   return fs.readdirSync(base).filter((n) => ID_RE.test(n));
@@ -309,8 +312,17 @@ export function listDispatches(root: string): DispatchView[] {
 
 /** The dispatches of one task, newest activity first. Reads only meta.json of the other tasks' dispatches. */
 export function taskDispatches(root: string, task: string): DispatchView[] {
+  if (!task) return [];
   return newestFirst(dispatchIds(root)
     .filter((id) => readMeta(root, id)?.task === task)
+    .map((id) => viewDispatch(root, id))
+    .filter((v): v is DispatchView => v !== null));
+}
+
+/** The dispatches of one chat, newest activity first. */
+export function chatDispatches(root: string, chatId: string): DispatchView[] {
+  return newestFirst(dispatchIds(root)
+    .filter((id) => readMeta(root, id)?.chat_id === chatId)
     .map((id) => viewDispatch(root, id))
     .filter((v): v is DispatchView => v !== null));
 }
