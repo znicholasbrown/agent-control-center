@@ -111,25 +111,61 @@ function lockText(pid: number): string {
   return JSON.stringify(lock);
 }
 
+const GUARD_WAIT_SECONDS = 3;
+const GUARD_BREAK_SECONDS = 5;
+
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/**
+ * Run fn while holding turn.guard, so that checking a lock and then changing
+ * it is one step across processes. A guard older than GUARD_BREAK_SECONDS
+ * belongs to a holder that died, and the next caller may break it.
+ */
+function withGuard<T>(root: string, id: string, fn: () => T): T {
+  const g = file(root, id, "turn.guard");
+  const deadline = now() + GUARD_WAIT_SECONDS;
+  for (;;) {
+    try {
+      fs.closeSync(fs.openSync(g, "wx"));
+      break;
+    } catch (e: any) {
+      if (e.code !== "EEXIST") throw e;
+      const at = mtime(g);
+      if (at !== null && now() - at > GUARD_BREAK_SECONDS) fs.rmSync(g, { force: true });
+      else if (now() > deadline) throw new Error(`the guard for dispatch ${id} stays held`);
+      else sleepSync(5);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    fs.rmSync(g, { force: true });
+  }
+}
+
 /** Take the turn lock. False when a turn is running. A stale lock is replaced. */
 export function takeLock(root: string, id: string, pid: number): boolean {
   const p = file(root, id, "turn.lock");
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const fd = fs.openSync(p, "wx");
+  return withGuard(root, id, () => {
+    for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        fs.writeSync(fd, lockText(pid));
-      } finally {
-        fs.closeSync(fd);
+        const fd = fs.openSync(p, "wx");
+        try {
+          fs.writeSync(fd, lockText(pid));
+        } finally {
+          fs.closeSync(fd);
+        }
+        return true;
+      } catch (e: any) {
+        if (e.code !== "EEXIST") throw e;
+        if (lockState(root, id) !== "stale") return false;
+        fs.rmSync(p, { force: true });
       }
-      return true;
-    } catch (e: any) {
-      if (e.code !== "EEXIST") throw e;
-      if (lockState(root, id) !== "stale") return false;
-      fs.rmSync(p, { force: true });
     }
-  }
-  return false;
+    return false;
+  });
 }
 
 /** Replace the lock content, for example to name the harness pid after the spawn. */
@@ -146,12 +182,14 @@ export function releaseLock(root: string, id: string, pid: number): void {
 
 /** End a turn whose runner died: record the failure and remove the lock. True if it did. */
 export function closeStale(root: string, id: string): boolean {
-  if (lockState(root, id) !== "stale") return false;
-  appendItems(root, id, [{
-    type: "turn_end", at: iso(now()) as string, ok: false, exit_code: null, tokens: null, error: STALE_TURN_ERROR,
-  }]);
-  fs.rmSync(file(root, id, "turn.lock"), { force: true });
-  return true;
+  return withGuard(root, id, () => {
+    if (lockState(root, id) !== "stale") return false;
+    appendItems(root, id, [{
+      type: "turn_end", at: iso(now()) as string, ok: false, exit_code: null, tokens: null, error: STALE_TURN_ERROR,
+    }]);
+    fs.rmSync(file(root, id, "turn.lock"), { force: true });
+    return true;
+  });
 }
 
 export function viewDispatch(root: string, id: string): DispatchView | null {

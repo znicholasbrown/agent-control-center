@@ -1,7 +1,7 @@
 // Unit tests for the pure functions of dashboard/server.
 // Run: tests/server-unit.test.sh (node --test tests/server-unit.test.ts)
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
@@ -690,5 +690,75 @@ test("pruneDispatches removes old folders and keeps fresh ones", () => {
     pruneDispatches(root, 30);
     assert.equal(fs.existsSync(dispatchDir(root, ID_A)), false);
     assert.equal(fs.existsSync(dispatchDir(root, ID_B)), true);
+  });
+});
+
+// Run `fn` in two node processes at the same moment against one dispatch folder.
+// Each prints its result as JSON, then stays alive briefly so a lock naming it stays live.
+async function raceTwo(root: string, call: string): Promise<unknown[]> {
+  const script = path.join(root, "race.ts");
+  fs.writeFileSync(script, [
+    `import { takeLock, closeStale } from ${JSON.stringify(path.join(ROOT, "dashboard/server/dispatch.ts"))};`,
+    `const [root, id, at] = process.argv.slice(2);`,
+    `while (Date.now() < Number(at)) {}`,
+    `const r = ${call};`,
+    `console.log(JSON.stringify(r));`,
+    `setTimeout(() => {}, 700);`,
+  ].join("\n"));
+  const at = String(Date.now() + 600);
+  const run = () => new Promise<unknown>((resolve, reject) => {
+    const c = spawn("node", [script, root, ID_A, at], { stdio: ["ignore", "pipe", "inherit"] });
+    let out = "";
+    c.stdout.on("data", (d) => (out += d));
+    c.on("error", reject);
+    c.on("close", () => resolve(JSON.parse(out)));
+  });
+  return Promise.all([run(), run()]);
+}
+
+test("two processes racing for a stale lock: exactly one takeLock wins", async () => {
+  const tmp = path.join(ROOT, ".tmp");
+  fs.mkdirSync(tmp, { recursive: true });
+  const root = fs.mkdtempSync(path.join(tmp, "dispatch-"));
+  try {
+    createDispatch(root, metaFor(ID_A));
+    fs.writeFileSync(path.join(dispatchDir(root, ID_A), "turn.lock"),
+      JSON.stringify({ pid: deadPid(), started: "old", at: "t" }));
+    const results = await raceTwo(root, "takeLock(root, id, process.pid)");
+    assert.deepEqual([...results].sort(), [false, true]);
+    assert.equal(fs.existsSync(path.join(dispatchDir(root, ID_A), "turn.guard")), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("two processes racing to close a stale turn: exactly one turn_end", async () => {
+  const tmp = path.join(ROOT, ".tmp");
+  fs.mkdirSync(tmp, { recursive: true });
+  const root = fs.mkdtempSync(path.join(tmp, "dispatch-"));
+  try {
+    createDispatch(root, metaFor(ID_A));
+    fs.writeFileSync(path.join(dispatchDir(root, ID_A), "turn.lock"),
+      JSON.stringify({ pid: deadPid(), started: "old", at: "t" }));
+    const results = await raceTwo(root, "closeStale(root, id)");
+    assert.deepEqual([...results].sort(), [false, true]);
+    assert.equal(readItems(root, ID_A).filter((i) => i.type === "turn_end").length, 1);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("closeStale leaves a live lock alone, and an old guard from a dead holder is broken", () => {
+  withStore((root) => {
+    createDispatch(root, metaFor(ID_A));
+    takeLock(root, ID_A, process.pid);
+    assert.equal(closeStale(root, ID_A), false);
+    assert.equal(lockState(root, ID_A), "running");
+    releaseLock(root, ID_A, process.pid);
+    const g = path.join(dispatchDir(root, ID_A), "turn.guard");
+    fs.writeFileSync(g, "");
+    const old = new Date(Date.now() - 60000);
+    fs.utimesSync(g, old, old);
+    assert.equal(takeLock(root, ID_A, process.pid), true);
   });
 });
