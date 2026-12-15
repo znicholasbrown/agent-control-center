@@ -7,7 +7,8 @@ export type ToolAction = "read" | "edit";
 export type ChatItem =
   // model: the model the turn ran with (null: the harness default).
   // note: the notes about other sessions that went to the agent before the text.
-  | { type: "user"; text: string; at: string; model?: string | null; note?: string }
+  // chat_events: how many of the chat's events this turn's prompt or note covered.
+  | { type: "user"; text: string; at: string; model?: string | null; note?: string; chat_events?: number }
   | { type: "agent"; text: string; at: string }
   // paths and action: the files a Read or edit tool touched (other tools have neither).
   | { type: "tool"; name: string; summary: string; at: string; paths?: string[]; action?: ToolAction }
