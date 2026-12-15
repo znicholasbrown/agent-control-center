@@ -573,7 +573,9 @@ async function turnMain(root: string, id: string): Promise<number> {
         appendItems(root, id, u.items.map((i) => ({ ...i, at: stamp() }) as ChatItem));
         if (u.sessionId && meta.session_id === null) {
           meta.session_id = u.sessionId;
-          writeMeta(root, meta);
+          // Write a fresh copy: `--isolate` may have changed the file since this turn began.
+          const fresh = readMeta(root, id);
+          if (fresh) writeMeta(root, { ...fresh, session_id: u.sessionId });
         }
         if (u.tokens) tokens = u.tokens;
         if (u.error) error = u.error;

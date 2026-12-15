@@ -49,6 +49,11 @@ fi
 [ -n "\${STUB_IGNORE_TERM-}" ] && trap '' TERM
 # STUB_BG: leave a background child that holds stdout open for that many seconds
 [ -n "\${STUB_BG-}" ] && sleep "\$STUB_BG" &
+# STUB_PRESLEEP: sleep that many seconds before any output
+if [ -n "\${STUB_PRESLEEP-}" ]; then
+  sleep "\$STUB_PRESLEEP" </dev/null >/dev/null 2>&1 &
+  wait \$!
+fi
 # STUB_EARLY: print that many fixture lines before the sleep
 early="\${STUB_EARLY:-0}"
 [ "\$early" -gt 0 ] && head -n "\$early" "\$fixture"
@@ -290,6 +295,15 @@ reset
 disp --id "$cstop" --wait more
 want='["exec","--json","--approve-for-me","resume","01a2771f-5993-75b3-ace7-616e0f506fd2","--","more"]'
 check "after a stopped Codex turn, --id resumes the thread" '[ $rc = 0 ] && [ "$(jq -c .argv "$STUB_LOG")" = "$want" ]'
+
+# --- --isolate during a Codex first turn is kept when the thread id arrives ------------------
+reset
+STUB_PRESLEEP=2 disp demo/iso --agent codex hello
+ciso="$id"
+"$ACC" dispatch --isolate "$ciso" on 2>"$TMP/err"; rc=$?
+check "--isolate while a turn runs exits 0" '[ $rc = 0 ]'
+wait_for 10 'unlocked "$ciso"'
+check "isolation set during a Codex first turn survives the thread id write" '[ "$(jq -r .isolated "$DD/$ciso/meta.json")" = true ] && [ "$(jq -r .session_id "$DD/$ciso/meta.json")" = 01a2771f-5993-75b3-ace7-616e0f506fd2 ]'
 
 # --- failure ------------------------------------------------------------------------------
 reset
