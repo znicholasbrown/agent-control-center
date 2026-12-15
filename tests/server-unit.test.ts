@@ -1,9 +1,11 @@
 // Unit tests for the pure functions of dashboard/server.
 // Run: tests/server-unit.test.sh (node --test tests/server-unit.test.ts)
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { HARNESSES } from "../dashboard/server/harness.ts";
 import { Center } from "../dashboard/server/scan.ts";
 import { readSessionRecord } from "../dashboard/server/session-record.ts";
 import {
@@ -422,4 +424,91 @@ test("readSessionRecord rejects junk", () => {
 test("readSessionRecord takes the id from the file name when missing", () => {
   assert.equal(readSessionRecord({ cwd: "/w" }, "from-file")!.session_id, "from-file");
   assert.equal(readSessionRecord({ version: 1, agent: "codex" }, "from-file")!.session_id, "from-file");
+});
+
+function fixtureLines(name: string): string[] {
+  return fs.readFileSync(path.join(ROOT, "tests/fixtures/dispatch", name), "utf8").split("\n").filter(Boolean);
+}
+
+function parseAll(harness: string, name: string) {
+  const h = HARNESSES[harness];
+  const items: unknown[] = [];
+  let sessionId: string | undefined;
+  let tokens: unknown;
+  for (const l of fixtureLines(name)) {
+    const u = h.parseLine(l);
+    items.push(...u.items);
+    sessionId = u.sessionId ?? sessionId;
+    tokens = u.tokens ?? tokens;
+  }
+  return { items, sessionId, tokens };
+}
+
+test("turn commands match the documented argv", () => {
+  const c = HARNESSES.claude;
+  assert.deepEqual(c.firstTurn("hi", null, "d1"),
+    ["claude", "-p", "--session-id", "d1", "--permission-mode", "auto", "--output-format", "stream-json", "--verbose", "hi"]);
+  assert.deepEqual(c.firstTurn("hi", "m", "d1"),
+    ["claude", "-p", "--session-id", "d1", "--permission-mode", "auto", "--output-format", "stream-json", "--verbose", "--model", "m", "hi"]);
+  assert.deepEqual(c.nextTurn("s1", "more", null),
+    ["claude", "-p", "--resume", "s1", "--permission-mode", "auto", "--output-format", "stream-json", "--verbose", "more"]);
+  assert.deepEqual(c.nextTurn("s1", "more", "m"),
+    ["claude", "-p", "--resume", "s1", "--permission-mode", "auto", "--output-format", "stream-json", "--verbose", "--model", "m", "more"]);
+  const x = HARNESSES.codex;
+  assert.deepEqual(x.firstTurn("hi", null, "d1"), ["codex", "exec", "--json", "--approve-for-me", "hi"]);
+  assert.deepEqual(x.firstTurn("hi", "m", "d1"), ["codex", "exec", "--json", "--approve-for-me", "-m", "m", "hi"]);
+  assert.deepEqual(x.nextTurn("s1", "more", null), ["codex", "exec", "--json", "--approve-for-me", "resume", "s1", "more"]);
+  assert.deepEqual(x.nextTurn("s1", "more", "m"), ["codex", "exec", "--json", "--approve-for-me", "-m", "m", "resume", "s1", "more"]);
+});
+
+test("claude parser reads the recorded turn", () => {
+  const r = parseAll("claude", "claude-turn.jsonl");
+  assert.equal(r.sessionId, "baedc373-3de0-4990-83d3-bcd699566a7b");
+  assert.deepEqual(r.items, [
+    { type: "tool", name: "Bash", summary: "echo sample-ok" },
+    { type: "agent", text: "The command ran and printed `sample-ok`." },
+  ]);
+  assert.deepEqual(r.tokens, { input: 4 + 44386, output: 95, cache_read: 67891 });
+});
+
+test("claude parser reports an error result and summarizes tools", () => {
+  const h = HARNESSES.claude;
+  assert.equal(h.parseLine(JSON.stringify({ type: "result", is_error: true, result: "Boom" })).error, "Boom");
+  const tool = (input: unknown) => (h.parseLine(JSON.stringify({
+    type: "assistant", message: { content: [{ type: "tool_use", name: "T", input }] },
+  })).items[0] as { summary: string }).summary;
+  assert.equal(tool({ file_path: "/a/b", pattern: "x" }), "/a/b");
+  assert.equal(tool({ pattern: "x*" }), "x*");
+  assert.equal(tool({ n: 1, other: "first" }), "first");
+  assert.equal(tool({ n: 1 }), "");
+  assert.equal(tool({ command: "a\nb" }), "a");
+  assert.equal(tool({ command: "x".repeat(300) }).length, 120);
+});
+
+test("codex parser reads the recorded turns", () => {
+  const r = parseAll("codex", "codex-turn.jsonl");
+  assert.equal(r.sessionId, "01a2771f-5993-75b3-ace7-616e0f506fd2");
+  assert.deepEqual(r.items, [
+    { type: "agent", text: "I\u2019ll run the command." },
+    { type: "tool", name: "Shell", summary: "echo sample-ok" },
+    { type: "agent", text: "The command printed `sample-ok`." },
+  ]);
+  assert.deepEqual(r.tokens, { input: 34318 - 22329, output: 47, cache_read: 22329 });
+  assert.equal(parseAll("codex", "codex-resume.jsonl").items.length, 3);
+});
+
+test("codex parser handles failures, started items, and other item types", () => {
+  const h = HARNESSES.codex;
+  assert.equal(h.parseLine(JSON.stringify({ type: "turn.failed", error: { message: "nope" } })).error, "nope");
+  assert.equal(h.parseLine(JSON.stringify({ type: "error", message: "bad" })).error, "bad");
+  assert.deepEqual(h.parseLine(JSON.stringify({ type: "item.started", item: { type: "command_execution", command: "ls" } })).items, []);
+  assert.deepEqual(h.parseLine(JSON.stringify({
+    type: "item.completed", item: { type: "file_change", changes: [{ path: "a.ts" }, { path: "b.ts" }] },
+  })).items, [{ type: "tool", name: "Edit", summary: "a.ts, b.ts" }]);
+  assert.deepEqual(h.parseLine(JSON.stringify({ type: "item.completed", item: { type: "web_search" } })).items,
+    [{ type: "tool", name: "web_search", summary: "" }]);
+});
+
+test("parsers ignore lines that are not JSON", () => {
+  for (const h of Object.values(HARNESSES)) assert.deepEqual(h.parseLine("not json"), { items: [] });
 });

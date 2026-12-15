@@ -1,0 +1,17 @@
+// Shared types for dispatched chat turns: the stored chat items and the
+// updates that a harness stream parser returns for one output line.
+export interface Tokens { input: number; output: number; cache_read: number }
+
+export type ChatItem =
+  | { type: "user"; text: string; at: string }
+  | { type: "agent"; text: string; at: string }
+  | { type: "tool"; name: string; summary: string; at: string }
+  | { type: "turn_end"; at: string; ok: boolean; exit_code: number | null; tokens: Tokens | null; error?: string }
+  | { type: "stopped"; at: string };
+
+// An item a parser finds in the stream. The caller adds the time.
+export type ParsedItem =
+  | { type: "agent"; text: string }
+  | { type: "tool"; name: string; summary: string };
+
+export interface StreamUpdate { items: ParsedItem[]; sessionId?: string; tokens?: Tokens; error?: string }

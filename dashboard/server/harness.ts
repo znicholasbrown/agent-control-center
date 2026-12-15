@@ -1,8 +1,141 @@
-// Agent harnesses that `acc run` can start, and the prompt it gives them.
+// Agent harnesses that `acc run` and `acc dispatch` can start, and the prompt
+// `acc run` gives them.
+import type { ParsedItem, StreamUpdate } from "./dispatch-types.ts";
+
 export interface Harness {
   name: string;
   bin: string;
+  // Interactive start, used by `acc run`.
   start(prompt: string, model: string | null): string[];
+  // Headless turns, used by `acc dispatch`.
+  firstTurn(prompt: string, model: string | null, dispatchId: string): string[];
+  nextTurn(sessionId: string, message: string, model: string | null): string[];
+  // Reads one output line of a headless turn. Never throws.
+  parseLine(line: string): StreamUpdate;
+}
+
+const SUMMARY_MAX = 120;
+
+type Obj = Record<string, unknown>;
+
+function isObj(v: unknown): v is Obj {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function str(v: unknown): string | undefined {
+  return typeof v === "string" ? v : undefined;
+}
+
+function num(v: unknown): number {
+  return typeof v === "number" && Number.isFinite(v) ? v : 0;
+}
+
+// One line, at most SUMMARY_MAX characters.
+function oneLine(text: string): string {
+  const line = text.trim().split(/\r?\n/)[0].trim();
+  return line.length > SUMMARY_MAX ? line.slice(0, SUMMARY_MAX - 1) + "…" : line;
+}
+
+function parseJson(line: string): Obj | null {
+  try {
+    const v: unknown = JSON.parse(line);
+    return isObj(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function claudeSummary(input: unknown): string {
+  if (!isObj(input)) return "";
+  for (const key of ["command", "file_path", "pattern"]) {
+    const v = str(input[key]);
+    if (v) return oneLine(v);
+  }
+  for (const v of Object.values(input)) {
+    if (typeof v === "string") return oneLine(v);
+  }
+  return "";
+}
+
+function parseClaude(line: string): StreamUpdate {
+  const out: StreamUpdate = { items: [] };
+  const ev = parseJson(line);
+  if (!ev) return out;
+  if (ev.type === "system" && ev.subtype === "init") {
+    const id = str(ev.session_id);
+    if (id) out.sessionId = id;
+  } else if (ev.type === "assistant" && isObj(ev.message) && Array.isArray(ev.message.content)) {
+    for (const block of ev.message.content) {
+      if (!isObj(block)) continue;
+      if (block.type === "text" && str(block.text)?.trim()) {
+        out.items.push({ type: "agent", text: block.text as string });
+      } else if (block.type === "tool_use") {
+        out.items.push({ type: "tool", name: str(block.name) ?? "", summary: claudeSummary(block.input) });
+      }
+    }
+  } else if (ev.type === "result") {
+    if (isObj(ev.usage)) {
+      out.tokens = {
+        input: num(ev.usage.input_tokens) + num(ev.usage.cache_creation_input_tokens),
+        output: num(ev.usage.output_tokens),
+        cache_read: num(ev.usage.cache_read_input_tokens),
+      };
+    }
+    if (ev.is_error === true) out.error = str(ev.result) ?? "The turn failed";
+  }
+  return out;
+}
+
+// Codex runs shell commands as `/bin/zsh -lc '<command>'`. Show the command.
+function unwrapShell(command: string): string {
+  const m = /^\S*\/(?:ba|z)?sh -lc (['"])([\s\S]*)\1$/.exec(command.trim());
+  return m ? m[2] : command;
+}
+
+function codexItem(item: Obj): ParsedItem | null {
+  const type = str(item.type);
+  if (!type) return null;
+  if (type === "agent_message") {
+    const text = str(item.text);
+    return text?.trim() ? { type: "agent", text } : null;
+  }
+  if (type === "command_execution") {
+    return { type: "tool", name: "Shell", summary: oneLine(unwrapShell(str(item.command) ?? "")) };
+  }
+  if (type === "file_change") {
+    const paths = Array.isArray(item.changes)
+      ? item.changes.map((c) => (isObj(c) ? str(c.path) : undefined)).filter((p): p is string => !!p)
+      : [];
+    return { type: "tool", name: "Edit", summary: oneLine(paths.join(", ")) };
+  }
+  if (type === "reasoning") return null;
+  return { type: "tool", name: type, summary: "" };
+}
+
+function parseCodex(line: string): StreamUpdate {
+  const out: StreamUpdate = { items: [] };
+  const ev = parseJson(line);
+  if (!ev) return out;
+  if (ev.type === "thread.started") {
+    const id = str(ev.thread_id);
+    if (id) out.sessionId = id;
+  } else if (ev.type === "item.completed" && isObj(ev.item)) {
+    const item = codexItem(ev.item);
+    if (item) out.items.push(item);
+  } else if (ev.type === "turn.completed" && isObj(ev.usage)) {
+    const cached = num(ev.usage.cached_input_tokens);
+    out.tokens = {
+      input: num(ev.usage.input_tokens) - cached,
+      output: num(ev.usage.output_tokens),
+      cache_read: cached,
+    };
+  } else if (ev.type === "turn.failed") {
+    const msg = isObj(ev.error) ? str(ev.error.message) : undefined;
+    out.error = msg ?? "The turn failed";
+  } else if (ev.type === "error") {
+    out.error = str(ev.message) ?? "The turn failed";
+  }
+  return out;
 }
 
 export const HARNESSES: Record<string, Harness> = {
@@ -10,11 +143,28 @@ export const HARNESSES: Record<string, Harness> = {
     name: "claude",
     bin: "claude",
     start: (prompt, model) => ["claude", ...(model ? ["--model", model] : []), prompt],
+    firstTurn: (prompt, model, dispatchId) => [
+      "claude", "-p", "--session-id", dispatchId, "--permission-mode", "auto",
+      "--output-format", "stream-json", "--verbose", ...(model ? ["--model", model] : []), prompt,
+    ],
+    nextTurn: (sessionId, message, model) => [
+      "claude", "-p", "--resume", sessionId, "--permission-mode", "auto",
+      "--output-format", "stream-json", "--verbose", ...(model ? ["--model", model] : []), message,
+    ],
+    parseLine: parseClaude,
   },
   codex: {
     name: "codex",
     bin: "codex",
     start: (prompt, model) => ["codex", ...(model ? ["-m", model] : []), prompt],
+    firstTurn: (prompt, model) => [
+      "codex", "exec", "--json", "--approve-for-me", ...(model ? ["-m", model] : []), prompt,
+    ],
+    nextTurn: (sessionId, message, model) => [
+      "codex", "exec", "--json", "--approve-for-me", ...(model ? ["-m", model] : []),
+      "resume", sessionId, message,
+    ],
+    parseLine: parseCodex,
   },
 };
 
