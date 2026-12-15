@@ -178,40 +178,38 @@ acc run my-project/my-task --agent codex --model gpt-5
 ```
 
 A dispatched session runs each turn in the background in auto mode.
-It writes the chat to `.state/dispatch/<id>/turns.jsonl`. The status
-page shows a `Dispatch` action on a task row and in the task panel. The
-session panel shows the chat, a reply box, a Stop button while a turn
-runs, errors, and token totals. If auto mode refuses an action, the
-agent ends its turn and asks you a question. Your reply continues the
-session. Codex dispatch needs the Codex hooks trusted once: run
-`/hooks` in Codex.
-
-A task can have dispatched sessions of more than one harness, and they
-can run turns at the same time. Each session has its own lock. Before
-each message, the control center adds a note to the prompt. The note
-lists the other sessions on the task that ran or ended turns since this
-session's last message, or that run a turn now, with the path to each
-chat log. The user item in `turns.jsonl` stores the note and the model
-of the turn. A session with `--isolate <id> on` gets no note.
-
-On the status page, each task has one chat for all its dispatched
-sessions, with a harness and model picker next to `Send` and a `Show`
-filter for one harness. Each session in the panel has a
-`Notes about other sessions` switch that turns its notes on or off.
+It writes its turns to `.state/dispatch/<id>/turns.jsonl`. If auto mode
+refuses an action, the agent ends its turn and asks you a question. Your
+reply continues the session. Codex dispatch needs the Codex hooks
+trusted once: run `/hooks` in Codex.
 
 A chat belongs to one project, not to one task. Its sessions run in the
 project folder, at most one session per harness. You and its agents can
 attach the project's tasks to the chat and detach them (`acc chat attach`
 and `acc chat detach`). The chat stores its title, its tasks, and each
-attach or detach in `.state/chat/<id>/meta.json`. A task dispatch is a
-chat with that one task attached.
+attach or detach in `.state/chat/<id>/meta.json`.
+`acc dispatch <project>/<task>` creates a new chat with only that task
+attached.
+
+The sessions of one chat can run turns at the same time. Each session
+has its own lock. Before each message, the control center adds a note
+to the prompt. The note lists the other sessions in the chat that ran
+or ended turns since this session's last message, or that run a turn
+now, with the path to each session log. The user item in `turns.jsonl`
+stores the note and the model of the turn. A session with
+`--isolate <id> on` gets no note.
 
 On the status page, the sidebar lists the recent chats, and `New chat`
-starts one. A chat page shows the conversation, the message box, and a
-panel with these tabs:
+starts one. A task row and the task panel also have `New chat`, which
+starts a chat with that task attached. The session panel of a
+dispatched session links to its chat (`Open chat`). A chat page shows
+the conversation, a `Stop` button while a turn runs, a `Show` filter
+for one harness, and the message box with a harness and model picker.
+Next to it is a panel with these tabs:
 
 - `Context`: the attached tasks, the chat's sessions, related sessions,
-  and the tasks' worktrees.
+  and the tasks' worktrees. Each session shows its token totals and a
+  `Notes about other sessions` switch that turns its notes on or off.
 - `Files`: a search over the attached tasks' worktrees and the project
   docs, the files the chat's agents read or edited, the handoffs and
   notes, and the worktrees with their files.

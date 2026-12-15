@@ -3,7 +3,7 @@
 // (draft), and the mtime that a save sends back. The panel's active tab is
 // here too ("context", "files", or a file path), so a file chip in the
 // conversation can open a file and show it.
-import { reactive } from "vue"
+import { computed, reactive, watch } from "vue"
 import { readFile, saveFile } from "./chats"
 import { openTab } from "./files"
 import { ApiError } from "./store"
@@ -33,6 +33,20 @@ export function panelFiles(chat: string): PanelFiles {
 }
 
 export const isEdited = (f: OpenFile) => f.base !== null && f.draft !== f.base
+
+/** True while any chat has an open file with unsaved edits. */
+export const hasUnsavedEdits = computed(() => [...byChat.values()].some((p) => p.files.some(isEdited)))
+
+// The open files live only in this page, so closing or reloading the page drops
+// their edits. While any file has unsaved edits, the browser asks first.
+function confirmUnload(e: BeforeUnloadEvent) {
+  e.preventDefault()
+  e.returnValue = ""
+}
+watch(hasUnsavedEdits, (on) => {
+  if (on) window.addEventListener("beforeunload", confirmUnload)
+  else window.removeEventListener("beforeunload", confirmUnload)
+})
 
 /** Opens the file in a tab (or shows its tab) and makes it the active tab. */
 export function openFile(chat: string, path: string) {

@@ -318,11 +318,13 @@ async function dispatchMain(args: string[], root: string): Promise<number> {
   if (!HARNESSES[agent]) return errorLine(unknownAgent(agent));
   if (codexRefused(agent)) return errorLine(CODEX_UNTRUSTED);
   // A task dispatch is a chat with that one task attached.
-  const chat = createChat(root, t.project, NEW_CHAT_TITLE);
+  // With no message, the task slug names the chat, as it does for a migrated dispatch.
+  const message = positional[1] ?? "";
+  const chat = createChat(root, t.project, titleFrom(message) ? NEW_CHAT_TITLE : t.task);
   updateChat(root, chat.chat_id, (m) => {
     m.events.push({ type: "attach", task: `${t.project}/${t.task}`, by: actor(), at: stamp() });
   });
-  return sendChat(root, chat.chat_id, agent, positional[1] ?? "", opts.model ?? null, wait);
+  return sendChat(root, chat.chat_id, agent, message, opts.model ?? null, wait);
 }
 
 /** Lock the dispatch, start the detached runner, and print the id. */
@@ -480,13 +482,18 @@ function firstPrompt(root: string, meta: DispatchMeta, chat: ChatMeta | null): s
   });
 }
 
-/** The environment of a harness turn. ACC_TASK is set only when the chat has exactly one task. */
-function turnEnv(meta: DispatchMeta, chat: ChatMeta | null): NodeJS.ProcessEnv {
+/**
+ * The environment of a harness turn. ACC_TASK is set only when the chat has exactly one task.
+ * <root>/bin goes first on PATH: the session runs in projects/<slug>/, and its prompt names
+ * `acc` and `wt-new` without a folder.
+ */
+function turnEnv(root: string, meta: DispatchMeta, chat: ChatMeta | null): NodeJS.ProcessEnv {
   // The runner inherits the caller's environment, which may be another agent's turn.
   const { ACC_TASK: _t, ACC_CHAT: _c, ACC_AGENT: _a, ...env } = process.env;
   const tasks = chat ? attachedTasks(chat).map((t) => t.task) : meta.task ? [meta.task] : [];
   return {
-    ...env, ACC_MODE: "dispatched", ACC_AGENT: meta.agent,
+    ...env, PATH: [path.join(root, "bin"), env.PATH].filter(Boolean).join(path.delimiter),
+    ACC_MODE: "dispatched", ACC_AGENT: meta.agent,
     ...(chat ? { ACC_CHAT: chat.chat_id } : {}),
     ...(tasks.length === 1 ? { ACC_TASK: tasks[0] } : {}),
   };
@@ -587,7 +594,7 @@ async function turnMain(root: string, id: string): Promise<number> {
       let drainTimer: NodeJS.Timeout | undefined;
       const child = spawn(argv[0], argv.slice(1), {
         cwd: meta.cwd,
-        env: turnEnv(meta, chat),
+        env: turnEnv(root, meta, chat),
         stdio: ["ignore", "pipe", "pipe"],
         detached: true,
       });

@@ -2,7 +2,7 @@
 // Run: tests/web-chat.test.sh (node --test tests/web-chat.test.ts)
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { STALE_ERROR, agentLabel, chatEntries, chatTurns, defaultAgent, findSession, logLoader, logTurns, modelSuggestions, newestDispatch, recentChats, relatedSessions, sessionTokens, showTurns, targetSession, taskChat } from "../dashboard/web-src/src/lib/chat.ts";
+import { STALE_ERROR, agentLabel, pendingTaskStep, chatEntries, chatTurns, defaultAgent, findSession, logLoader, logTurns, modelSuggestions, newestDispatch, recentChats, relatedSessions, sessionTokens, showTurns, targetSession, taskChat } from "../dashboard/web-src/src/lib/chat.ts";
 import { centerPath, openTab } from "../dashboard/web-src/src/lib/files.ts";
 import { renderDoc } from "../dashboard/web-src/src/lib/markdown-view.ts";
 import type { ChatItem } from "../dashboard/web-src/src/lib/types.ts";
@@ -306,4 +306,11 @@ test("a turn lists the files its edit tools changed, once each", () => {
   const read: ChatItem = { type: "tool", name: "Read", summary: "r.ts", at, paths: ["r.ts"], action: "read" };
   const turns = chatTurns([user("a"), edit("x.ts"), read, edit("x.ts"), edit("y.ts"), end(true), user("b"), end(true)], false);
   assert.deepEqual(turns.map((t) => t.edits), [["x.ts", "y.ts"], []]);
+});
+
+test("pendingTaskStep waits for a ?task= that the snapshot lacks, applies it once present, and drops it after a pick", () => {
+  assert.equal(pendingTaskStep(false, "a", "a"), "wait");
+  assert.equal(pendingTaskStep(true, "a", "a"), "apply");
+  assert.equal(pendingTaskStep(true, "b", "a"), "drop");
+  assert.equal(pendingTaskStep(false, "b", "a"), "drop");
 });

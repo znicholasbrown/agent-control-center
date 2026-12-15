@@ -16,6 +16,7 @@ import AttachTaskButton from "@/components/app/AttachTaskButton.vue"
 import ChatComposer from "@/components/app/ChatComposer.vue"
 import ProjectIcon from "@/components/app/ProjectIcon.vue"
 import { ApiError, activeTasks, chats, projectName, projects, taskById } from "@/lib/store"
+import { pendingTaskStep } from "@/lib/chat"
 import { newChat } from "@/lib/chats"
 import { chatTo, newChatTask, router } from "@/lib/ui"
 
@@ -23,20 +24,36 @@ const openProjects = computed(() => projects.value.filter((p) => p.status !== "d
 const project = ref<string>("")
 const attached = ref<string[]>([])
 // The project and tasks the URL asks for; else the project of the newest chat, else the first project.
+// A ?task= that the snapshot does not have yet stays pending: it applies once the
+// task arrives, unless you picked another project first.
+const pending = ref<string | null>(null)
+let autoProject = ""
+const choose = (p: string) => { project.value = p; autoProject = p }
 function fromUrl() {
   const t = newChatTask.value
   const row = t ? taskById.value.get(t) : undefined
   if (row?.task) {
-    project.value = row.project
+    pending.value = null
+    choose(row.project)
     attached.value = [row.id]
     return
   }
+  pending.value = t || null
   attached.value = []
-  project.value = chats.value[0]?.project ?? openProjects.value[0]?.slug ?? ""
+  choose(chats.value[0]?.project ?? openProjects.value[0]?.slug ?? "")
 }
 watch(newChatTask, fromUrl, { immediate: true })
 // The snapshot can arrive after the page: choose then.
-watch(() => projects.value.length + taskById.value.size, () => { if (!project.value) fromUrl() })
+watch(() => projects.value.length + taskById.value.size + chats.value.length, () => {
+  if (!pending.value) {
+    if (!project.value) fromUrl()
+    return
+  }
+  const step = pendingTaskStep(!!taskById.value.get(pending.value)?.task, project.value, autoProject)
+  if (step === "drop") pending.value = null
+  else if (step === "apply") fromUrl()
+  else if (!project.value) choose(chats.value[0]?.project ?? openProjects.value[0]?.slug ?? "")
+})
 // Every attached task belongs to the chat's project.
 watch(project, (p) => { attached.value = attached.value.filter((t) => t.startsWith(`${p}/`)) })
 

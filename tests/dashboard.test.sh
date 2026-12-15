@@ -190,6 +190,10 @@ check "isolate: non-boolean is 400" "$code" 400
 check "isolate: non-boolean error"  "$(jq -r .error "$TMP/resp")" "isolated must be true or false"
 check "isolate: bad id is 400"     "$(post "$TOKEN" /api/dispatch/isolate '{"id":"nope","isolated":true}')" 400
 check "state rows carry agent and isolated" "$(curl -s "http://127.0.0.1:$PORT/api/state" | jq -c '[.sessions[] | select(.dispatch != null) | [.dispatch.id[-1:], .dispatch.agent, .dispatch.isolated]] | sort')" '[["1","claude",false],["2","codex",true],["3","claude",true]]'
+# the server migrates dispatches from before chats at start: one chat per task
+check "start migrates old dispatches into chats" "$(curl -s "http://127.0.0.1:$PORT/api/state" | jq -c '[.chats[] | [.project, .title, .tasks]] | sort')" '[["p","t",["p/t"]],["p","u",["p/u"]]]'
+check "migrated rows carry their chat id" "$(curl -s "http://127.0.0.1:$PORT/api/state" | jq -c '[.sessions[] | select(.dispatch != null) | (.dispatch.chat_id | type)] | unique')" '["string"]'
+check "start: no migration error" "$(curl -s "http://127.0.0.1:$PORT/api/state" | jq -c '[.errors[] | select(test("migrat"))]')" '[]'
 # chat API: the stub writes the chat and its dispatch; the server reads them back
 CID=dddddddd-0000-0000-0000-000000000001
 # a send that fails after the create: the error names the chat (the next new rewrites it)
@@ -207,8 +211,8 @@ check "chat new: bad task is 400"  "$(post "$TOKEN" /api/chat/new '{"project":"p
 check "GET chat: one session, two tasks" "$(curl -s "http://127.0.0.1:$PORT/api/chat?id=$CID" | jq -c '[(.sessions | length), [.tasks[].task], .chat.chat_id[-1:], .sessions[0].meta.dispatch_id[-1:], (.sessions[0].items | length)]')" '[1,["p/t","p/u"],"1","1",1]'
 check "GET chat: bad id is 400"    "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/chat?id=../x")" 400
 check "GET chat: unknown id is 404" "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/chat?id=dddddddd-0000-0000-0000-0000000000ff")" 404
-check "state lists the chat"       "$(curl -s "http://127.0.0.1:$PORT/api/state" | jq -c '[.chats[] | [.id[-1:], .project, .state, .tasks, .agents]]')" '[["1","p","waiting",["p/t","p/u"],["claude"]]]'
-check "state: the session names its chat" "$(curl -s "http://127.0.0.1:$PORT/api/state" | jq -c '[.sessions[] | select(.dispatch.chat_id != null) | .dispatch.chat_id[-1:]]')" '["1"]'
+check "state lists the chat"       "$(curl -s "http://127.0.0.1:$PORT/api/state" | jq -c --arg c "$CID" '[.chats[] | select(.id == $c) | [.id[-1:], .project, .state, .tasks, .agents]]')" '[["1","p","waiting",["p/t","p/u"],["claude"]]]'
+check "state: the session names its chat" "$(curl -s "http://127.0.0.1:$PORT/api/state" | jq -c --arg c "$CID" '[.sessions[] | select(.dispatch.chat_id == $c) | .dispatch.chat_id[-1:]]')" '["1"]'
 code="$(post "$TOKEN" /api/chat/send '{"id":"'"$CID"'","agent":"codex","message":"more"}')"
 check "chat send passes the options" "$code" 200
 check "chat send args"             "$(tail -1 "$C/acc.args")" "chat send $CID --agent codex -- more"
@@ -275,6 +279,25 @@ code="$(post "$TOKEN" /api/file/save "{\"chat\":\"$CID\",\"path\":\"projects/p/.
 check "save: dot-dot is 403"      "$code" 403
 check "save: no token is 403"     "$(post wrong /api/file/save "{\"chat\":\"$CID\",\"path\":\"$NF\",\"text\":\"x\",\"mtime\":1}")" 403
 check "save: a missing mtime is 400" "$(post "$TOKEN" /api/file/save "{\"chat\":\"$CID\",\"path\":\"$NF\",\"text\":\"x\"}")" 400
+kill "$srv"; wait "$srv" 2>/dev/null
+
+# page actions run as the user, even when the server started inside an agent's
+# turn: the server strips ACC_AGENT, ACC_CHAT, and ACC_TASK from the real acc.
+C2="$TMP/center2"
+mkdir -p "$C2/bin" "$C2/dashboard" "$C2/projects/p/handoffs"
+cp -R "$ROOT/dashboard/server" "$ROOT/dashboard/web" "$C2/dashboard/"
+cp "$ROOT/bin/acc" "$C2/bin/acc"
+echo "name=sandbox2" >"$C2/.control-center"
+printf -- '---\nslug: p\n---\n' >"$C2/projects/p/PROJECT.md"
+printf -- '---\nstatus: active\n---\n' >"$C2/projects/p/handoffs/t.md"
+CID2="$("$C2/bin/acc" chat new p)"
+ACC_AGENT=claude ACC_CHAT="$CID2" ACC_TASK=p/t \
+  node "$C2/dashboard/server/main.ts" --root "$C2" --port "$PORT" --no-network >"$TMP/env.log" 2>&1 &
+srv=$!
+for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$PORT/api/state" && break; sleep 0.2; done
+TOKEN="$(curl -s "http://127.0.0.1:$PORT/" | sed -n 's/.*name="cc-token" content="\([^"]*\)".*/\1/p')"
+check "page attach in an agent's env answers 200" "$(post "$TOKEN" /api/chat/attach '{"id":"'"$CID2"'","task":"p/t"}')" 200
+check "page attach is by the user" "$(jq -c '[.events[] | [.type, .task, .by]]' "$C2/.state/chat/$CID2/meta.json")" '[["attach","p/t","user"]]'
 kill "$srv"; wait "$srv" 2>/dev/null
 
 [ "$fail" = 0 ] && echo "PASS" || { echo "FAIL"; exit 1; }

@@ -68,6 +68,7 @@ export class State {
   summarizer: summarizer.Summarizer;
   port = 0;
   startedAt = now();
+  startErrors: string[] = []; // errors from start-up steps; the page lists them with the scan errors
   private lastHash: string | null = null;
   private checking = false;
   private wakeSet = false;
@@ -187,6 +188,7 @@ export class State {
     if (this.git === null) return null;
     if (this.assembled && now() - this.assembled.at < 2) return this.assembled.snap;
     const snap = await this.center.assemble(this.git);
+    snap.errors = [...this.startErrors, ...snap.errors];
     snap.scanning = this.gitRunning;
     snap.git_passes = this.gitPasses;
     snap.actions = this.log.slice(0, 20);
@@ -611,11 +613,14 @@ export function makeServer(state: State, port: number, token: string): http.Serv
     // `prefix` is the acc command: "dispatch" or "chat". `badCode` is the HTTP status of exit 2
     // (the CLI refused the request): 409 for a busy dispatch, 400 for a bad chat argument.
     // `onError` adds fields to an error answer (the chat id of a chat whose first send failed).
+    // Page actions are the user's. The server may have started inside an agent's turn,
+    // so drop the variables that make acc record that agent as the actor.
+    const { ACC_AGENT: _a, ACC_CHAT: _c, ACC_TASK: _t, ...pageEnv } = process.env;
     const accCmd = (prefix: string, badCode: number, kind: string, target: string, args: string[],
       answer: (out: string) => object, onExit1?: object, onError: object = {}) => {
       const bin = path.join(state.center.root, "bin", "acc");
       return new Promise<void>((resolve) => {
-        execFile(bin, [prefix, ...args], { timeout: 15000, encoding: "utf8" }, (err, stdout, stderr) => {
+        execFile(bin, [prefix, ...args], { timeout: 15000, encoding: "utf8", env: pageEnv }, (err, stdout, stderr) => {
           const line = String(stderr).trim().split("\n").filter(Boolean).pop() ?? "";
           if (err && (err as any).code === 1 && onExit1) {
             // an expected race: the turn ended just before the request
@@ -677,7 +682,7 @@ export function makeServer(state: State, port: number, token: string): http.Serv
       const created = await new Promise<{ id: string } | { code: number; error: string }>((resolve) => {
         const bin = path.join(state.center.root, "bin", "acc");
         execFile(bin, ["chat", "new", project, ...tasks.flatMap((t: string) => ["--task", t])],
-          { timeout: 15000, encoding: "utf8" }, (err, stdout, stderr) => {
+          { timeout: 15000, encoding: "utf8", env: pageEnv }, (err, stdout, stderr) => {
             if (!err) return resolve({ id: String(stdout).trim() });
             const line = String(stderr).trim().split("\n").filter(Boolean).pop() ?? "";
             resolve({ code: (err as any).code === 2 ? 400 : 500, error: line || errText(err) });

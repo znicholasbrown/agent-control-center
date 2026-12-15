@@ -196,7 +196,7 @@ export function chatPrompt(c: { project: string; projectDir: string; tasks: { ta
       : ["No task is attached yet."]),
     "When this chat starts work on a task, attach it with `acc chat attach <task>`."
       + " Detach a finished one with `acc chat detach <task>`. For new work, create the worktree and handoff with"
-      + " `bin/wt-new <repo> <task>`, then attach the task.",
+      + " `wt-new <repo> <task>`, then attach the task.",
   ].join("\n");
 }
 

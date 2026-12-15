@@ -553,7 +553,7 @@ test("codex parser records paths and action on a file change", () => {
 
 const CHAT_TAIL = "When this chat starts work on a task, attach it with `acc chat attach <task>`."
   + " Detach a finished one with `acc chat detach <task>`. For new work, create the worktree and handoff with"
-  + " `bin/wt-new <repo> <task>`, then attach the task.";
+  + " `wt-new <repo> <task>`, then attach the task.";
 
 test("chatPrompt with no tasks", () => {
   assert.equal(chatPrompt({ project: "demo", projectDir: "projects/demo", tasks: [] }), [
@@ -952,7 +952,7 @@ test("an old meta.json with isolated true counts as on, and setIsolated off clea
 const NOTE_HEAD = "Other sessions in this chat:";
 const NOTE_TAIL = "Read a log when you need the detail. Before you edit files that a running session may also edit,"
   + " wait for it with `acc dispatch --wait-idle <dispatch_id>`, or propose your changes in a stacked worktree"
-  + " (`bin/wt-new`).";
+  + " (`wt-new`).";
 
 function viewFor(id: string, agent: string, last_at: string, extra: Partial<DispatchView> = {},
   meta: Partial<DispatchMeta> = {}): DispatchView {

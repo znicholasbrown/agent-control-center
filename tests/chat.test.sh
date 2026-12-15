@@ -37,8 +37,8 @@ for agent in claude codex; do
 argv="\$(printf '%s\\0' "\$@" | jq -Rsc 'split("\\u0000")[:-1]')"
 jq -nc --arg name "$agent" --arg cwd "\$(pwd -P)" --arg mode "\${ACC_MODE-__unset__}" \\
   --arg task "\${ACC_TASK-__unset__}" --arg chat "\${ACC_CHAT-__unset__}" --arg agent "\${ACC_AGENT-__unset__}" \\
-  --argjson argv "\$argv" \\
-  '{name: \$name, argv: \$argv, cwd: \$cwd, mode: \$mode, task: \$task, chat: \$chat, agent: \$agent}' >>"\$STUB_LOG"
+  --arg path0 "\${PATH%%:*}" --argjson argv "\$argv" \\
+  '{name: \$name, argv: \$argv, cwd: \$cwd, mode: \$mode, task: \$task, chat: \$chat, agent: \$agent, path0: \$path0}' >>"\$STUB_LOG"
 case "$agent \$*" in
   claude*) fixture="$FIX/claude-turn.jsonl" ;;
   *" resume "*) fixture="$FIX/codex-resume.jsonl" ;;
@@ -73,7 +73,7 @@ DEMO="$(cd "$C/projects/demo" && pwd -P)"
 CD="$C/.state/chat"
 DD="$C/.state/dispatch"
 BUSY="acc: a turn is already running for this dispatch"
-ATTACH_HELP='When this chat starts work on a task, attach it with `acc chat attach <task>`. Detach a finished one with `acc chat detach <task>`. For new work, create the worktree and handoff with `bin/wt-new <repo> <task>`, then attach the task.'
+ATTACH_HELP='When this chat starts work on a task, attach it with `acc chat attach <task>`. Detach a finished one with `acc chat detach <task>`. For new work, create the worktree and handoff with `wt-new <repo> <task>`, then attach the task.'
 chat_prompt() {
   printf 'You work in the control-center project demo, in %s.\nAttached tasks:\n' "$C/projects/demo"
   for t in "$@"; do printf -- '- demo/%s: read %s first.\n' "$t" "$C/projects/demo/handoffs/$t.md"; done
@@ -124,6 +124,7 @@ check "the dispatch names the chat and has no task" \
 check "the dispatch cwd is the project folder" '[ "$(jq -r .cwd "$DD/$cl/meta.json")" = "$C/projects/demo" ]'
 check "the stub runs in projects/demo" '[ "$(jq -r .cwd "$STUB_LOG")" = "$DEMO" ]'
 check "env: ACC_MODE, ACC_CHAT, ACC_AGENT" '[ "$(jq -r "[.mode, .chat, .agent] | join(\",\")" "$STUB_LOG")" = "dispatched,$chat,claude" ]'
+check "env: PATH starts with the center's bin, so acc and wt-new run" '[ "$(jq -r .path0 "$STUB_LOG")" = "$C/bin" ]'
 check "env: ACC_TASK is the one attached task" '[ "$(jq -r .task "$STUB_LOG")" = demo/t1 ]'
 want="$(chat_prompt t1)"$'\n\nFix the login page\nand the tests'
 check "the first prompt is the chat prompt, then the message" '[ "$(jq -r ".argv[-1]" "$STUB_LOG")" = "$want" ]'
@@ -230,6 +231,10 @@ dchat="$(jq -r .chat_id "$DD/$d/meta.json")"
 check "acc dispatch creates a one-task chat" \
   '[ $rc = 0 ] && [ "$(jq -c "[.project, [.events[].task]]" "$CD/$dchat/meta.json")" = "[\"demo\",[\"demo/t3\"]]" ]'
 check "acc dispatch runs in the project folder" '[ "$(jq -r .cwd "$STUB_LOG")" = "$DEMO" ]'
+check "acc dispatch with a message: the title is its first line" '[ "$(jq -r .title "$CD/$dchat/meta.json")" = hi ]'
+run dispatch demo/t2 --wait
+check "acc dispatch with no message: the title is the task slug" \
+  '[ $rc = 0 ] && [ "$(jq -r .title "$CD/$(jq -r .chat_id "$DD/$out/meta.json")/meta.json")" = t2 ]'
 
 # --- migration ----------------------------------------------------------------------------------
 old=11111111-1111-1111-1111-111111111111

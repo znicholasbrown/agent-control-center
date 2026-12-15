@@ -108,7 +108,7 @@ DEMO="$(cd "$C/projects/demo" && pwd -P)"
 prompt_for() {
   printf 'You work in the control-center project demo, in %s.\nAttached tasks:\n- demo/%s: read %s first.\n' \
     "$C/projects/demo" "$1" "$C/projects/demo/handoffs/$1.md"
-  printf '%s\n' 'When this chat starts work on a task, attach it with `acc chat attach <task>`. Detach a finished one with `acc chat detach <task>`. For new work, create the worktree and handoff with `bin/wt-new <repo> <task>`, then attach the task.'
+  printf '%s\n' 'When this chat starts work on a task, attach it with `acc chat attach <task>`. Detach a finished one with `acc chat detach <task>`. For new work, create the worktree and handoff with `wt-new <repo> <task>`, then attach the task.'
 }
 PROMPT="$(prompt_for t1)"
 DD="$C/.state/dispatch"
@@ -383,7 +383,7 @@ check "--id --model m2 runs codex with -m m2 before resume" '[ "$(jq -c ".argv[3
 
 # --- notes about other sessions -----------------------------------------------------------------
 NOTE_HEAD="Other sessions in this chat:"
-NOTE_TAIL='Read a log when you need the detail. Before you edit files that a running session may also edit, wait for it with `acc dispatch --wait-idle <dispatch_id>`, or propose your changes in a stacked worktree (`bin/wt-new`).'
+NOTE_TAIL='Read a log when you need the detail. Before you edit files that a running session may also edit, wait for it with `acc dispatch --wait-idle <dispatch_id>`, or propose your changes in a stacked worktree (`wt-new`).'
 note1() { printf '%s\n- %s session %s: %s. Chat log: %s\n%s' "$NOTE_HEAD" "$1" "$2" "$3" "$DD/$2/turns.jsonl" "$NOTE_TAIL"; }
 reset
 disp demo/notes --wait one

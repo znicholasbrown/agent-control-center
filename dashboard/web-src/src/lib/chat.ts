@@ -233,3 +233,13 @@ export function relatedSessions<S extends { id: string; task: string | null; wor
     .filter((s) => !own.has(s.id) && ((s.task !== null && t.has(s.task)) || (s.worktree_id !== null && w.has(s.worktree_id))))
     .sort((a, b) => (b.last_activity ?? "").localeCompare(a.last_activity ?? ""))
 }
+
+/**
+ * What the New chat screen does with a ?task= that was not in the snapshot when
+ * the page opened. "drop" when the project is no longer the one the page chose
+ * (the user picked another), "apply" once the task is in the snapshot, else "wait".
+ */
+export function pendingTaskStep(hasRow: boolean, project: string, autoProject: string): "apply" | "drop" | "wait" {
+  if (project !== autoProject) return "drop"
+  return hasRow ? "apply" : "wait"
+}

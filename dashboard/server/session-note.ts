@@ -1,4 +1,4 @@
-// The note about other sessions on the same task that the runner puts before
+// The note about the other sessions in the same chat that the runner puts before
 // a dispatched message, so that each agent knows what the others did.
 import type { DispatchView } from "./dispatch.ts";
 import type { ChatEvent } from "./chat.ts";
@@ -7,7 +7,7 @@ import type { ChatItem } from "./dispatch-types.ts";
 const HEAD = "Other sessions in this chat:";
 const TAIL = "Read a log when you need the detail. Before you edit files that a running session may also edit,"
   + " wait for it with `acc dispatch --wait-idle <dispatch_id>`, or propose your changes in a stacked worktree"
-  + " (`bin/wt-new`).";
+  + " (`wt-new`).";
 
 const CHANGES_HEAD = "Task changes since your last message:";
 
