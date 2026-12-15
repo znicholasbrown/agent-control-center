@@ -110,6 +110,29 @@ EOF
 cat >"$C/.state/sessions/codex-1.json" <<EOF
 {"version":1,"session_id":"codex-1","agent":"codex","mode":"interactive","task":null,"state":"needs-you","cwd":"$C/projects/demo/code/repo/pushed-task","last_activity":"$now","started_at":"$now","pid":$$,"pid_started":"$(ps -o lstart= -p $$)","resume_command":"codex resume x1"}
 EOF
+# dispatched sessions: a folder per dispatch in .state/dispatch/
+WT="$C/projects/demo/code/repo/pushed-task"
+dispatch() {  # id session_id
+  mkdir -p "$C/.state/dispatch/$1"
+  jq -n --arg id "$1" --arg s "$2" --arg c "$WT" --arg t "$now" \
+    '{dispatch_id:$id,agent:"claude",model:null,task:"demo/pushed-task",cwd:$c,session_id:(if $s == "" then null else $s end),created_at:$t}' \
+    >"$C/.state/dispatch/$1/meta.json"
+  printf '{"type":"user","text":"go","at":"%s"}\n' "$now" >"$C/.state/dispatch/$1/turns.jsonl"
+}
+drecord() {  # session_id
+  cat >"$C/.state/sessions/$1.json" <<EOF
+{"version":1,"session_id":"$1","agent":"claude","mode":"dispatched","task":"demo/pushed-task","state":"idle","cwd":"$WT","last_activity":"$now","started_at":"$now","pid":999999,"pid_started":"Mon Jan  1 00:00:00 2024","ended_at":"$now","end_reason":"exited"}
+EOF
+}
+DA=aaaaaaaa-0000-0000-0000-00000000000a; DB=aaaaaaaa-0000-0000-0000-00000000000b
+DC=aaaaaaaa-0000-0000-0000-00000000000c; DD=aaaaaaaa-0000-0000-0000-00000000000d
+dispatch $DA disp-a; drecord disp-a   # a live lock
+jq -n --argjson p $$ --arg s "$(ps -o lstart= -p $$ | sed 's/[[:space:]]*$//')" --arg t "$now" '{pid:$p,started:$s,at:$t}' >"$C/.state/dispatch/$DA/turn.lock"
+dispatch $DB disp-b; drecord disp-b   # no lock, last turn ended ok
+printf '{"type":"turn_end","at":"%s","ok":true,"exit_code":0,"tokens":{"input":5,"output":7,"cache_read":1}}\n' "$now" >>"$C/.state/dispatch/$DB/turns.jsonl"
+dispatch $DC disp-c; drecord disp-c   # a lock naming a dead process
+printf '{"pid":999999,"started":"Mon Jan  1 00:00:00 2024","at":"%s"}' "$now" >"$C/.state/dispatch/$DC/turn.lock"
+dispatch $DD ""                       # no session record, no session id yet
 # the hook itself: a session start inside the center writes a record
 jq -n --arg c "$C/projects/demo" '{session_id:"hook-1",cwd:$c,hook_event_name:"SessionStart",source:"startup"}' \
   | "$C/bin/adapters/claude-session.sh"
@@ -233,6 +256,14 @@ check "v1 record keeps its state"        ".sessions[] | select(.id == \"codex-1\
 check "v1 record keeps its agent"        ".sessions[] | select(.id == \"codex-1\") | .agent" codex
 check "v1 record keeps its resume"       ".sessions[] | select(.id == \"codex-1\") | .resume" "codex resume x1"
 check "dead session is lost"             ".sessions[] | select(.id == \"dead-1\") | .state" lost
+check "dispatch with a live lock works"   ".sessions[] | select(.id == \"disp-a\") | [.state, .mode, .dispatch.running, .dispatch.failed] | join(\"|\")" "working|dispatched|true|false"
+check "dispatch row keeps its worktree"  ".sessions[] | select(.id == \"disp-a\") | .worktree_id" demo/repo/pushed-task
+check "finished dispatch waits"           ".sessions[] | select(.id == \"disp-b\") | [.state, .dispatch.running, .dispatch.failed, .dispatch.tokens.output] | join(\"|\")" "waiting|false|false|7"
+check "finished dispatch is not lost"     "[.tasks[].reasons[]? | select(.code == \"session-lost\") | .text | select(contains(\"disp-b\"))] | length" 0
+check "dead lock needs you"               ".sessions[] | select(.id == \"disp-c\") | [.state, .dispatch.failed] | join(\"|\")" "needs-you|true"
+check "dispatch without a record is a row" "[.sessions[] | select(.id == \"$DD\")] | length" 1
+check "that row is dispatched"            ".sessions[] | select(.id == \"$DD\") | [.mode, .task, .project, .resume, .state, .dispatch.id] | map(tostring) | join(\"|\")" "dispatched|demo/pushed-task|demo|null|waiting|$DD"
+check "ordinary session has no dispatch"  ".sessions[] | select(.id == \"live-1\") | .dispatch" null
 check "hook wrote a record"              ".sessions[] | select(.id == \"hook-1\") | .project" demo
 check "hook ignores outside sessions"    "[.sessions[] | select(.id == \"out-1\")] | length" 0
 hcheck() {  # name got expected

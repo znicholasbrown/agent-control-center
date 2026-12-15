@@ -102,4 +102,43 @@ check "two tabs, one hidden"     "$(git -C "$M" rev-parse origin/main)" "$want"
 wait "$visible" 2>/dev/null
 kill "$srv"; wait "$srv" 2>/dev/null
 
+# dispatch API: a fixture folder, and a stub bin/acc that logs its arguments
+DID=bbbbbbbb-0000-0000-0000-000000000001
+mkdir -p "$C/.state/dispatch/$DID"
+printf '{"dispatch_id":"%s","agent":"claude","model":null,"task":"p/t","cwd":"/x","session_id":"s1","created_at":"2026-12-14T10:00:00Z"}\n' "$DID" >"$C/.state/dispatch/$DID/meta.json"
+printf '{"type":"user","text":"hi","at":"2026-12-14T10:00:01Z"}\n{"type":"agent","text":"hello","at":"2026-12-14T10:00:02Z"}\n' >"$C/.state/dispatch/$DID/turns.jsonl"
+cat >"$C/bin/acc" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$(dirname "$0")/../acc.args"
+case " $* " in
+  *" --stop "*) exit 0 ;;
+  *" --id "*) echo "acc: a turn is already running for this dispatch" >&2; exit 2 ;;
+  *) echo cccccccc-0000-0000-0000-000000000001 ;;
+esac
+STUB
+chmod +x "$C/bin/acc"
+node "$C/dashboard/server/main.ts" --root "$C" --port "$PORT" --no-network >"$TMP/dispatch.log" 2>&1 &
+srv=$!
+for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$PORT/api/state" && break; sleep 0.2; done
+TOKEN="$(curl -s "http://127.0.0.1:$PORT/" | sed -n 's/.*name="cc-token" content="\([^"]*\)".*/\1/p')"
+post() { curl -s -o "$TMP/resp" -w "%{http_code}" -X POST -H "X-CC-Token: $1" -H "Content-Type: application/json" \
+  -d "$3" "http://127.0.0.1:$PORT$2"; }
+check "log returns the items"      "$(curl -s "http://127.0.0.1:$PORT/api/dispatch/log?id=$DID" | jq -c '[(.items | length), .running, .stale, .meta.task]')" '[2,false,false,"p/t"]'
+check "log: bad id is 400"         "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/dispatch/log?id=../x")" 400
+check "log: no folder is 404"      "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/dispatch/log?id=bbbbbbbb-0000-0000-0000-0000000000ff")" 404
+code="$(post "$TOKEN" /api/dispatch/send "{\"id\":\"$DID\",\"message\":\"-more\"}")"
+check "send: busy is 409"          "$code" 409
+check "send: error is the busy line" "$(jq -r .error "$TMP/resp")" "acc: a turn is already running for this dispatch"
+check "send: message follows --"   "$(tail -1 "$C/acc.args")" "dispatch --id $DID -- -more"
+check "send: empty message is 400" "$(post "$TOKEN" /api/dispatch/send "{\"id\":\"$DID\",\"message\":\"\"}")" 400
+check "send: bad id is 400"        "$(post "$TOKEN" /api/dispatch/send '{"id":"nope","message":"x"}')" 400
+check "send: no token is 403"      "$(post wrong /api/dispatch/send "{\"id\":\"$DID\",\"message\":\"x\"}")" 403
+check "start returns the id"       "$(post "$TOKEN" /api/dispatch/start '{"task":"p/t","agent":"codex","model":"m1","message":"go"}')" 200
+check "start id in the body"       "$(jq -r .id "$TMP/resp")" cccccccc-0000-0000-0000-000000000001
+check "start passes its options"   "$(tail -1 "$C/acc.args")" "dispatch p/t --agent codex --model m1 -- go"
+check "start: no task is 400"      "$(post "$TOKEN" /api/dispatch/start '{"agent":"claude"}')" 400
+check "stop answers ok"            "$(post "$TOKEN" /api/dispatch/stop "{\"id\":\"$DID\"}")" 200
+check "stop passes the id"         "$(tail -1 "$C/acc.args")" "dispatch --stop $DID"
+kill "$srv"; wait "$srv" 2>/dev/null
+
 [ "$fail" = 0 ] && echo "PASS" || { echo "FAIL"; exit 1; }

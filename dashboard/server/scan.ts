@@ -15,6 +15,7 @@ import path from "node:path";
 import type { Obj } from "./util.ts";
 import { readSummary } from "./summarizer.ts";
 import { readSessionRecord } from "./session-record.ts";
+import { type DispatchView, listDispatches } from "./dispatch.ts";
 import {
   attachClone, cacheAttached, cachePath, ensureCache, fetchCache, lastCacheFetch, listCaches, updateFromCache,
 } from "./git-cache.ts";
@@ -833,12 +834,26 @@ export class Center {
   // ---- sessions --------------------------------------------------------------
   async sessions(worktrees: Obj[], _projects: Obj[]): Promise<Obj[]> {
     const sdir = path.join(this.root, ".state", "sessions");
-    if (!isDir(sdir)) return [];
     const wtPaths: [string, Obj][] = worktrees.filter((w) => !w.missing).map((w) => [realpath(w.path), w]);
     wtPaths.sort((a, b) => b[0].length - a[0].length);
     const cutoff = now() - SESSION_KEEP_DAYS * DAY;
     const projRe = new RegExp("^" + escapeRe(path.join(this.root, "projects")) + "/([^/]+)");
-    const files = listDir(sdir).filter((n) => n.endsWith(".json")).map((n) => path.join(sdir, n));
+    // Dispatched chats: their folders are the truth for state; a session record may lag or be missing.
+    const dispatches = new Map<string, DispatchView>();
+    for (const v of listDispatches(this.root)) {
+      const at = parseTime(v.last_at);
+      if (at !== null && at < cutoff) continue;
+      if (v.meta.session_id) dispatches.set(v.meta.session_id, v);
+    }
+    const dispatchState = (v: DispatchView) => (v.running ? "working" : v.failed ? "needs-you" : "waiting");
+    const dispatchField = (v: DispatchView) => ({ id: v.id, running: v.running, failed: v.failed, tokens: v.tokens });
+    const where = (cwdRaw: string) => {
+      const cwd = realpath(cwdRaw);
+      const hit = wtPaths.find(([p]) => cwd === p || cwd.startsWith(p + path.sep));
+      const m = projRe.exec(cwd);
+      return { wt: hit ? hit[1] : null, project: m ? m[1] : null };
+    };
+    const files = isDir(sdir) ? listDir(sdir).filter((n) => n.endsWith(".json")).map((n) => path.join(sdir, n)) : [];
     const rows = await Promise.all(files.map(async (f): Promise<Obj | null> => {
       let raw: unknown;
       try {
@@ -848,12 +863,15 @@ export class Center {
       }
       const s = readSessionRecord(raw, stem(f));
       if (!s) return null;
-      const last = parseTime(s.last_activity) ?? mtime(f);
+      const dv = dispatches.get(s.session_id) ?? null;
+      const recLast = parseTime(s.last_activity) ?? mtime(f);
+      const dispLast = dv ? parseTime(dv.last_at) : null;
+      const last = recLast !== null && dispLast !== null ? Math.max(recLast, dispLast) : recLast ?? dispLast;
       if (last !== null && last < cutoff) return null;
-      const ended = parseTime(s.ended_at);
+      const ended = dv ? null : parseTime(s.ended_at);
       if (ended !== null && ended < now() - ENDED_KEEP_DAYS * DAY) return null;
       let alive: boolean | null = null;
-      if (s.pid !== null) {
+      if (!dv && s.pid !== null) {
         const pp = await runRaw(["ps", "-o", "lstart=", "-p", String(s.pid)], { timeout: 5, env: process.env, limit: gitLimit });
         const outS = pyStrip(pp.stdout.toString("utf8"));
         if (pp.error === null && pp.code === 0 && outS) { // ps exits 1 with no output for a dead pid; anything else is unknown
@@ -863,28 +881,46 @@ export class Center {
         }
       }
       let state: string;
-      if (ended !== null) state = "ended";
+      if (dv) state = dispatchState(dv);
+      else if (ended !== null) state = "ended";
       else if (alive === false) state = "lost";
       else if (alive === null && (last === null || last < now() - 12 * 3600)) state = "lost";
       else state = s.state;
-      const cwd = realpath(s.cwd);
-      const hit = wtPaths.find(([p]) => cwd === p || cwd.startsWith(p + path.sep));
-      const wt = hit ? hit[1] : null;
-      const m = projRe.exec(cwd);
+      const { wt, project } = where(s.cwd);
       const id = s.session_id;
       return {
-        id, agent: s.agent, mode: s.mode, task: s.task,
-        state, cwd: s.cwd, project: m ? m[1] : null,
+        id, agent: s.agent, mode: dv ? "dispatched" : s.mode, task: s.task,
+        state, cwd: s.cwd, project,
         worktree_id: wt ? wt.id : null,
         started_at: s.started_at, last_activity: iso(last), ended_at: s.ended_at,
         end_reason: s.end_reason, notification: s.notification,
         first_prompt: s.first_prompt, last_prompt: s.last_prompt,
         title: s.title, last_message: s.last_message, summary: summaryOf(this.root, String(id)),
         compactions: s.compactions, turns: s.turns, turn_started: s.turn_started,
-        resume: s.resume_command,
+        resume: s.resume_command, dispatch: dv ? dispatchField(dv) : null,
       };
     }));
     const out = rows.filter((r): r is Obj => r !== null);
+    // A dispatch no record names (yet): show it from its folder alone.
+    const named = new Set(out.map((r) => r.id));
+    for (const v of listDispatches(this.root)) {
+      const at = parseTime(v.last_at);
+      if (at !== null && at < cutoff) continue;
+      const id = v.meta.session_id ?? v.id;
+      if (named.has(id)) continue;
+      const { wt, project } = where(v.meta.cwd);
+      out.push({
+        id, agent: v.meta.agent, mode: "dispatched", task: v.meta.task,
+        state: dispatchState(v), cwd: v.meta.cwd, project,
+        worktree_id: wt ? wt.id : null,
+        started_at: v.meta.created_at, last_activity: v.last_at, ended_at: null,
+        end_reason: null, notification: null,
+        first_prompt: null, last_prompt: null,
+        title: null, last_message: null, summary: summaryOf(this.root, String(id)),
+        compactions: 0, turns: 0, turn_started: null,
+        resume: null, dispatch: dispatchField(v),
+      });
+    }
     const order: Record<string, number> = { "needs-you": 0, waiting: 1, working: 2, idle: 3, lost: 4, ended: 5 };
     const key = (s: Obj) => [order[s.state] ?? 9, -(parseTime(s.last_activity) ?? now())];
     out.sort((a, b) => cmpTuple(key(a), key(b)));
