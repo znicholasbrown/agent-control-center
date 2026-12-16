@@ -3,6 +3,7 @@
 // which the rejected promise carries. Stop and the notes switch act on one
 // dispatch (lib/dispatch.ts).
 import { getJSON, post } from "./store"
+import type { ModelChoice } from "./chat"
 import type { ChatFiles, ChatLog, FileText } from "./types"
 
 export const fetchChat = (id: string) => getJSON<ChatLog>(`/api/chat?id=${encodeURIComponent(id)}`)
@@ -12,13 +13,37 @@ export const fetchChat = (id: string) => getJSON<ChatLog>(`/api/chat?id=${encode
  * the chat was created but the send failed, the rejected ApiError carries
  * the chat's id, so the page can open the chat and show the error there.
  */
-export async function newChat(b: { project: string; tasks: string[]; agent: string; model?: string; message: string }): Promise<string> {
+/** A pasted image the message refers to as "[Image #n]"; name is the stored file (uploadImage). */
+export interface MessageImage { n: number; name: string }
+
+export async function newChat(b: { project: string; tasks: string[]; agent: string; model?: string; message: string; images?: MessageImage[] }): Promise<string> {
   return (await post<{ id: string }>("/api/chat/new", b)).id
 }
 
 /** model applies to this turn only; leave it out for the harness default. */
-export async function sendChat(id: string, agent: string, message: string, model?: string): Promise<void> {
-  await post("/api/chat/send", model ? { id, agent, model, message } : { id, agent, message })
+export async function sendChat(id: string, agent: string, message: string, model?: string, images: MessageImage[] = []): Promise<void> {
+  await post("/api/chat/send", { id, agent, message, ...(model ? { model } : {}), ...(images.length ? { images } : {}) })
+}
+
+/** Each harness's models, from the catalogs on disk (server models.ts). Fetched once per page load. */
+let models: Promise<Record<string, ModelChoice[]>> | null = null
+export function fetchModels(): Promise<Record<string, ModelChoice[]>> {
+  models ??= getJSON<Record<string, ModelChoice[]>>("/api/models").catch(() => {
+    models = null
+    return {}
+  })
+  return models
+}
+
+/** The URL of a stored image (its name from uploadImage). */
+export const imageUrl = (name: string) => `/api/chat/image?name=${encodeURIComponent(name)}`
+
+/** Stores a pasted image on this machine and returns its name. */
+export async function uploadImage(file: Blob): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  let bin = ""
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  return (await post<{ name: string }>("/api/chat/image", { data: btoa(bin) })).name
 }
 
 export async function attachTask(id: string, task: string): Promise<void> {

@@ -7,7 +7,8 @@
 // Markdown is readable. FileView loads on first use, with the Markdown
 // renderer, so the page does not grow. Below 1024px the chat page shows
 // the panel in a sheet (overlay): it then fills the sheet, and its tab row
-// leaves room for the sheet's close button.
+// leaves room for the sheet's close button. The tab row never scrolls: file
+// tabs share the width left after Context and Files, and their names truncate.
 import { computed, defineAsyncComponent } from "vue"
 import { X } from "@lucide/vue"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
@@ -41,11 +42,11 @@ async function close(f: OpenFile) {
     :class="overlay ? 'h-full min-h-0 w-full' : ['shrink-0 border-l', fileOpen ? 'w-[480px]' : 'w-80']">
     <Tabs v-model="panel.active" class="flex min-h-0 flex-1 flex-col gap-0">
       <div class="border-b px-3 py-2" :class="overlay && 'pr-12'">
-        <TabsList class="max-w-full justify-start overflow-x-auto">
+        <TabsList class="max-w-full justify-start overflow-hidden">
           <TabsTrigger value="context" class="flex-none">Context</TabsTrigger>
           <TabsTrigger value="files" class="flex-none">Files</TabsTrigger>
-          <div v-for="f in panel.files" :key="f.path" class="flex h-full flex-none items-center">
-            <TabsTrigger :value="f.path" class="max-w-36 pr-1 font-mono text-xs">
+          <div v-for="f in panel.files" :key="f.path" class="flex h-full max-w-40 min-w-14 flex-1 basis-24 items-center">
+            <TabsTrigger :value="f.path" class="min-w-0 justify-start pr-1 font-mono text-xs" :title="f.path">
               <span class="truncate">{{ fileName(f.path) }}</span>
               <span v-if="isEdited(f)" class="size-1.5 shrink-0 rounded-full bg-foreground/70" aria-hidden="true" />
               <span v-if="isEdited(f)" class="sr-only">(edited)</span>

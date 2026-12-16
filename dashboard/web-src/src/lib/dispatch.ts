@@ -23,6 +23,12 @@ export async function setIsolated(id: string, isolated: boolean): Promise<void> 
   await post("/api/dispatch/isolate", { id, isolated })
 }
 
+/** Removes a queued message before its turn starts. Refused (409) once the turn started. */
+export async function unqueue(id: string, qid: string): Promise<void> {
+  await post("/api/dispatch/unqueue", { id, qid })
+}
+
+/** Stops the turn and drops the session's queued messages. */
 export async function stopTurn(id: string): Promise<void> {
   await post("/api/dispatch/stop", { id })
 }

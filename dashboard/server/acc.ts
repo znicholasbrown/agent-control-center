@@ -15,6 +15,7 @@ import { statusMain } from "./cli.ts";
 import {
   appendItems, chatDispatches, closeStale, createDispatch, type DispatchMeta, dispatchDir, lockState, pruneDispatches,
   readItems, readLock, readMeta, releaseLock, setIsolated, takeLock, updateMeta, viewDispatch, writeLock,
+  clearQueue, enqueueIfRunning, finishTurn,
 } from "./dispatch.ts";
 import type { ChatItem, Tokens } from "./dispatch-types.ts";
 import { chatPrompt, codexHooksTrusted, HARNESSES, taskPrompt } from "./harness.ts";
@@ -396,6 +397,9 @@ function stopTurn(root: string, id: string): number {
   if (!findDispatch(root, id)) return errorLine(`acc: no dispatch ${id}`);
   const lock = lockState(root, id) === "running" ? readLock(root, id) : null;
   if (!lock) return errorLine("acc: no turn is running for this dispatch", 1);
+  // Stop also drops the queued messages: they were written for a turn that
+  // you stopped. The page puts their text back in the message box.
+  clearQueue(root, id);
   try {
     process.kill(lock.pid, "SIGTERM");
   } catch {
@@ -544,142 +548,157 @@ async function turnMain(root: string, id: string): Promise<number> {
     } catch (e: any) {
       process.stderr.write(`acc: cannot remove old dispatches and chats: ${e.message}\n`);
     }
-    if (await runScript(root, "bin/sync.sh", ["pull"]) !== 0) {
-      process.stderr.write("acc: sync pull failed; continuing with the local docs\n");
-    }
-    // Claude: the dispatch id names the session, and any earlier turn, even a
-    // stopped one, started it. Codex: the thread id arrives in the stream, and
-    // without one there is no thread to resume.
-    const first = meta.agent === "claude"
-      ? !readItems(root, id).some((i) => i.type === "user")
-      : meta.session_id === null;
-    // Built after the pull, before this turn's user item, so that "since your
-    // last message" counts from the previous message of this session.
-    const chat = meta.chat_id ? readChat(root, meta.chat_id) : null;
-    let note: string | null = null;
-    try {
-      note = buildNote(root, id, chat);
-    } catch (e: any) {
-      // A note is help for the agent, not a condition for the turn.
-      process.stderr.write(`acc: cannot build the notes about other sessions: ${e?.message ?? e}\n`);
-    }
-    const user: ChatItem = { type: "user", text: message || STARTED_FROM_HANDOFF, at: stamp(), model };
-    if (note) user.note = note;
-    if (chat) user.chat_events = chat.events.length;
-    appendItems(root, id, [user]);
-    const harness = HARNESSES[meta.agent];
-    if (!harness) {
-      appendItems(root, id, [{
-        type: "turn_end", at: stamp(), ok: false, exit_code: null, tokens: null, error: unknownAgent(meta.agent),
-      }]);
-      return 0;
-    }
-    let argv: string[];
-    if (first) {
-      const prompt = firstPrompt(root, meta, chat);
-      if (prompt === null) throw new Error(`acc: dispatch ${id} has no chat and no task`);
-      argv = harness.firstTurn(joinParts(prompt, note, message), model, id);
-    } else {
-      argv = harness.nextTurn(meta.session_id as string, joinParts(note, message), model);
-    }
-    if (stopping) {
-      appendItems(root, id, [{ type: "stopped", at: stamp() }]);
-      return 0;
-    }
-    await new Promise<void>((resolve, reject) => {
-      let error: string | undefined;
-      // An exception in a stream handler stops the harness and fails the turn.
-      let failure: unknown;
-      let tokens: Tokens | null = null;
-      const errLines: string[] = [];
-      let done = false;
-      let drainTimer: NodeJS.Timeout | undefined;
-      const child = spawn(argv[0], argv.slice(1), {
-        cwd: meta.cwd,
-        env: turnEnv(root, meta, chat),
-        stdio: ["ignore", "pipe", "pipe"],
-        detached: true,
-      });
-      harnessChild = child;
-      const guard = <A extends unknown[]>(fn: (...a: A) => void) => (...a: A) => {
+    // One turn: the message and model given, its items appended to the log.
+    const runTurn = async (message: string, model: string | null): Promise<void> => {
+      try {
+        if (await runScript(root, "bin/sync.sh", ["pull"]) !== 0) {
+          process.stderr.write("acc: sync pull failed; continuing with the local docs\n");
+        }
+        // Claude: the dispatch id names the session, and any earlier turn, even a
+        // stopped one, started it. Codex: the thread id arrives in the stream, and
+        // without one there is no thread to resume.
+        const first = meta.agent === "claude"
+          ? !readItems(root, id).some((i) => i.type === "user")
+          : meta.session_id === null;
+        // Built after the pull, before this turn's user item, so that "since your
+        // last message" counts from the previous message of this session.
+        const chat = meta.chat_id ? readChat(root, meta.chat_id) : null;
+        let note: string | null = null;
         try {
-          fn(...a);
-        } catch (e) {
-          if (failure === undefined) {
-            failure = e;
-            if (child.pid !== undefined) killGroup(child.pid, "SIGTERM");
-          }
+          note = buildNote(root, id, chat);
+        } catch (e: any) {
+          // A note is help for the agent, not a condition for the turn.
+          process.stderr.write(`acc: cannot build the notes about other sessions: ${e?.message ?? e}\n`);
         }
-      };
-      const finish = (item: ChatItem) => {
-        if (done) return;
-        done = true;
-        harnessChild = null;
-        clearTimeout(killTimer);
-        clearTimeout(drainTimer);
-        if (failure !== undefined) return reject(failure);
-        try {
-          appendItems(root, id, [stopping ? { type: "stopped", at: stamp() } : item]);
-          resolve();
-        } catch (e) {
-          reject(e);
+        const user: ChatItem = { type: "user", text: message || STARTED_FROM_HANDOFF, at: stamp(), model };
+        if (note) user.note = note;
+        if (chat) user.chat_events = chat.events.length;
+        appendItems(root, id, [user]);
+        const harness = HARNESSES[meta.agent];
+        if (!harness) {
+          appendItems(root, id, [{
+            type: "turn_end", at: stamp(), ok: false, exit_code: null, tokens: null, error: unknownAgent(meta.agent),
+          }]);
+          return;
         }
-      };
-      const endOut = eachLine(child.stdout!, guard((line: string) => {
-        const u = harness.parseLine(line);
-        appendItems(root, id, u.items.map((i) => ({ ...i, at: stamp() }) as ChatItem));
-        if (u.sessionId && meta.session_id === null) {
-          meta.session_id = u.sessionId;
-          // Write a fresh copy: an old folder's isolation may have changed since this turn began.
-          updateMeta(root, id, (fresh) => ({ ...fresh, session_id: u.sessionId as string }));
+        let argv: string[];
+        if (first) {
+          const prompt = firstPrompt(root, meta, chat);
+          if (prompt === null) throw new Error(`acc: dispatch ${id} has no chat and no task`);
+          argv = harness.firstTurn(joinParts(prompt, note, message), model, id);
+        } else {
+          argv = harness.nextTurn(meta.session_id as string, joinParts(note, message), model);
         }
-        if (u.tokens) tokens = u.tokens;
-        if (u.error) error = u.error;
-      }));
-      const endErr = eachLine(child.stderr!, guard((line: string) => {
-        errLines.push(line);
-        if (errLines.length > STDERR_KEEP) errLines.shift();
-      }));
-      child.on("error", (e) => {
-        // Only a failed spawn has no 'close' event to wait for.
-        if (child.pid === undefined) {
-          finish({
-            type: "turn_end", at: stamp(), ok: false, exit_code: null, tokens: null,
-            error: `acc: cannot start ${argv[0]}: ${e.message}`,
+        if (stopping) {
+          appendItems(root, id, [{ type: "stopped", at: stamp() }]);
+          return;
+        }
+        await new Promise<void>((resolve, reject) => {
+          let error: string | undefined;
+          // An exception in a stream handler stops the harness and fails the turn.
+          let failure: unknown;
+          let tokens: Tokens | null = null;
+          const errLines: string[] = [];
+          let done = false;
+          let drainTimer: NodeJS.Timeout | undefined;
+          const child = spawn(argv[0], argv.slice(1), {
+            cwd: meta.cwd,
+            env: turnEnv(root, meta, chat),
+            stdio: ["ignore", "pipe", "pipe"],
+            detached: true,
           });
+          harnessChild = child;
+          const guard = <A extends unknown[]>(fn: (...a: A) => void) => (...a: A) => {
+            try {
+              fn(...a);
+            } catch (e) {
+              if (failure === undefined) {
+                failure = e;
+                if (child.pid !== undefined) killGroup(child.pid, "SIGTERM");
+              }
+            }
+          };
+          const finish = (item: ChatItem) => {
+            if (done) return;
+            done = true;
+            harnessChild = null;
+            clearTimeout(killTimer);
+            clearTimeout(drainTimer);
+            if (failure !== undefined) return reject(failure);
+            try {
+              appendItems(root, id, [stopping ? { type: "stopped", at: stamp() } : item]);
+              resolve();
+            } catch (e) {
+              reject(e);
+            }
+          };
+          const endOut = eachLine(child.stdout!, guard((line: string) => {
+            const u = harness.parseLine(line);
+            appendItems(root, id, u.items.map((i) => ({ ...i, at: stamp() }) as ChatItem));
+            if (u.sessionId && meta.session_id === null) {
+              meta.session_id = u.sessionId;
+              // Write a fresh copy: an old folder's isolation may have changed since this turn began.
+              updateMeta(root, id, (fresh) => ({ ...fresh, session_id: u.sessionId as string }));
+            }
+            if (u.tokens) tokens = u.tokens;
+            if (u.error) error = u.error;
+          }));
+          const endErr = eachLine(child.stderr!, guard((line: string) => {
+            errLines.push(line);
+            if (errLines.length > STDERR_KEEP) errLines.shift();
+          }));
+          child.on("error", (e) => {
+            // Only a failed spawn has no 'close' event to wait for.
+            if (child.pid === undefined) {
+              finish({
+                type: "turn_end", at: stamp(), ok: false, exit_code: null, tokens: null,
+                error: `acc: cannot start ${argv[0]}: ${e.message}`,
+              });
+            }
+          });
+          const endTurn = (code: number | null) => {
+            if (done) return;
+            endOut();
+            endErr();
+            child.stdout?.destroy();
+            child.stderr?.destroy();
+            const ok = code === 0 && error === undefined;
+            const end: ChatItem = { type: "turn_end", at: stamp(), ok, exit_code: code, tokens };
+            if (!ok) end.error = error ?? (errLines.join("\n") || `${argv[0]} exited with code ${code}`);
+            finish(end);
+          };
+          // 'close' waits for every process that holds the pipes. A child that
+          // the harness left running can hold them, so the turn also ends a
+          // short time after the harness itself exits.
+          child.on("exit", (code) => {
+            drainTimer = setTimeout(() => endTurn(code), EXIT_DRAIN_MS);
+          });
+          child.on("close", (code) => endTurn(code));
+        });
+      } catch (e: any) {
+        // Without a turn_end the chat would show the message with no answer.
+        const msg = e?.message ?? String(e);
+        try {
+          appendItems(root, id, [{ type: "turn_end", at: stamp(), ok: false, exit_code: null, tokens: null, error: msg }]);
+        } catch (e2: any) {
+          process.stderr.write(`acc: the turn failed (${msg}) and the failure was not recorded: ${e2?.message ?? e2}\n`);
         }
-      });
-      const endTurn = (code: number | null) => {
-        if (done) return;
-        endOut();
-        endErr();
-        child.stdout?.destroy();
-        child.stderr?.destroy();
-        const ok = code === 0 && error === undefined;
-        const end: ChatItem = { type: "turn_end", at: stamp(), ok, exit_code: code, tokens };
-        if (!ok) end.error = error ?? (errLines.join("\n") || `${argv[0]} exited with code ${code}`);
-        finish(end);
-      };
-      // 'close' waits for every process that holds the pipes. A child that
-      // the harness left running can hold them, so the turn also ends a
-      // short time after the harness itself exits.
-      child.on("exit", (code) => {
-        drainTimer = setTimeout(() => endTurn(code), EXIT_DRAIN_MS);
-      });
-      child.on("close", (code) => endTurn(code));
-    });
-  } catch (e: any) {
-    // Without a turn_end the chat would show the message with no answer.
-    const msg = e?.message ?? String(e);
-    try {
-      appendItems(root, id, [{ type: "turn_end", at: stamp(), ok: false, exit_code: null, tokens: null, error: msg }]);
-    } catch (e2: any) {
-      process.stderr.write(`acc: the turn failed (${msg}) and the failure was not recorded: ${e2?.message ?? e2}\n`);
+      }
+    };
+    // The first turn, then each queued message (finishTurn) until the queue is
+    // empty. A stopped turn ends the loop; Stop already cleared the queue.
+    let next: { message: string; model: string | null } | null = { message, model };
+    while (next) {
+      await runTurn(next.message, next.model);
+      if (await runScript(root, "bin/sync.sh", ["push"]) !== 0) {
+        process.stderr.write("acc: sync push failed; run 'acc sync push' to retry\n");
+      }
+      if (stopping) break;
+      next = finishTurn(root, id, process.pid);
     }
   } finally {
-    if (await runScript(root, "bin/sync.sh", ["push"]) !== 0) {
-      process.stderr.write("acc: sync push failed; run 'acc sync push' to retry\n");
-    }
+    // finishTurn released the lock already when the queue was empty; this is
+    // for a stop or a failure. It removes only this runner's lock.
     releaseLock(root, id, process.pid);
   }
   return 0;
@@ -781,7 +800,19 @@ async function sendChat(
   } catch (e: any) {
     return errorLine(`acc: ${e.message}`);
   }
-  if (lockState(root, id) === "running") return errorLine(BUSY);
+  // A turn runs: the message waits in the queue and runs as the next turn.
+  if (lockState(root, id) === "running") {
+    let queued;
+    try {
+      queued = enqueueIfRunning(root, id, message, model ?? meta.model, crypto.randomUUID(), stamp());
+    } catch (e: any) {
+      return errorLine(`acc: ${e.message}`);
+    }
+    if (queued) {
+      await writeOut(`${id}\nqueued ${queued.qid}\n`);
+      return 0;
+    }
+  }
   // meta.model is null except in folders from before the model became per turn.
   return startTurn(root, id, message, model ?? meta.model, wait);
 }

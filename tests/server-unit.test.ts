@@ -1355,3 +1355,60 @@ test("searchFiles within a worktree lists only its files, whatever the docs and 
   assert.deepEqual(searchFiles(root, chat, "LIB", "projects/demo/code/r/t3"), ["projects/demo/code/r/t3/lib/a.ts"]);
   assert.deepEqual(searchFiles(root, chat, "", "projects/demo/code/r/nope"), []);
 });
+
+test("harness models come from the catalogs the harnesses keep on disk", async () => {
+  const { harnessModels } = await import("../dashboard/server/models.ts");
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "acc-models-"));
+  try {
+    assert.deepEqual(harnessModels(home), { claude: [], codex: [] }, "no catalogs: empty lists");
+    const cat = path.join(home, ".claude", "cache", "model-catalog");
+    fs.mkdirSync(cat, { recursive: true });
+    fs.writeFileSync(path.join(cat, "x-cc.badges.json"), "{}");
+    fs.writeFileSync(path.join(cat, "x-cc.json"), JSON.stringify({ catalog: { config: { models: [
+      { id: "claude-old", name: "Old", section: "overflow" },
+      { id: "claude-new", name: "New", section: "main" },
+      { id: "-bad", name: "Bad", section: "main" },
+    ] } } }));
+    fs.mkdirSync(path.join(home, ".codex"));
+    fs.writeFileSync(path.join(home, ".codex", "models_cache.json"), JSON.stringify({ models: [
+      { slug: "b", display_name: "B", visibility: "list", priority: 2 },
+      { slug: "hidden", display_name: "H", visibility: "hide", priority: 0 },
+      { slug: "a", display_name: "A", visibility: "list", priority: 1 },
+    ] }));
+    assert.deepEqual(harnessModels(home), {
+      claude: [{ id: "claude-new", name: "New" }, { id: "claude-old", name: "Old" }],
+      codex: [{ id: "a", name: "A" }, { id: "b", name: "B" }],
+    });
+    fs.writeFileSync(path.join(home, ".codex", "models_cache.json"), "not json");
+    assert.deepEqual(harnessModels(home).codex, [], "an unreadable cache gives an empty list");
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("pasted images: stored by hash, checked by their bytes, named at the end of a message", async () => {
+  const { imageDir, imageFile, saveImage, withImages } = await import("../dashboard/server/chat-images.ts");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acc-images-"));
+  try {
+    assert.equal(imageDir({ ACC_IMAGE_DIR: "/x" }), "/x");
+    assert.equal(imageDir({ HOME: "/h" }), "/h/.local/share/agent-control-center/chat-images");
+    assert.equal(imageDir({ HOME: "/h", XDG_DATA_HOME: "/d" }), "/d/agent-control-center/chat-images");
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("rest")]);
+    const name = saveImage(dir, png);
+    assert.match(name, /^[0-9a-f]{64}\.png$/);
+    assert.equal(saveImage(dir, png), name, "the same bytes reuse the file");
+    assert.deepEqual(fs.readdirSync(dir), [name], "no temporary file stays");
+    assert.throws(() => saveImage(dir, Buffer.from("<svg/>")), /only PNG/);
+    assert.throws(() => saveImage(dir, Buffer.alloc(0)), /empty/);
+    assert.equal(imageFile(dir, name)?.type, "image/png");
+    assert.equal(imageFile(dir, "../etc/passwd"), null);
+    assert.equal(imageFile(dir, `${"0".repeat(64)}.png`), null, "a name with no file");
+    assert.equal(withImages(dir, "hi", []), "hi");
+    assert.equal(withImages(dir, "see [Image #2] and [Image #1]\n", [{ n: 2, name }, { n: 1, name }]),
+      `see [Image #2] and [Image #1]\n\n[Image #1]: ${path.join(dir, name)}\n[Image #2]: ${path.join(dir, name)}`);
+    assert.throws(() => withImages(dir, "x", [{ n: 1, name: `${"0".repeat(64)}.png` }]), /no pasted image/);
+    assert.throws(() => withImages(dir, "x", [{ n: 0, name }]), /no pasted image/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

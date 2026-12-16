@@ -1,15 +1,24 @@
 #!/usr/bin/env bash
-# dashboard — the control-center status page on this machine.
+# dashboard: the control-center status page on this machine.
 #
-# Usage: dashboard [start] [--port <n>] [--no-open]
+# Usage: dashboard [start] [--port <n>] [--root <dir>] [--no-open]
 #        dashboard stop | status | logs
-#        dashboard run [--port <n>]       (foreground, for debugging)
+#        dashboard run [--port <n>] [--root <dir>]   (foreground, for debugging)
 #
 #   start (the default) runs the page server in the background, waits
-#   until it answers, and opens http://127.0.0.1:<port>/ (default 7480).
-#   If it is already running, start only opens the page. The server binds
-#   to this machine only. It refreshes git state every minute and GitHub
-#   every 10 minutes, but only while a browser has the page open.
+#   until it answers, and opens the page. If it is already running, start
+#   only opens the page. The server binds to this machine only. It
+#   refreshes git state every minute and GitHub every 10 minutes, but only
+#   while a browser has the page open.
+#
+#   The page runs from source (dashboard/web-src) through Vite, so an edit
+#   shows at once. Before start and run, the script installs the page's
+#   node modules when they are missing or out of date (npm ci).
+#
+#   Port: --port (or CC_DASHBOARD_PORT) takes that port or fails. Without
+#   it, the server takes the first free port from 7480, so dashboards from
+#   several checkouts can run at once.
+#   --root shows another center's projects with this checkout's code.
 #   State lives in .state/: dashboard.pid, dashboard.port, dashboard.log.
 set -euo pipefail
 
@@ -28,19 +37,22 @@ fi
 
 cmd="start"
 case "${1:-}" in start|stop|status|logs|run) cmd="$1"; shift ;; esac
-PORT="${CC_DASHBOARD_PORT:-}"
+PORT=""
+CENTER="$CC_ROOT"
 OPEN=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --port) PORT="${2:-}"; shift 2 ;;
+    --root) CENTER="$(cd "${2:-}" && pwd)" || exit 2; shift 2 ;;
     --no-open) OPEN=0; shift ;;
-    *) echo "usage: dashboard [start|stop|status|logs|run] [--port <n>] [--no-open]" >&2; exit 2 ;;
+    *) echo "usage: dashboard [start|stop|status|logs|run] [--port <n>] [--root <dir>] [--no-open]" >&2; exit 2 ;;
   esac
 done
-[ -n "$PORT" ] || PORT="$(cat "$PORTF" 2>/dev/null || echo 7480)"
-URL="http://127.0.0.1:$PORT/"
+PORT_ARGS=()
+[ -z "$PORT" ] || PORT_ARGS=(--port "$PORT")
+url() { echo "http://127.0.0.1:$(cat "$PORTF" 2>/dev/null)/"; }
 
-# Our server, and only ours: the pid file's process must be this center's main.ts.
+# Our server, and only ours: the pid file's process must be this checkout's main.ts.
 running_pid() {
   local pid
   pid="$(cat "$PIDF" 2>/dev/null || true)"
@@ -48,54 +60,53 @@ running_pid() {
   ps -o command= -p "$pid" 2>/dev/null | grep -q "$CC_ROOT/dashboard/server/main.ts" || return 1
   echo "$pid"
 }
-answers() { curl -s -o /dev/null -m 2 "$URL/api/state" 2>/dev/null; }
+answers() { [ -s "$PORTF" ] && curl -s -o /dev/null -m 2 "$(url)api/state" 2>/dev/null; }
 open_page() {
   [ "$OPEN" = 1 ] || return 0
-  if command -v open >/dev/null 2>&1; then open "$URL"
-  elif command -v xdg-open >/dev/null 2>&1; then xdg-open "$URL" >/dev/null 2>&1 &
+  if command -v open >/dev/null 2>&1; then open "$(url)"
+  elif command -v xdg-open >/dev/null 2>&1; then xdg-open "$(url)" >/dev/null 2>&1 &
   fi
 }
 
 case "$cmd" in
   run)
-    exec "$NODE" "$CC_ROOT/dashboard/server/main.ts" --root "$CC_ROOT" --port "$PORT"
+    "$CC_ROOT/dashboard/ensure-deps.sh"
+    exec "$NODE" "$CC_ROOT/dashboard/server/main.ts" --root "$CENTER" ${PORT_ARGS[@]+"${PORT_ARGS[@]}"}
     ;;
   status)
-    if pid="$(running_pid)"; then echo "running at $URL (pid $pid)"; else echo "not running"; exit 1; fi
+    if pid="$(running_pid)"; then echo "running at $(url) (pid $pid)"; else echo "not running"; exit 1; fi
     ;;
   logs)
     tail -n 40 "$LOG" 2>/dev/null || echo "no log yet"
     ;;
   stop)
     if pid="$(running_pid)"; then
-      kill "$pid" && rm -f "$PIDF" && echo "stopped (pid $pid)"
+      kill "$pid" && rm -f "$PIDF" "$PORTF" && echo "stopped (pid $pid)"
     else
-      rm -f "$PIDF"; echo "not running"
+      rm -f "$PIDF" "$PORTF"; echo "not running"
     fi
     ;;
   start)
     if pid="$(running_pid)"; then
-      PORT="$(cat "$PORTF" 2>/dev/null || echo "$PORT")"; URL="http://127.0.0.1:$PORT/"
-      echo "already running at $URL (pid $pid)"
+      echo "already running at $(url) (pid $pid)"
       open_page
       exit 0
     fi
-    if answers; then
-      echo "error: something else already answers on port $PORT; use --port <n>" >&2
-      exit 1
-    fi
+    "$CC_ROOT/dashboard/ensure-deps.sh"
     mkdir -p "$STATE"
-    nohup "$NODE" "$CC_ROOT/dashboard/server/main.ts" --root "$CC_ROOT" --port "$PORT" >>"$LOG" 2>&1 </dev/null &
+    rm -f "$PORTF"
+    nohup "$NODE" "$CC_ROOT/dashboard/server/main.ts" --root "$CENTER" --port-file "$PORTF" \
+      ${PORT_ARGS[@]+"${PORT_ARGS[@]}"} >>"$LOG" 2>&1 </dev/null &
     echo $! >"$PIDF"
-    echo "$PORT" >"$PORTF"
-    for _ in $(seq 1 50); do
+    for _ in $(seq 1 100); do
       answers && break
       if ! running_pid >/dev/null; then
         echo "error: the server exited; last log lines:" >&2; tail -n 5 "$LOG" >&2; exit 1
       fi
       sleep 0.2
     done
-    echo "running at $URL (pid $(cat "$PIDF")); stop it with bin/dashboard stop"
+    answers || { echo "error: the server did not answer in 20 seconds; see bin/dashboard logs" >&2; exit 1; }
+    echo "running at $(url) (pid $(cat "$PIDF")); stop it with bin/dashboard stop"
     open_page
     ;;
 esac

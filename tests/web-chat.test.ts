@@ -326,3 +326,39 @@ test("newestTaskChat: the first chat (newest first) that has the task attached",
   assert.equal(newestTaskChat(chats, "p/none"), undefined);
   assert.equal(newestTaskChat([], "p/a"), undefined);
 });
+
+test("modelChoices lists each model once: used, then the catalog, then typed names", async () => {
+  const { modelChoices, modelLabel } = await import("../dashboard/web-src/src/lib/chat.ts")
+  const catalog = [{ id: "a", name: "A" }, { id: "b", name: "B" }]
+  const out = modelChoices(catalog, ["b", "x"], ["x", "y", "a", ""])
+  assert.deepEqual(out.used, [{ id: "b", name: "B" }, { id: "x", name: "x" }])
+  assert.deepEqual(out.catalog, [{ id: "a", name: "A" }])
+  assert.deepEqual(out.typed, [{ id: "y", name: "y" }])
+  assert.equal(modelLabel(catalog, "b"), "B")
+  assert.equal(modelLabel(catalog, "z"), "z")
+})
+
+test("image references: insert at the cursor, list, drop, and split from a sent message", async () => {
+  const { dropImageRef, imageRefs, insertImageRef, splitImages } = await import("../dashboard/web-src/src/lib/chat.ts")
+  assert.deepEqual(insertImageRef("look here", 4, 1), { text: "look [Image #1] here", caret: 15 })
+  assert.deepEqual(insertImageRef("", 0, 2), { text: "[Image #2] ", caret: 11 })
+  assert.deepEqual(insertImageRef("a ", 2, 3), { text: "a [Image #3] ", caret: 13 })
+  assert.deepEqual(insertImageRef("a\nb", 1, 4), { text: "a [Image #4]\nb", caret: 12 })
+  assert.deepEqual(imageRefs("[Image #2] and [Image #1] and [Image #2]"), [2, 1])
+  assert.equal(dropImageRef("see [Image #1] and [Image #2]", 1), "see and [Image #2]")
+  assert.equal(dropImageRef("[Image #1] first\n[Image #1] second", 1), "first\nsecond")
+  const hash = "a".repeat(64)
+  assert.deepEqual(splitImages(`see [Image #1]\n\n[Image #1]: /x/chat-images/${hash}.png`),
+    { text: "see [Image #1]", images: [{ n: 1, name: `${hash}.png` }] })
+  assert.deepEqual(splitImages("[Image #1]: /not/an/image.txt"), { text: "[Image #1]: /not/an/image.txt", images: [] })
+})
+
+test("a turn keeps its texts and tool calls in order; the last text is the reply", async () => {
+  const { chatTurns, splitWork } = await import("../dashboard/web-src/src/lib/chat.ts")
+  const [t] = chatTurns([user("q"), agent("looking"), tool("Read", "a.ts"), agent("the answer"), tool("Bash", "ls"), end(true)], false)
+  assert.deepEqual(t.work.map((w) => w.kind), ["text", "tool", "text", "tool"])
+  const s = splitWork(t.work)
+  assert.equal(s.reply, "the answer")
+  assert.deepEqual(s.work, [{ kind: "text", text: "looking" }, { kind: "tool", name: "Read", summary: "a.ts" }, { kind: "tool", name: "Bash", summary: "ls" }])
+  assert.deepEqual(splitWork([{ kind: "tool", name: "Bash", summary: "ls" }]), { work: [{ kind: "tool", name: "Bash", summary: "ls" }], reply: null })
+})

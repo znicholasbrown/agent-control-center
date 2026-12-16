@@ -12,10 +12,11 @@
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import http from "node:http";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { PageServer } from "../web-src/dev-server.ts";
 import type { Obj } from "./util.ts";
 import type { GitScan } from "./scan.ts";
 import { Center } from "./scan.ts";
@@ -24,18 +25,16 @@ import { iconFile, readIndex } from "./icons.ts";
 import * as summarizer from "./summarizer.ts";
 import * as newProject from "./new-project.ts";
 import { attachedTasks, readChat } from "./chat.ts";
+import { IMAGE_MAX, imageDir, imageFile, saveImage, withImages } from "./chat-images.ts";
 import { chatWorktrees, projectDocs, recentFiles, resolveProjectPath, searchFiles } from "./chat-files.ts";
-import { chatDispatches, dispatchDir, isIsolated, lockState, readItems, readMeta } from "./dispatch.ts";
-import { ValueError, asciiJson, isFile, iso, now, pyStr, realpath, truthy } from "./util.ts";
+import { harnessModels } from "./models.ts";
+import { chatDispatches, dequeue, dispatchDir, isIsolated, lockState, readItems, readMeta, readQueue } from "./dispatch.ts";
+import { ValueError, asciiJson, isFile, iso, now, pyStr, truthy } from "./util.ts";
 
-const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "web");
-const TYPES: Record<string, string> = {
-  ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
-  ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png",
-  ".woff2": "font/woff2", ".json": "application/json; charset=utf-8", ".map": "application/json; charset=utf-8",
-};
-const CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:;"
-  + " frame-ancestors 'none'";
+const HTML = "text/html; charset=utf-8";
+// connect-src: the page's live-reload socket runs on the server's own port.
+const CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data: blob:;"
+  + " connect-src 'self' ws://127.0.0.1:* ws://localhost:*; frame-ancestors 'none'";
 // Icon files come from other repos. Served alone, an SVG is a document at this
 // origin, so it gets no script and no outside loads even if the import check missed one.
 const ICON_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox";
@@ -44,6 +43,8 @@ const TASK_ID = /^([a-z0-9][a-z0-9._-]*)\/([A-Za-z0-9][A-Za-z0-9._-]*)$/;
 const FILE_MAX = 1 << 20;
 // A save carries the text as JSON, which can be several times its byte size.
 const SAVE_BODY_MAX = 8 << 20;
+// A pasted image comes as base64 in JSON: 4/3 of its size, plus a little.
+const IMAGE_BODY_MAX = Math.ceil(IMAGE_MAX / 3) * 4 + 4096;
 const PING_MS = 20_000;
 const CHANGE_CHECK_MS = 2_000;
 
@@ -231,7 +232,6 @@ function settingsView(state: State): Obj {
   const eff = summarizer.resolveCommand(root);
   const auto = summarizer.detected().find((k) => k.auto && k.found);
   const bin = path.join(root, "bin", "dashboard");
-  const portArg = state.port && state.port !== 7480 ? ` --port ${state.port}` : "";
   return {
     summarizer: {
       enabled: sum.enabled !== false, source: eff.source,
@@ -244,7 +244,7 @@ function settingsView(state: State): Obj {
       root, port: state.port, pid: process.pid, started_at: iso(state.startedAt),
       url: `http://127.0.0.1:${state.port}/`,
       commands: [
-        { label: "Start the server and open the page", command: `${bin} start${portArg}` },
+        { label: "Start the server and open the page", command: `${bin} start` },
         { label: "Stop the server", command: `${bin} stop` },
         { label: "Show whether it runs", command: `${bin} status` },
         { label: "Show the server log", command: `${bin} logs` },
@@ -298,32 +298,33 @@ function readBody(req: IncomingMessage, limit: number): Promise<Buffer> {
   });
 }
 
-export function makeServer(state: State, port: number, token: string): http.Server {
-  const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
-  const origins = new Set([...hosts].map((h) => `http://${h}`));
+/**
+ * The dashboard server. `loadPage` starts the page server (Vite) once this
+ * server listens; page requests wait for it. Set `state.port` to the bound
+ * port before the first request: the Host and Origin checks use it.
+ */
+export function makeServer(state: State, token: string,
+  loadPage: (server: http.Server) => Promise<PageServer>): http.Server {
   const tokenBuf = Buffer.from(token);
+  let page: Promise<PageServer> | null = null;
 
   const guard = (req: IncomingMessage, res: ServerResponse): boolean => {
-    if (!hosts.has(req.headers.host ?? "")) {
+    const hosts = [`127.0.0.1:${state.port}`, `localhost:${state.port}`];
+    if (!hosts.includes(req.headers.host ?? "")) {
       send(res, 403, { error: "unexpected Host header" });
       return false;
     }
     const origin = req.headers.origin;
-    if (origin && !origins.has(origin)) {
+    if (origin && !hosts.some((h) => origin === `http://${h}`)) {
       send(res, 403, { error: "unexpected Origin" });
       return false;
     }
     return true;
   };
 
-  const index = (res: ServerResponse) => {
-    let html: string;
-    try {
-      html = fs.readFileSync(path.join(WEB, "index.html"), "utf8");
-    } catch {
-      return send(res, 404, { error: "not found" });
-    }
-    send(res, 200, html.replaceAll("__CC_TOKEN__", token), TYPES[".html"]);
+  const index = async (req: IncomingMessage, res: ServerResponse) => {
+    const html = await (await page!).html(req.url ?? "/");
+    send(res, 200, html.replaceAll("__CC_TOKEN__", token), HTML);
   };
 
   const events = (req: IncomingMessage, res: ServerResponse) => {
@@ -350,26 +351,20 @@ export function makeServer(state: State, port: number, token: string): http.Serv
     void state.checkChanged();
   };
 
-  const staticFile = (res: ServerResponse, urlPath: string) => {
-    let rel: string;
-    try {
-      rel = decodeURIComponent(urlPath).replace(/^\/+/, "");
-    } catch {
-      return send(res, 404, { error: "not found" });
-    }
-    const root = realpath(WEB);
-    const f = realpath(path.join(root, rel));
-    if (rel.includes("\0") || (f !== root && !f.startsWith(root + path.sep))) return send(res, 404, { error: "not found" });
-    if (!isFile(f)) return index(res); // single-page app routes
-    if (f === path.join(root, "index.html")) return index(res);
-    send(res, 200, fs.readFileSync(f), TYPES[path.extname(f).toLowerCase()] ?? "application/octet-stream");
+  // Source modules and assets come from Vite; any other path is a page route.
+  const pageFile = async (req: IncomingMessage, res: ServerResponse) => {
+    const vite = await page!;
+    await new Promise<void>((resolve, reject) => {
+      res.on("close", () => resolve());
+      vite.middlewares(req, res, (err) => (err ? reject(err) : resolve(index(req, res))));
+    });
   };
 
   const doGet = async (req: IncomingMessage, res: ServerResponse) => {
     const url = req.url ?? "/";
     const p = url.split("?")[0];
     const query = url.includes("?") ? url.slice(url.indexOf("?") + 1) : "";
-    if (p === "/" || p.startsWith("/view/")) return index(res);
+    if (p === "/" || p.startsWith("/view/")) return index(req, res);
     if (p === "/api/state") {
       state.viewed();
       const snap = await state.snapshot();
@@ -453,6 +448,20 @@ export function makeServer(state: State, port: number, token: string): http.Serv
         running: lock === "running", stale: lock === "stale",
       });
     }
+    if (p === "/api/models") {
+      // The models each harness offers, from the catalogs the harnesses keep on disk. Read only.
+      return send(res, 200, harnessModels(os.homedir()));
+    }
+    if (p === "/api/chat/image") {
+      // A pasted image, for the previews and the conversation. The name is its hash: it never changes.
+      const f = imageFile(imageDir(), new URLSearchParams(query).get("name") ?? "");
+      if (!f) return send(res, 404, { error: "not found" });
+      res.statusCode = 200;
+      res.setHeader("Content-Type", f.type);
+      securityHeaders(res);
+      res.setHeader("Cache-Control", "private, max-age=31536000, immutable");
+      return res.end(fs.readFileSync(f.file));
+    }
     if (p === "/api/chat") {
       // One chat: its attached tasks and the log of each of its sessions, oldest first. Read only.
       const id = new URLSearchParams(query).get("id") ?? "";
@@ -462,7 +471,7 @@ export function makeServer(state: State, port: number, token: string): http.Serv
       if (!chat) return send(res, 404, { error: "no such chat" });
       const sessions = chatDispatches(root, id)
         .sort((a, b) => (a.meta.created_at < b.meta.created_at ? -1 : a.meta.created_at > b.meta.created_at ? 1 : 0))
-        .map((v) => ({ meta: v.meta, items: readItems(root, v.id), running: v.running, stale: v.stale }));
+        .map((v) => ({ meta: v.meta, items: readItems(root, v.id), running: v.running, stale: v.stale, queue: readQueue(root, v.id) }));
       return send(res, 200, { chat, tasks: attachedTasks(chat), sessions });
     }
     if (p === "/api/chat/files" || p === "/api/chat/search") {
@@ -531,7 +540,7 @@ export function makeServer(state: State, port: number, token: string): http.Serv
       return send(res, 200, { id: tid, text: fs.readFileSync(f, "utf8") });
     }
     if (p.startsWith("/api/")) return send(res, 404, { error: "not found" });
-    return staticFile(res, p);
+    return pageFile(req, res);
   };
 
   const doPost = async (req: IncomingMessage, res: ServerResponse) => {
@@ -543,7 +552,7 @@ export function makeServer(state: State, port: number, token: string): http.Serv
     const cl = req.headers["content-length"];
     if (cl !== undefined && !/^\s*[+-]?\d+\s*$/.test(cl)) return send(res, 400, { error: "body is not JSON" });
     const n = cl === undefined ? 0 : parseInt(cl, 10);
-    const limit = req.url === "/api/file/save" ? SAVE_BODY_MAX : 65536;
+    const limit = req.url === "/api/file/save" ? SAVE_BODY_MAX : req.url === "/api/chat/image" ? IMAGE_BODY_MAX : 65536;
     if (!(n >= 0 && n < limit)) return send(res, 400, { error: "bad Content-Length" });
     try {
       const raw = n ? await readBody(req, n) : Buffer.alloc(0);
@@ -556,6 +565,19 @@ export function makeServer(state: State, port: number, token: string): http.Serv
     }
     const p = req.url ?? "";
     const str = (k: string) => (k in body ? pyStr(body[k]) : "");
+    // The message with its pasted images named at the end (chat-images.ts), or an error.
+    const messageWithImages = (): { message: string } | { error: string } => {
+      const images = body.images === undefined ? [] : body.images;
+      if (!Array.isArray(images) || images.some((i: any) => !i || typeof i !== "object" || typeof i.name !== "string" || typeof i.n !== "number")) {
+        return { error: "bad images" };
+      }
+      try {
+        return { message: withImages(imageDir(), str("message"), images) };
+      } catch (e) {
+        if (e instanceof ValueError) return { error: e.message };
+        throw e;
+      }
+    };
     if (p === "/api/refresh") {
       state.wantNetwork = state.network || truthy(body.network);
       state.refreshNow = state.wantNetwork;
@@ -667,6 +689,17 @@ export function makeServer(state: State, port: number, token: string): http.Serv
       const id = str("id");
       return CHAT_ID.test(id) ? id : null;
     };
+    if (p === "/api/chat/image") {
+      // A pasted image: store it and return its name. Only the page's own token gets here.
+      const data = str("data");
+      if (!data || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) return send(res, 400, { error: "the image is not base64" });
+      try {
+        return send(res, 200, { name: saveImage(imageDir(), Buffer.from(data, "base64")) });
+      } catch (e) {
+        if (e instanceof ValueError) return send(res, 400, { error: e.message });
+        throw e;
+      }
+    }
     if (p === "/api/chat/new") {
       const project = str("project");
       const agent = str("agent");
@@ -679,6 +712,8 @@ export function makeServer(state: State, port: number, token: string): http.Serv
       }
       if (!agent || agent.startsWith("-") || model.startsWith("-")) return send(res, 400, { error: "bad agent or model" });
       if (!message.trim()) return send(res, 400, { error: "message is required" });
+      const full = messageWithImages();
+      if ("error" in full) return send(res, 400, { error: full.error });
       const created = await new Promise<{ id: string } | { code: number; error: string }>((resolve) => {
         const bin = path.join(state.center.root, "bin", "acc");
         execFile(bin, ["chat", "new", project, ...tasks.flatMap((t: string) => ["--task", t])],
@@ -696,7 +731,7 @@ export function makeServer(state: State, port: number, token: string): http.Serv
       // page can open it and the user can send again.
       const id = created.id;
       return accCmd("chat", 409, "chat-new", id,
-        ["send", id, "--agent", agent, ...(model ? ["--model", model] : []), "--", message], () => ({ id }), undefined, { id });
+        ["send", id, "--agent", agent, ...(model ? ["--model", model] : []), "--", full.message], () => ({ id }), undefined, { id });
     }
     if (p === "/api/chat/send") {
       const id = chatId();
@@ -706,8 +741,10 @@ export function makeServer(state: State, port: number, token: string): http.Serv
       const message = str("message");
       if (!agent || agent.startsWith("-") || model.startsWith("-")) return send(res, 400, { error: "bad agent or model" });
       if (!message.trim()) return send(res, 400, { error: "message is required" });
+      const full = messageWithImages();
+      if ("error" in full) return send(res, 400, { error: full.error });
       return accCmd("chat", 409, "chat-send", id,
-        ["send", id, "--agent", agent, ...(model ? ["--model", model] : []), "--", message], () => ({ id }));
+        ["send", id, "--agent", agent, ...(model ? ["--model", model] : []), "--", full.message], () => ({ id }));
     }
     if (p === "/api/chat/attach" || p === "/api/chat/detach") {
       const id = chatId();
@@ -766,6 +803,15 @@ export function makeServer(state: State, port: number, token: string): http.Serv
       if (!id) return send(res, 400, { error: "bad dispatch id" });
       if (typeof body.isolated !== "boolean") return send(res, 400, { error: "isolated must be true or false" });
       return acc("dispatch-isolate", id, ["--isolate", id, body.isolated ? "on" : "off"], () => ({ ok: true }));
+    }
+    if (p === "/api/dispatch/unqueue") {
+      // Remove one queued message before its turn starts. Under the dispatch guard (dispatch.ts).
+      const id = dispatchId();
+      if (!id) return send(res, 400, { error: "bad dispatch id" });
+      const qid = str("qid");
+      if (!/^[0-9a-f-]{36}$/.test(qid)) return send(res, 400, { error: "bad queued message id" });
+      if (!dequeue(state.center.root, id, qid)) return send(res, 409, { error: "That message is no longer queued: its turn started." });
+      return send(res, 200, { ok: true });
     }
     if (p === "/api/dispatch/stop") {
       const id = dispatchId();
@@ -868,6 +914,11 @@ export function makeServer(state: State, port: number, token: string): http.Serv
       if (!res.headersSent) send(res, 500, { error: errText(e) });
       else res.end();
     });
+  });
+
+  server.on("listening", () => {
+    page = loadPage(server);
+    page.catch((e) => console.error(`dashboard: the page server failed to start: ${errText(e)}`));
   });
 
   setInterval(() => {

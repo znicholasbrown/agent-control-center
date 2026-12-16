@@ -160,7 +160,7 @@ bin/wt-new <repo> <task-slug>
 | `acc status` | Shows every task, worktree, session, and release (same as `bin/status`). |
 | `acc run <project>/<task> [--agent claude\|codex] [--model <model>] [--dry-run]` | Pulls the docs, starts the agent in the task's worktree with a prompt that points at the handoff, then pushes the docs when the agent exits. `--dry-run` prints the command and starts nothing. |
 | `acc dispatch <project>/<task> [--agent claude\|codex] [--model <model>] [--wait] [-- <message>]` | Starts a session without a terminal and prints its dispatch id. `acc dispatch --id <id> [--model <model>] [--wait] [--] <message>` continues it; `--model` applies to that turn only. `acc dispatch --stop <id>` stops the running turn. `acc dispatch --isolate <id> on\|off` turns the notes about other sessions off or on. `acc dispatch --wait-idle <id> [--timeout <seconds>]` waits until no turn runs (default 300 s); it exits 1 on timeout. |
-| `acc chat new <project> [--task <task>]... [--title <title>]` | Starts a chat in the project and prints its id. `acc chat send <chat> --agent claude\|codex [--model <model>] [--wait] -- <message>` sends a message to that harness's session in the chat. `acc chat attach [<chat>] <task>` and `acc chat detach [<chat>] <task>` attach or detach a task; in a chat turn, the chat id is optional. `acc chat rename <chat> <title>` renames it. `acc chat ls [<project>] [--json]` lists chats. |
+| `acc chat new <project> [--task <task>]... [--title <title>]` | Starts a chat in the project and prints its id. `acc chat send <chat> --agent claude\|codex [--model <model>] [--wait] -- <message>` sends a message to that harness's session in the chat; while that session runs a turn, the message is queued (the command prints `queued <id>`) and runs as its next turn. `acc chat attach [<chat>] <task>` and `acc chat detach [<chat>] <task>` attach or detach a task; in a chat turn, the chat id is optional. `acc chat rename <chat> <title>` renames it. `acc chat ls [<project>] [--json]` lists chats. |
 | `acc sessions [--json] [--all]` | Lists agent sessions that have not ended, with the command that resumes each one. `--all` includes ended sessions. |
 | `acc dashboard` | Starts, stops, or inspects the status page. |
 | `acc wt new\|ls\|prune` | Creates, lists, or prunes worktrees. |
@@ -205,7 +205,23 @@ starts a chat with that task attached. The session panel of a
 dispatched session links to its chat (`Open chat`). A chat page shows
 the conversation, a `Stop` button while a turn runs, a `Show` filter
 for one harness, and the message box with a harness and model picker.
-Next to it is a panel with these tabs:
+The model picker lists the models each harness keeps in its local
+catalog (`~/.claude/cache/model-catalog/` for Claude Code,
+`~/.codex/models_cache.json` for Codex) and the models used in the
+chat. To use a model that is not listed, type its name and pick
+`Use <name>`; the picker then keeps that name for the harness.
+
+To add an image to a message, paste it into the message box. The
+control center stores the image in
+`${XDG_DATA_HOME:-~/.local/share}/agent-control-center/chat-images/`
+(set `ACC_IMAGE_DIR` to change the folder) and puts `[Image #n]` in the
+text at the cursor. A preview of each image shows under the text.
+Remove a preview, or delete every `[Image #n]` from the text, to remove
+the image. When you send, the message ends with one line per image
+with its file path, and the agent opens each file with its file tools.
+
+Next to the conversation is a panel with these tabs. The tab row does
+not scroll: the file tabs share its width.
 
 - `Context`: the attached tasks, the chat's sessions, related sessions,
   and the tasks' worktrees. Each session shows its token totals and a
@@ -218,6 +234,22 @@ Next to it is a panel with these tabs:
   writes the file. If the file changed on disk since you opened it, the
   save stops and `Reload` reads it again. Files in a `code/<repo>/main`
   reference checkout or a `.git` folder cannot be saved.
+
+In the conversation, each reply shows in full. The agent's work before
+the reply (its progress notes and tool calls, in order) folds into one
+line, such as `43 steps and 24 updates`; click it to read the work.
+While a turn runs, the newest tool call shows under that line.
+
+While a session runs a turn, `Send` reads `Queue`. A queued message
+shows above the message box, where you can remove it. When the turn
+ends, the queued messages run together as the session's next turn.
+`Stop` drops the queued messages and puts their text back in the
+message box. Claude Code and the Codex app server can also take a
+message in the middle of a turn; the control center does not use that
+yet, because its runner starts one harness process per turn.
+
+The message box keeps your draft in the browser for each chat, so a
+reload or a visit to another chat does not lose it. A send clears it.
 
 Under each agent turn, a chip names each file that the turn edited. A
 click opens the file in the panel.
@@ -241,7 +273,11 @@ bin/status              # the same summary in the terminal
 ```
 
 The page is at http://127.0.0.1:7480/ and only this machine can open
-it. Running `bin/dashboard` again opens the running page. While a
+it. If port 7480 is in use, the server takes the next free port and
+`bin/dashboard` prints the address. `--port <n>` asks for one port and
+fails if it is in use. Running `bin/dashboard` again opens the running
+page. The first start installs the page's node modules with `npm ci`,
+and so does the first start after the lock file changes. While a
 browser has the page open, the server checks worktrees every minute
 and pushes changes to the page as they happen; when no page is open,
 it does nothing. It fetches from GitHub only while a tab with the page
@@ -354,9 +390,10 @@ that contain script or load other files, and writes `icons/index.json`.
 Commit `icons/`, so other machines get the same icons. The skill lists
 the other source options.
 
-The page is a Vue app in `dashboard/web-src`, committed prebuilt to
-`dashboard/web`; the server and `bin/status` are in `dashboard/server`.
-To change the page, see `dashboard/web-src/README.md`.
+The page is a Vue app in `dashboard/web-src`. The server runs it from
+source through Vite, so no build is committed and an edit shows at once.
+The server and `bin/status` are in `dashboard/server`. To change the
+page, see `dashboard/web-src/README.md`.
 
 ### The fetch cache
 

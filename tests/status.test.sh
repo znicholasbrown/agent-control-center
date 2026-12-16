@@ -16,8 +16,10 @@ SERVER_PID=""
 cleanup() { [ -n "$SERVER_PID" ] && { kill "$SERVER_PID"; wait "$SERVER_PID"; } 2>/dev/null; [ -n "${KEEP:-}" ] || rm -rf "$TMP"; }
 trap cleanup EXIT
 
+"$ROOT/dashboard/ensure-deps.sh" || exit 1   # the page's node modules
 mkdir -p "$C/bin/adapters" "$C/projects/demo/handoffs" "$C/projects/demo/code" "$C/dashboard"
-cp -R "$ROOT/dashboard/server" "$ROOT/dashboard/web" "$C/dashboard/"
+cp -R "$ROOT/dashboard/server" "$C/dashboard/"
+ln -s "$ROOT/dashboard/web-src" "$C/dashboard/web-src"
 cp "$ROOT/bin/status" "$ROOT/bin/acc" "$C/bin/"
 cp "$ROOT/bin/adapters/claude-session.sh" "$ROOT/bin/adapters/session-record.sh" "$C/bin/adapters/"
 echo "name=sandbox" >"$C/.control-center"
@@ -322,7 +324,8 @@ get() { curl -s "http://127.0.0.1:$PORT$1"; }
 scheck "events stream sends a version"   "$(curl -s -N -m 2 "http://127.0.0.1:$PORT/api/events" | grep -c '^data: {"version": [0-9]*}$' | awk '{print ($1 > 0)}')" 1
 scheck "events stream checks Host"       "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.test' "http://127.0.0.1:$PORT/api/events")" 403
 scheck "page routes serve index.html"    "$(curl -s "http://127.0.0.1:$PORT/view/tasks" | grep -c 'name="cc-token"')" 1
-scheck "static path cannot escape web/"  "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/..%2fserver%2fmain.ts")" 404
+scheck "page path cannot escape web-src" "$(curl -s "http://127.0.0.1:$PORT/..%2fserver%2fmain.ts" | grep -c makeServer)" 0
+scheck "page server refuses other files" "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/@fs$C/dashboard/server/main.ts")" 403
 scheck "archive check lists blockers"    "$(get '/api/project/check?slug=demo' | jq '.blockers | length > 0')" true
 scheck "archive refuses unsafe project"  "$(post "$TOKEN" /api/project/archive '{"slug":"demo"}')" 409
 scheck "demo code is untouched"          "$([ -d "$C/projects/demo/code/repo/local-task" ] && echo yes)" yes

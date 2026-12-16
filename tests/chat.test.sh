@@ -72,7 +72,6 @@ unset ACC_CHAT ACC_AGENT ACC_TASK
 DEMO="$(cd "$C/projects/demo" && pwd -P)"
 CD="$C/.state/chat"
 DD="$C/.state/dispatch"
-BUSY="acc: a turn is already running for this dispatch"
 ATTACH_HELP='When this chat starts work on a task, attach it with `acc chat attach <task>`. Detach a finished one with `acc chat detach <task>`. For new work, create the worktree and handoff with `wt-new <repo> <task>`, then attach the task.'
 chat_prompt() {
   printf 'You work in the control-center project demo, in %s.\nAttached tasks:\n' "$C/projects/demo"
@@ -210,9 +209,21 @@ reset
 STUB_SLEEP=3 run chat send "$two" --agent claude -- one
 busy="$out"
 run chat send "$two" --agent claude -- again
-check "a send while the turn runs exits 2 with the busy line" '[ $rc = 2 ] && [ "$(cat "$TMP/err")" = "$BUSY" ]'
+check "a send while the turn runs is queued" \
+  '[ $rc = 0 ] && grep -qE "^queued [0-9a-f-]{36}$" <<<"$out" && [ "$(wc -l <"$DD/$busy/queue.jsonl" | tr -d " ")" = 1 ]'
+run chat send "$two" --agent claude --model opus -- third
+check "a second send joins the queue" '[ $rc = 0 ] && [ "$(wc -l <"$DD/$busy/queue.jsonl" | tr -d " ")" = 2 ]'
 "$ACC" dispatch --wait-idle "$busy" >/dev/null 2>&1
-check "env: ACC_TASK is unset for a chat with two tasks" '[ "$(jq -r .task "$STUB_LOG")" = __unset__ ]'
+check "the queued messages run as one next turn, with the newest model" \
+  '[ "$(jq -sc "[.[] | select(.type == \"user\") | [.text, .model]]" "$DD/$busy/turns.jsonl")" = "[[\"one\",null],[\"again\\n\\nthird\",\"opus\"]]" ]'
+check "the queue is empty after it ran" '[ ! -e "$DD/$busy/queue.jsonl" ] && [ ! -e "$DD/$busy/turn.lock" ]'
+check "env: ACC_TASK is unset for a chat with two tasks" '[ "$(tail -1 "$STUB_LOG" | jq -r .task)" = __unset__ ]'
+STUB_SLEEP=3 run chat send "$two" --agent claude -- four
+run chat send "$two" --agent claude -- five
+run dispatch --stop "$busy"
+check "stop drops the queued messages" '[ $rc = 0 ] && [ ! -e "$DD/$busy/queue.jsonl" ]'
+"$ACC" dispatch --wait-idle "$busy" >/dev/null 2>&1
+check "a stopped turn runs no queued message" '! grep -q "\"five\"" "$DD/$busy/turns.jsonl"'
 before="$(ndisp)"
 run chat send "$two" --agent nope -- hi
 check "an unknown agent exits 2 and creates no dispatch" '[ $rc = 2 ] && one_err && grep -q "unknown agent" "$TMP/err" && [ "$(ndisp)" = "$before" ]'

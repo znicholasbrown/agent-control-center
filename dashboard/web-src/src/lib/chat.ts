@@ -6,10 +6,15 @@ import type { ChatEvent, ChatItem, Tokens } from "./types"
 export const STALE_ERROR = "The turn stopped without finishing"
 
 export interface TurnEnd { ok: boolean; error: string | null; tokens: Tokens | null }
+/** One part of a turn's work, in the order the agent did it: a text it wrote, or a tool it ran. */
+export type WorkItem = { kind: "text"; text: string } | { kind: "tool"; name: string; summary: string }
+
 export interface ChatTurn {
   user: string
   agent: string[]
   tools: { name: string; summary: string }[]
+  /** The agent's texts and tool calls in order. */
+  work: WorkItem[]
   /** The paths the turn's edit tools changed, once each, as the tools gave them (absolute or relative to the session's cwd). */
   edits: string[]
   /** null while the turn runs. */
@@ -21,15 +26,20 @@ export interface ChatTurn {
 function grouped(items: ChatItem[], stale: boolean): { turn: ChatTurn; first: ChatItem }[] {
   const out: { turn: ChatTurn; first: ChatItem }[] = []
   const current = (i: ChatItem): ChatTurn => {
-    if (!out.length) out.push({ turn: { user: "", agent: [], tools: [], edits: [], end: null }, first: i })
+    if (!out.length) out.push({ turn: { user: "", agent: [], tools: [], work: [], edits: [], end: null }, first: i })
     return out[out.length - 1].turn
   }
   for (const i of items) {
-    if (i.type === "user") out.push({ turn: { user: i.text, agent: [], tools: [], edits: [], end: null }, first: i })
-    else if (i.type === "agent") current(i).agent.push(i.text)
+    if (i.type === "user") out.push({ turn: { user: i.text, agent: [], tools: [], work: [], edits: [], end: null }, first: i })
+    else if (i.type === "agent") {
+      const t = current(i)
+      t.agent.push(i.text)
+      t.work.push({ kind: "text", text: i.text })
+    }
     else if (i.type === "tool") {
       const t = current(i)
       t.tools.push({ name: i.name, summary: i.summary })
+      t.work.push({ kind: "tool", name: i.name, summary: i.summary })
       if (i.action === "edit") for (const p of i.paths ?? []) if (!t.edits.includes(p)) t.edits.push(p)
     }
     else if (i.type === "stopped") current(i).end = "stopped"
@@ -110,7 +120,12 @@ export interface SessionLog {
   items: ChatItem[]
   running: boolean
   stale: boolean
+  /** Messages sent while a turn ran; they run as the next turn (server dispatch.ts). */
+  queue?: QueuedMessage[]
 }
+
+/** A message that waits for the running turn of its session to end. */
+export interface QueuedMessage { qid: string; message: string; model: string | null; at: string }
 
 /**
  * A turn of a chat. ChatTurn.agent holds the reply texts, so the
@@ -250,4 +265,79 @@ export function relatedSessions<S extends { id: string; task: string | null; wor
 export function pendingTaskStep(hasRow: boolean, project: string, autoProject: string): "apply" | "drop" | "wait" {
   if (project !== autoProject) return "drop"
   return hasRow ? "apply" : "wait"
+}
+
+/** A model the picker offers: its id (passed to the harness) and the name it shows. */
+export interface ModelChoice { id: string; name: string }
+
+/**
+ * The models the picker lists for one harness, each once: the ones used in
+ * this chat (newest first), then the harness's catalog, then the names you
+ * typed before. A used or typed id that the catalog knows takes its name.
+ */
+export function modelChoices(catalog: ModelChoice[], used: string[], typed: string[]): { used: ModelChoice[]; catalog: ModelChoice[]; typed: ModelChoice[] } {
+  const known = new Map(catalog.map((m) => [m.id, m]))
+  const seen = new Set<string>()
+  const take = (ids: string[]) => ids.filter((id) => id && !seen.has(id) && seen.add(id)).map((id) => known.get(id) ?? { id, name: id })
+  const u = take(used)
+  const c = take(catalog.map((m) => m.id))
+  return { used: u, catalog: c, typed: take(typed) }
+}
+
+/** The name the picker shows for a model id: the catalog's name, else the id. */
+export function modelLabel(catalog: ModelChoice[], id: string): string {
+  return catalog.find((m) => m.id === id)?.name ?? id
+}
+
+const IMAGE_REF = /\[Image #(\d+)\]/g
+
+/** The image numbers a draft refers to, in order, each once. */
+export function imageRefs(text: string): number[] {
+  return [...new Set([...text.matchAll(IMAGE_REF)].map((m) => Number(m[1])))]
+}
+
+/** The draft without its references to image n, and without the spaces they leave behind. */
+export function dropImageRef(text: string, n: number): string {
+  // At the start of a line the space after it goes; elsewhere the space before it.
+  const t = `\\[Image #${n}\\]`
+  return text.replace(new RegExp(`^${t}[ \\t]?|[ \\t]?${t}`, "gm"), "")
+}
+
+/** The text with "[Image #n]" put in at the cursor, with a space before it where it needs one and a space after it. */
+export function insertImageRef(text: string, at: number, n: number): { text: string; caret: number } {
+  const before = text.slice(0, at), after = text.slice(at)
+  // A space always follows, so text typed next stays apart from the reference.
+  const token = `${before && !/\s$/.test(before) ? " " : ""}[Image #${n}]${/^\s/.test(after) ? "" : " "}`
+  return { text: before + token + after, caret: before.length + token.length }
+}
+
+const IMAGE_LINE = /^\[Image #(\d+)\]: (.*\/([0-9a-f]{64}\.(?:png|jpg|gif|webp)))$/
+
+/**
+ * A sent message split into its text and the images the server named at its
+ * end (server chat-images.ts: one "[Image #n]: <path>" line each).
+ */
+export function splitImages(text: string): { text: string; images: { n: number; name: string }[] } {
+  const lines = text.split("\n")
+  const images: { n: number; name: string }[] = []
+  while (lines.length) {
+    const m = IMAGE_LINE.exec(lines[lines.length - 1])
+    if (!m) break
+    images.unshift({ n: Number(m[1]), name: m[3] })
+    lines.pop()
+  }
+  if (!images.length) return { text, images }
+  return { text: lines.join("\n").replace(/\s+$/, ""), images }
+}
+
+/**
+ * A turn's reply and the work before it. The reply is the agent's last text
+ * (the answer, as in a terminal session); the work is every other text and
+ * tool call, in order, which the conversation folds. null: no text yet.
+ */
+export function splitWork(work: WorkItem[]): { work: WorkItem[]; reply: string | null } {
+  let last = -1
+  for (let i = work.length - 1; i >= 0; i--) if (work[i].kind === "text") { last = i; break }
+  if (last < 0) return { work, reply: null }
+  return { work: work.filter((_, i) => i !== last), reply: (work[last] as { text: string }).text }
 }
