@@ -347,3 +347,98 @@ export function pruneDispatches(root: string, days: number): void {
     if (!v.running && v.last_at < cutoff) fs.rmSync(dispatchDir(root, v.id), { recursive: true, force: true });
   }
 }
+
+// --- The queue ---------------------------------------------------------------
+// A message sent while a turn runs waits in queue.jsonl, one JSON line each.
+// When the turn ends, the runner takes every queued message and runs them as
+// the next turn (finishTurn). Both sides decide under the dispatch's guard,
+// so a message is never queued just after the runner found the queue empty.
+
+/** A message that waits for the running turn to end. */
+export interface QueuedMessage { qid: string; message: string; model: string | null; at: string }
+
+function readQueueFile(root: string, id: string): QueuedMessage[] {
+  let text: string;
+  try {
+    text = fs.readFileSync(file(root, id, "queue.jsonl"), "utf8");
+  } catch {
+    return [];
+  }
+  const out: QueuedMessage[] = [];
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      const q = JSON.parse(line);
+      if (typeof q?.qid === "string" && typeof q?.message === "string") {
+        out.push({ qid: q.qid, message: q.message, model: typeof q.model === "string" ? q.model : null, at: String(q.at ?? "") });
+      }
+    } catch {
+      // a torn line: skip it
+    }
+  }
+  return out;
+}
+
+function writeQueueFile(root: string, id: string, queue: QueuedMessage[]): void {
+  const p = file(root, id, "queue.jsonl");
+  if (!queue.length) return fs.rmSync(p, { force: true });
+  const tmp = `${p}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, queue.map((q) => JSON.stringify(q)).join("\n") + "\n");
+  fs.renameSync(tmp, p);
+}
+
+/** The queued messages, oldest first. */
+export function readQueue(root: string, id: string): QueuedMessage[] {
+  return readQueueFile(root, id);
+}
+
+/**
+ * Queues the message when a turn runs and returns it; returns null, and
+ * queues nothing, when no turn runs (the caller starts a turn instead).
+ */
+export function enqueueIfRunning(root: string, id: string, message: string, model: string | null, qid: string, at: string): QueuedMessage | null {
+  return withGuard(dispatchDir(root, id), `dispatch ${id}`, () => {
+    if (lockState(root, id) !== "running") return null;
+    const q: QueuedMessage = { qid, message, model, at };
+    writeQueueFile(root, id, [...readQueueFile(root, id), q]);
+    return q;
+  });
+}
+
+/** Removes one queued message. False when it is not in the queue (it ran, or was removed). */
+export function dequeue(root: string, id: string, qid: string): boolean {
+  return withGuard(dispatchDir(root, id), `dispatch ${id}`, () => {
+    const queue = readQueueFile(root, id);
+    const rest = queue.filter((q) => q.qid !== qid);
+    if (rest.length === queue.length) return false;
+    writeQueueFile(root, id, rest);
+    return true;
+  });
+}
+
+/** Removes every queued message and returns them. */
+export function clearQueue(root: string, id: string): QueuedMessage[] {
+  return withGuard(dispatchDir(root, id), `dispatch ${id}`, () => {
+    const queue = readQueueFile(root, id);
+    writeQueueFile(root, id, []);
+    return queue;
+  });
+}
+
+/**
+ * The runner's step at the end of a turn. With queued messages, it takes them
+ * all and returns them as one next turn: the messages joined by a blank line,
+ * with the model of the newest one; the lock stays. With none, it releases the
+ * lock and returns null.
+ */
+export function finishTurn(root: string, id: string, pid: number): { message: string; model: string | null } | null {
+  return withGuard(dispatchDir(root, id), `dispatch ${id}`, () => {
+    const queue = readQueueFile(root, id);
+    if (queue.length) {
+      writeQueueFile(root, id, []);
+      return { message: queue.map((q) => q.message).join("\n\n"), model: queue[queue.length - 1].model };
+    }
+    releaseLock(root, id, pid);
+    return null;
+  });
+}

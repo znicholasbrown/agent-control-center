@@ -352,3 +352,13 @@ test("image references: insert at the cursor, list, drop, and split from a sent 
     { text: "see [Image #1]", images: [{ n: 1, name: `${hash}.png` }] })
   assert.deepEqual(splitImages("[Image #1]: /not/an/image.txt"), { text: "[Image #1]: /not/an/image.txt", images: [] })
 })
+
+test("a turn keeps its texts and tool calls in order; the last text is the reply", async () => {
+  const { chatTurns, splitWork } = await import("../dashboard/web-src/src/lib/chat.ts")
+  const [t] = chatTurns([user("q"), agent("looking"), tool("Read", "a.ts"), agent("the answer"), tool("Bash", "ls"), end(true)], false)
+  assert.deepEqual(t.work.map((w) => w.kind), ["text", "tool", "text", "tool"])
+  const s = splitWork(t.work)
+  assert.equal(s.reply, "the answer")
+  assert.deepEqual(s.work, [{ kind: "text", text: "looking" }, { kind: "tool", name: "Read", summary: "a.ts" }, { kind: "tool", name: "Bash", summary: "ls" }])
+  assert.deepEqual(splitWork([{ kind: "tool", name: "Bash", summary: "ls" }]), { work: [{ kind: "tool", name: "Bash", summary: "ls" }], reply: null })
+})

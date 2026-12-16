@@ -3,23 +3,28 @@
 // and model of the next message and the send button. The harness is by
 // default the one of the last turn; the model applies to that one turn
 // (ModelPicker). Enter sends; Shift+Enter (or Enter while an input method
-// composes) adds a line. A harness that runs a turn now cannot take a
-// message until the turn ends.
+// composes) adds a line.
 // A pasted image is stored on this machine at once (lib/chats.ts uploadImage)
 // and goes into the text as "[Image #n]" at the cursor. Its preview shows
 // under the text; removing it removes its references from the text, and
 // deleting every reference from the text removes it. A send carries the
 // images the text refers to; the server names their files at the end.
+// While the chosen harness runs a turn, Send reads "Queue": the message waits
+// and runs as that session's next turn.
+// The draft (text, pasted images, harness, model) is kept in this browser
+// under draftKey, so a reload or a visit to another chat does not lose it.
+// Only a send that the server took clears it. restore() puts the text of
+// queued messages back after a Stop.
 // The New chat screen uses the same box: slot "chips" goes above the row,
 // slot "start" at the start of the row.
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue"
-import { LoaderCircle, Send, X } from "@lucide/vue"
+import { ListPlus, LoaderCircle, Send, X } from "@lucide/vue"
 import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import HarnessLogo from "./HarnessLogo.vue"
 import ModelPicker from "./ModelPicker.vue"
-import { AGENTS, agentLabel, defaultAgent, dropImageRef, imageRefs, insertImageRef, modelSuggestions, taskChat, type SessionLog } from "@/lib/chat"
+import { AGENTS, agentLabel, defaultAgent, dropImageRef, imageRefs, insertImageRef, modelSuggestions, splitImages, taskChat, type SessionLog } from "@/lib/chat"
 import { imageUrl, uploadImage, type MessageImage } from "@/lib/chats"
 
 const props = withDefaults(defineProps<{
@@ -31,6 +36,8 @@ const props = withDefaults(defineProps<{
   submitLabel?: string
   disabled?: boolean
   autofocus?: boolean
+  /** Where the draft is kept in this browser: the chat id, or "new" for the New chat screen. */
+  draftKey: string
 }>(), { sessions: () => [], runningAgents: () => [], submitLabel: "Send", disabled: false, autofocus: false })
 /** The error line under the box: a failed send, or one the page sets. */
 const error = defineModel<string | null>("error", { default: null })
@@ -55,7 +62,54 @@ interface Pasted { n: number; name: string | null; preview: string; failed: bool
 const images = ref<Pasted[]>([])
 let nextImage = 1
 const uploading = computed(() => images.value.some((i) => !i.name && !i.failed))
-const canSend = computed(() => !props.disabled && !sending.value && !busy.value && !uploading.value && !!text.value.trim())
+const canSend = computed(() => !props.disabled && !sending.value && !uploading.value && !!text.value.trim())
+
+// The draft in localStorage. Images go in once they are stored on the server.
+interface Draft { text: string; images: { n: number; name: string }[]; agent: string | null; model: string }
+const DRAFT = `acc.draft.${props.draftKey}`
+function loadDraft() {
+  let d: Partial<Draft> | null = null
+  try {
+    d = JSON.parse(localStorage.getItem(DRAFT) ?? "null")
+  } catch {
+    d = null
+  }
+  if (!d || typeof d.text !== "string") return
+  text.value = d.text
+  picked.value = typeof d.agent === "string" ? d.agent : null
+  model.value = typeof d.model === "string" ? d.model : ""
+  const imgs = Array.isArray(d.images) ? d.images.filter((i) => Number.isInteger(i?.n) && typeof i?.name === "string") : []
+  images.value = imgs.map((i) => ({ n: i.n, name: i.name, preview: "", failed: false }))
+  nextImage = Math.max(0, ...imgs.map((i) => i.n)) + 1
+}
+loadDraft()
+watch([text, images, picked, model], () => {
+  const kept = images.value.filter((i) => i.name).map((i) => ({ n: i.n, name: i.name! }))
+  if (!text.value && !kept.length) return localStorage.removeItem(DRAFT)
+  const d: Draft = { text: text.value, images: kept, agent: picked.value, model: model.value }
+  localStorage.setItem(DRAFT, JSON.stringify(d))
+}, { deep: true })
+
+/**
+ * Puts the text of queued messages back after a Stop, before the current
+ * draft. Their pasted images come back as previews, renumbered after the
+ * draft's own.
+ */
+function restore(messages: string[]) {
+  const parts: string[] = []
+  for (const m of messages) {
+    const { text: t, images: imgs } = splitImages(m)
+    let out = t
+    for (const i of imgs) {
+      const n = nextImage++
+      out = out.replaceAll(`[Image #${i.n}]`, `[Image #\u0000${n}]`)
+      images.value = [...images.value, { n, name: i.name, preview: "", failed: false }]
+    }
+    parts.push(out.replaceAll("#\u0000", "#"))
+  }
+  text.value = [...parts, text.value].filter((x) => x.trim()).join("\n\n")
+}
+defineExpose({ restore })
 
 const box = ref<HTMLTextAreaElement | null>(null)
 function forget(i: Pasted) {
@@ -170,7 +224,13 @@ function onEnter(e: KeyboardEvent) {
             </SelectContent>
           </Select>
           <ModelPicker v-model="model" :agent="agent" :used="used" :disabled="sending" />
-          <Button type="submit" size="sm" class="ml-1" :disabled="!canSend"><Send />{{ submitLabel }}</Button>
+          <Tooltip v-if="busy">
+            <TooltipTrigger as-child>
+              <Button type="submit" size="sm" class="ml-1" :disabled="!canSend"><ListPlus />Queue</Button>
+            </TooltipTrigger>
+            <TooltipContent>{{ agentLabel(agent) }} is working. The message runs when its turn ends.</TooltipContent>
+          </Tooltip>
+          <Button v-else type="submit" size="sm" class="ml-1" :disabled="!canSend"><Send />{{ submitLabel }}</Button>
         </div>
       </div>
     </div>

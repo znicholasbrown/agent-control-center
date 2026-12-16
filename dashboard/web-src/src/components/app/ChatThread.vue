@@ -1,15 +1,16 @@
 <script setup lang="ts">
 // A chat's conversation: a note on how it runs, then each turn (your message
 // with the harness it went to and its notes about other sessions folded, the
-// tool steps folded, the reply with its harness, and an error line for a
-// failed turn), with a line for each task that you or an agent attached or
+// agent's work folded (its texts and tool calls before the reply, in order;
+// while the turn runs, the latest tool call shows under the fold), the reply
+// with its harness in full, and an error line for a failed turn), with a line for each task that you or an agent attached or
 // detached, all in time order. Under it, a working line with Stop for each
 // session that runs a turn. Under a turn that edited files, a chip for each
 // file in the project; a click asks the page to open it (open-file). `show`
 // filters the turns by harness ("all", or one harness); attach lines always show.
 // A message's pasted images show as thumbnails under it; a click opens one.
 import { computed, ref, watch } from "vue"
-import { Bot, ChevronDown, ChevronRight, ChevronUp, CircleX, FileText, Info, Link2, Square, Unlink } from "@lucide/vue"
+import { Bot, ChevronDown, ChevronRight, CircleX, FileText, Info, Link2, Square, Unlink } from "@lucide/vue"
 import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import IconTip from "./IconTip.vue"
@@ -17,7 +18,7 @@ import WorkingRing from "./WorkingRing.vue"
 import { plural } from "@/lib/format"
 import { elapsed, useSecondClock } from "@/lib/clock"
 import { renderMarkdown } from "@/lib/markdown"
-import { agentLabel, chatEntries, splitImages, type SessionLog } from "@/lib/chat"
+import { agentLabel, chatEntries, splitImages, splitWork, type SessionLog, type WorkItem } from "@/lib/chat"
 import { imageUrl } from "@/lib/chats"
 import { stopTurn } from "@/lib/dispatch"
 import { centerPath, fileName } from "@/lib/files"
@@ -33,16 +34,15 @@ const props = defineProps<{
   /** Dispatch ids whose session row says a turn runs: the row can come before the refetched log. */
   runningIds: string[]
 }>()
-const emit = defineEmits<{ changed: []; error: [message: string]; "open-file": [path: string] }>()
+const emit = defineEmits<{ changed: []; error: [message: string]; "open-file": [path: string]; restore: [messages: string[]] }>()
 const clock = useSecondClock()
-const LONG = 600
 
 // key: stable while the chat grows (a turn's key and its part of the turn),
 // so an open fold stays on its entry when a running turn above it gains items.
 type Entry = { key: string } & (
   | { kind: "msg"; who: "user" | "agent"; text: string; harness: string; note?: string | null; images?: { n: number; name: string }[] }
   | { kind: "event"; event: ChatEvent }
-  | { kind: "steps"; tools: { name: string; summary: string }[] }
+  | { kind: "work"; items: WorkItem[]; running: boolean }
   | { kind: "files"; paths: string[] }
   | { kind: "failed"; error: string | null; harness: string }
   | { kind: "stopped" })
@@ -63,8 +63,10 @@ const entries = computed<Entry[]>(() => {
       const u = splitImages(t.user)
       out.push({ key: `${t.key}:user`, kind: "msg", who: "user", text: u.text, harness: t.harness, note: t.note, images: u.images })
     }
-    if (t.tools.length) out.push({ key: `${t.key}:steps`, kind: "steps", tools: t.tools })
-    if (t.agent.length) out.push({ key: `${t.key}:agent`, kind: "msg", who: "agent", text: t.agent.join("\n\n"), harness: t.harness })
+    // The reply (the last text) stays open; the texts and tools before it fold.
+    const { work, reply } = splitWork(t.work)
+    if (work.length) out.push({ key: `${t.key}:steps`, kind: "work", items: work, running: t.end === null })
+    if (reply !== null) out.push({ key: `${t.key}:agent`, kind: "msg", who: "agent", text: reply, harness: t.harness })
     const paths = [...new Set(t.edits.flatMap((p) => centerPath(p, t.cwd, props.project) ?? []))]
     if (paths.length) out.push({ key: `${t.key}:files`, kind: "files", paths })
     if (t.end === "stopped") out.push({ key: `${t.key}:end`, kind: "stopped" })
@@ -80,6 +82,14 @@ const notesOpen = ref(new Set<string>())
 watch(() => props.chatId, () => { open.value = new Set(); notesOpen.value = new Set() })
 const flipped = (set: Set<string>, k: string) => { const n = new Set(set); if (n.has(k)) n.delete(k); else n.add(k); return n }
 const html = (t: string) => renderMarkdown(t).html
+// The fold's label: what the agent did before its reply.
+function workLabel(items: WorkItem[]): string {
+  const tools = items.filter((w) => w.kind === "tool").length
+  const notes = items.length - tools
+  if (!tools) return plural(notes, "update")
+  return notes ? `${plural(tools, "step")} and ${plural(notes, "update")}` : plural(tools, "step")
+}
+const lastTool = (items: WorkItem[]) => [...items].reverse().find((w): w is Extract<WorkItem, { kind: "tool" }> => w.kind === "tool")
 
 // The sessions that run a turn now, each with when its turn started.
 const running = computed(() => props.sessions
@@ -93,7 +103,10 @@ const stopping = ref(new Set<string>())
 async function stop(did: string) {
   stopping.value = new Set(stopping.value).add(did)
   try {
+    // Stop drops the queued messages; their text goes back to the message box.
+    const queued = props.sessions.find((x) => x.meta.dispatch_id === did)?.queue ?? []
     await stopTurn(did)
+    if (queued.length) emit("restore", queued.map((q) => q.message))
     emit("changed")
   } catch (e) {
     emit("error", (e as Error).message)
@@ -117,15 +130,21 @@ async function stop(did: string) {
           <component :is="m.event.type === 'attach' ? Link2 : Unlink" class="size-3.5 shrink-0" aria-hidden="true" />
           <span class="min-w-0 truncate">{{ who(m.event.by) }} {{ m.event.type === "attach" ? "attached" : "detached" }} <span class="font-mono">{{ taskSlug(m.event.task) }}</span></span>
         </li>
-        <li v-else-if="m.kind === 'steps'">
+        <li v-else-if="m.kind === 'work'">
           <button type="button" :aria-expanded="open.has(m.key)"
             class="inline-flex items-center gap-1 rounded-sm text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
             @click="open = flipped(open, m.key)">
-            <component :is="open.has(m.key) ? ChevronDown : ChevronRight" class="size-3.5" aria-hidden="true" />{{ plural(m.tools.length, "step") }}
+            <component :is="open.has(m.key) ? ChevronDown : ChevronRight" class="size-3.5" aria-hidden="true" />{{ workLabel(m.items) }}
           </button>
-          <ul v-if="open.has(m.key)" class="mt-1.5 flex flex-col gap-0.5 border-l pl-3 font-mono text-xs text-muted-foreground">
-            <li v-for="(t, k) in m.tools" :key="k" class="[overflow-wrap:anywhere]"><span class="text-foreground">{{ t.name }}</span> {{ t.summary }}</li>
-          </ul>
+          <p v-if="m.running && !open.has(m.key) && lastTool(m.items)" class="mt-1 truncate border-l pl-3 font-mono text-xs text-muted-foreground">
+            <span class="text-foreground">{{ lastTool(m.items)!.name }}</span> {{ lastTool(m.items)!.summary }}
+          </p>
+          <ol v-if="open.has(m.key)" class="mt-1.5 flex flex-col gap-1.5 border-l pl-3 text-xs text-muted-foreground">
+            <li v-for="(w, k) in m.items" :key="k" class="[overflow-wrap:anywhere]">
+              <div v-if="w.kind === 'text'" class="prose-handoff py-0.5 text-[13px] text-muted-foreground" v-html="html(w.text)" />
+              <p v-else class="font-mono"><span class="text-foreground">{{ w.name }}</span> {{ w.summary }}</p>
+            </li>
+          </ol>
         </li>
         <li v-else-if="m.kind === 'files'">
           <ul aria-label="Edited files" class="flex flex-wrap gap-1.5">
@@ -152,13 +171,8 @@ async function stop(did: string) {
           <IconTip v-if="m.who === 'agent'" :icon="Bot" label="Agent" icon-class="size-4" class="mt-2 shrink-0 self-start text-muted-foreground" />
           <div class="min-w-0" :class="m.who === 'user' ? 'max-w-[85%] rounded-2xl rounded-br-md bg-muted px-3.5 py-2.5' : 'flex-1'">
             <p class="mb-1 text-xs font-medium text-muted-foreground" :class="m.who === 'agent' && 'mt-1.5'">{{ m.who === "user" ? `To ${agentLabel(m.harness)}` : agentLabel(m.harness) }}</p>
-            <div v-if="m.who === 'agent'" class="prose-handoff text-sm [overflow-wrap:anywhere]" :class="m.text.length > LONG && !open.has(m.key) && 'line-clamp-[10]'" v-html="html(m.text)" />
-            <p v-else class="text-sm leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]" :class="m.text.length > LONG && !open.has(m.key) && 'line-clamp-6'">{{ m.text }}</p>
-            <button v-if="m.text.length > LONG" type="button" :aria-expanded="open.has(m.key)"
-              class="mt-1 inline-flex items-center gap-1 rounded-sm text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-              @click="open = flipped(open, m.key)">
-              <component :is="open.has(m.key) ? ChevronUp : ChevronDown" class="size-3.5" aria-hidden="true" />{{ open.has(m.key) ? "Show less" : "Show more" }}
-            </button>
+            <div v-if="m.who === 'agent'" class="prose-handoff text-sm [overflow-wrap:anywhere]" v-html="html(m.text)" />
+            <p v-else class="text-sm leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">{{ m.text }}</p>
             <ul v-if="m.images?.length" class="mt-2 flex flex-wrap gap-2" aria-label="Pasted images">
               <li v-for="i in m.images" :key="i.n" class="relative">
                 <a :href="imageUrl(i.name)" target="_blank" rel="noopener" class="block size-16 overflow-hidden rounded-md border bg-background outline-none focus-visible:ring-2 focus-visible:ring-ring">

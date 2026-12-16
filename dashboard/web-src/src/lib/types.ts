@@ -186,7 +186,8 @@ export interface ChatEvent { type: "attach" | "detach"; task: string; by: string
 export interface ChatLog {
   chat: { chat_id: string; project: string; title: string; created_at: string; events: ChatEvent[] }
   tasks: { task: string; by: string; at: string }[]
-  sessions: DispatchLog[]
+  /** Each session's log, with the messages queued for its running turn. */
+  sessions: (DispatchLog & { queue?: { qid: string; message: string; model: string | null; at: string }[] })[]
 }
 
 export interface Clone {

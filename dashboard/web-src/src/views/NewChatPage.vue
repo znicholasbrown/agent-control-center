@@ -83,7 +83,7 @@ async function start(b: { agent: string; model?: string; message: string; images
     <div class="px-5 pt-4 md:px-6"><SidebarTrigger class="-ml-1" /></div>
     <div class="mx-auto flex w-full max-w-[780px] flex-col gap-6 px-5 pt-20 pb-16">
       <h1 class="text-2xl font-semibold tracking-tight">New chat</h1>
-      <ChatComposer v-model:error="error" :send="start" submit-label="Start" :disabled="!project" autofocus>
+      <ChatComposer v-model:error="error" draft-key="new" :send="start" submit-label="Start" :disabled="!project" autofocus>
         <template #chips>
           <ul v-if="attached.length" class="flex flex-wrap gap-1.5 px-1" aria-label="Attached tasks">
             <li v-for="t in attached" :key="t" class="inline-flex items-center gap-1 rounded-md border bg-muted/50 py-0.5 pr-0.5 pl-2 font-mono text-xs">

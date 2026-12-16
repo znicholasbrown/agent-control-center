@@ -6,10 +6,15 @@ import type { ChatEvent, ChatItem, Tokens } from "./types"
 export const STALE_ERROR = "The turn stopped without finishing"
 
 export interface TurnEnd { ok: boolean; error: string | null; tokens: Tokens | null }
+/** One part of a turn's work, in the order the agent did it: a text it wrote, or a tool it ran. */
+export type WorkItem = { kind: "text"; text: string } | { kind: "tool"; name: string; summary: string }
+
 export interface ChatTurn {
   user: string
   agent: string[]
   tools: { name: string; summary: string }[]
+  /** The agent's texts and tool calls in order. */
+  work: WorkItem[]
   /** The paths the turn's edit tools changed, once each, as the tools gave them (absolute or relative to the session's cwd). */
   edits: string[]
   /** null while the turn runs. */
@@ -21,15 +26,20 @@ export interface ChatTurn {
 function grouped(items: ChatItem[], stale: boolean): { turn: ChatTurn; first: ChatItem }[] {
   const out: { turn: ChatTurn; first: ChatItem }[] = []
   const current = (i: ChatItem): ChatTurn => {
-    if (!out.length) out.push({ turn: { user: "", agent: [], tools: [], edits: [], end: null }, first: i })
+    if (!out.length) out.push({ turn: { user: "", agent: [], tools: [], work: [], edits: [], end: null }, first: i })
     return out[out.length - 1].turn
   }
   for (const i of items) {
-    if (i.type === "user") out.push({ turn: { user: i.text, agent: [], tools: [], edits: [], end: null }, first: i })
-    else if (i.type === "agent") current(i).agent.push(i.text)
+    if (i.type === "user") out.push({ turn: { user: i.text, agent: [], tools: [], work: [], edits: [], end: null }, first: i })
+    else if (i.type === "agent") {
+      const t = current(i)
+      t.agent.push(i.text)
+      t.work.push({ kind: "text", text: i.text })
+    }
     else if (i.type === "tool") {
       const t = current(i)
       t.tools.push({ name: i.name, summary: i.summary })
+      t.work.push({ kind: "tool", name: i.name, summary: i.summary })
       if (i.action === "edit") for (const p of i.paths ?? []) if (!t.edits.includes(p)) t.edits.push(p)
     }
     else if (i.type === "stopped") current(i).end = "stopped"
@@ -110,7 +120,12 @@ export interface SessionLog {
   items: ChatItem[]
   running: boolean
   stale: boolean
+  /** Messages sent while a turn ran; they run as the next turn (server dispatch.ts). */
+  queue?: QueuedMessage[]
 }
+
+/** A message that waits for the running turn of its session to end. */
+export interface QueuedMessage { qid: string; message: string; model: string | null; at: string }
 
 /**
  * A turn of a chat. ChatTurn.agent holds the reply texts, so the
@@ -313,4 +328,16 @@ export function splitImages(text: string): { text: string; images: { n: number; 
   }
   if (!images.length) return { text, images }
   return { text: lines.join("\n").replace(/\s+$/, ""), images }
+}
+
+/**
+ * A turn's reply and the work before it. The reply is the agent's last text
+ * (the answer, as in a terminal session); the work is every other text and
+ * tool call, in order, which the conversation folds. null: no text yet.
+ */
+export function splitWork(work: WorkItem[]): { work: WorkItem[]; reply: string | null } {
+  let last = -1
+  for (let i = work.length - 1; i >= 0; i--) if (work[i].kind === "text") { last = i; break }
+  if (last < 0) return { work, reply: null }
+  return { work: work.filter((_, i) => i !== last), reply: (work[last] as { text: string }).text }
 }

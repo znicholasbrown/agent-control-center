@@ -7,12 +7,13 @@
 // The chat is fetched from /api/chat and fetched again when the snapshot
 // shows new activity in it (its row in the chat list, or one of its session
 // rows). A first message that failed on the New chat screen arrives in the
-// history state (chatError) and shows under the box. Below 1024px the panel
+// history state (chatError) and shows under the box. Messages queued for a
+// running turn show above the box. Below 1024px the panel
 // is a sheet over the page instead of a column, and starts closed.
 import { computed, nextTick, ref, watch } from "vue"
 import { RouterLink } from "vue-router"
 import { useMediaQuery } from "@vueuse/core"
-import { Ellipsis, PanelRight } from "@lucide/vue"
+import { Ellipsis, ListEnd, PanelRight, X } from "@lucide/vue"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet"
@@ -23,7 +24,8 @@ import ChatComposer from "@/components/app/ChatComposer.vue"
 import ChatPanel from "@/components/app/ChatPanel.vue"
 import ChatThread from "@/components/app/ChatThread.vue"
 import ProjectIcon from "@/components/app/ProjectIcon.vue"
-import { AGENTS, agentLabel, logLoader } from "@/lib/chat"
+import { AGENTS, agentLabel, logLoader, splitImages } from "@/lib/chat"
+import { unqueue } from "@/lib/dispatch"
 import { deleteChat, fetchChat, renameChat, sendChat, type MessageImage } from "@/lib/chats"
 import { ACTION_ICON } from "@/lib/icons"
 import { openFile } from "@/lib/open-files"
@@ -158,6 +160,22 @@ async function send(b: { agent: string; model?: string; message: string; images:
   if (cid === id.value) await reload()
 }
 const onError = (m: string) => { error.value = m }
+
+// Messages that wait for a running turn, oldest first. Remove takes one out
+// before its turn starts; Stop drops them all and the thread hands their text
+// back to the message box (restore).
+const composer = ref<InstanceType<typeof ChatComposer> | null>(null)
+const queued = computed(() => chatSessions.value
+  .flatMap((x) => (x.queue ?? []).map((q) => ({ ...q, harness: x.meta.agent, dispatchId: x.meta.dispatch_id, text: splitImages(q.message).text })))
+  .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0)))
+async function removeQueued(q: { qid: string; dispatchId: string }) {
+  try {
+    await unqueue(q.dispatchId, q.qid)
+  } catch (e) {
+    error.value = (e as Error).message
+  }
+  await reload()
+}
 // A file chip: open the file in the panel, and the panel if it is hidden.
 function onOpenFile(path: string) {
   openFile(id.value, path)
@@ -240,11 +258,26 @@ watch(log, async (l, old) => {
             <p v-if="loadError && !log && !deleting" class="text-sm text-destructive" role="alert">Could not load this chat: {{ loadError }}</p>
             <p v-else-if="!log" class="text-sm text-muted-foreground">Loading…</p>
             <ChatThread v-else :chat-id="id" :project="log.chat.project" :sessions="chatSessions" :events="log.chat.events" :show="show" :running-ids="runningIds"
-              @changed="reload" @error="onError" @open-file="onOpenFile" />
+              @changed="reload" @error="onError" @open-file="onOpenFile" @restore="(m) => composer?.restore(m)" />
           </div>
         </div>
         <div class="mx-auto w-full max-w-[780px] shrink-0 px-5 pb-5">
-          <ChatComposer v-model:error="error" :sessions="chatSessions" :running-agents="runningAgents" :send="send" :disabled="!log" />
+          <ul v-if="queued.length" class="mb-2 flex flex-col gap-1.5" aria-label="Queued messages">
+            <li v-for="q in queued" :key="q.qid" class="flex items-start gap-2 rounded-lg border border-dashed bg-muted/40 py-1.5 pr-1.5 pl-3 text-sm">
+              <ListEnd class="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <div class="min-w-0 flex-1">
+                <p class="text-xs font-medium text-muted-foreground">Queued for {{ agentLabel(q.harness) }}</p>
+                <p class="line-clamp-2 whitespace-pre-wrap [overflow-wrap:anywhere]">{{ q.text }}</p>
+              </div>
+              <Tooltip>
+                <TooltipTrigger as-child>
+                  <Button variant="ghost" size="icon-xs" aria-label="Remove queued message" @click="removeQueued(q)"><X /></Button>
+                </TooltipTrigger>
+                <TooltipContent>Remove queued message</TooltipContent>
+              </Tooltip>
+            </li>
+          </ul>
+          <ChatComposer ref="composer" v-model:error="error" :draft-key="id" :sessions="chatSessions" :running-agents="runningAgents" :send="send" :disabled="!log" />
         </div>
       </div>
       <ChatPanel v-if="wide && panelOpen && log" :log="log" @changed="reload" @error="onError" />

@@ -28,7 +28,7 @@ import { attachedTasks, readChat } from "./chat.ts";
 import { IMAGE_MAX, imageDir, imageFile, saveImage, withImages } from "./chat-images.ts";
 import { chatWorktrees, projectDocs, recentFiles, resolveProjectPath, searchFiles } from "./chat-files.ts";
 import { harnessModels } from "./models.ts";
-import { chatDispatches, dispatchDir, isIsolated, lockState, readItems, readMeta } from "./dispatch.ts";
+import { chatDispatches, dequeue, dispatchDir, isIsolated, lockState, readItems, readMeta, readQueue } from "./dispatch.ts";
 import { ValueError, asciiJson, isFile, iso, now, pyStr, realpath, truthy } from "./util.ts";
 
 const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "web");
@@ -481,7 +481,7 @@ export function makeServer(state: State, port: number, token: string): http.Serv
       if (!chat) return send(res, 404, { error: "no such chat" });
       const sessions = chatDispatches(root, id)
         .sort((a, b) => (a.meta.created_at < b.meta.created_at ? -1 : a.meta.created_at > b.meta.created_at ? 1 : 0))
-        .map((v) => ({ meta: v.meta, items: readItems(root, v.id), running: v.running, stale: v.stale }));
+        .map((v) => ({ meta: v.meta, items: readItems(root, v.id), running: v.running, stale: v.stale, queue: readQueue(root, v.id) }));
       return send(res, 200, { chat, tasks: attachedTasks(chat), sessions });
     }
     if (p === "/api/chat/files" || p === "/api/chat/search") {
@@ -813,6 +813,15 @@ export function makeServer(state: State, port: number, token: string): http.Serv
       if (!id) return send(res, 400, { error: "bad dispatch id" });
       if (typeof body.isolated !== "boolean") return send(res, 400, { error: "isolated must be true or false" });
       return acc("dispatch-isolate", id, ["--isolate", id, body.isolated ? "on" : "off"], () => ({ ok: true }));
+    }
+    if (p === "/api/dispatch/unqueue") {
+      // Remove one queued message before its turn starts. Under the dispatch guard (dispatch.ts).
+      const id = dispatchId();
+      if (!id) return send(res, 400, { error: "bad dispatch id" });
+      const qid = str("qid");
+      if (!/^[0-9a-f-]{36}$/.test(qid)) return send(res, 400, { error: "bad queued message id" });
+      if (!dequeue(state.center.root, id, qid)) return send(res, 409, { error: "That message is no longer queued: its turn started." });
+      return send(res, 200, { ok: true });
     }
     if (p === "/api/dispatch/stop") {
       const id = dispatchId();

@@ -160,7 +160,7 @@ bin/wt-new <repo> <task-slug>
 | `acc status` | Shows every task, worktree, session, and release (same as `bin/status`). |
 | `acc run <project>/<task> [--agent claude\|codex] [--model <model>] [--dry-run]` | Pulls the docs, starts the agent in the task's worktree with a prompt that points at the handoff, then pushes the docs when the agent exits. `--dry-run` prints the command and starts nothing. |
 | `acc dispatch <project>/<task> [--agent claude\|codex] [--model <model>] [--wait] [-- <message>]` | Starts a session without a terminal and prints its dispatch id. `acc dispatch --id <id> [--model <model>] [--wait] [--] <message>` continues it; `--model` applies to that turn only. `acc dispatch --stop <id>` stops the running turn. `acc dispatch --isolate <id> on\|off` turns the notes about other sessions off or on. `acc dispatch --wait-idle <id> [--timeout <seconds>]` waits until no turn runs (default 300 s); it exits 1 on timeout. |
-| `acc chat new <project> [--task <task>]... [--title <title>]` | Starts a chat in the project and prints its id. `acc chat send <chat> --agent claude\|codex [--model <model>] [--wait] -- <message>` sends a message to that harness's session in the chat. `acc chat attach [<chat>] <task>` and `acc chat detach [<chat>] <task>` attach or detach a task; in a chat turn, the chat id is optional. `acc chat rename <chat> <title>` renames it. `acc chat ls [<project>] [--json]` lists chats. |
+| `acc chat new <project> [--task <task>]... [--title <title>]` | Starts a chat in the project and prints its id. `acc chat send <chat> --agent claude\|codex [--model <model>] [--wait] -- <message>` sends a message to that harness's session in the chat; while that session runs a turn, the message is queued (the command prints `queued <id>`) and runs as its next turn. `acc chat attach [<chat>] <task>` and `acc chat detach [<chat>] <task>` attach or detach a task; in a chat turn, the chat id is optional. `acc chat rename <chat> <title>` renames it. `acc chat ls [<project>] [--json]` lists chats. |
 | `acc sessions [--json] [--all]` | Lists agent sessions that have not ended, with the command that resumes each one. `--all` includes ended sessions. |
 | `acc dashboard` | Starts, stops, or inspects the status page. |
 | `acc wt new\|ls\|prune` | Creates, lists, or prunes worktrees. |
@@ -234,6 +234,22 @@ not scroll: the file tabs share its width.
   writes the file. If the file changed on disk since you opened it, the
   save stops and `Reload` reads it again. Files in a `code/<repo>/main`
   reference checkout or a `.git` folder cannot be saved.
+
+In the conversation, each reply shows in full. The agent's work before
+the reply (its progress notes and tool calls, in order) folds into one
+line, such as `43 steps and 24 updates`; click it to read the work.
+While a turn runs, the newest tool call shows under that line.
+
+While a session runs a turn, `Send` reads `Queue`. A queued message
+shows above the message box, where you can remove it. When the turn
+ends, the queued messages run together as the session's next turn.
+`Stop` drops the queued messages and puts their text back in the
+message box. Claude Code and the Codex app server can also take a
+message in the middle of a turn; the control center does not use that
+yet, because its runner starts one harness process per turn.
+
+The message box keeps your draft in the browser for each chat, so a
+reload or a visit to another chat does not lose it. A send clears it.
 
 Under each agent turn, a chip names each file that the turn edited. A
 click opens the file in the panel.
