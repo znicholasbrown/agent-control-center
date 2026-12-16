@@ -273,7 +273,11 @@ bin/status              # the same summary in the terminal
 ```
 
 The page is at http://127.0.0.1:7480/ and only this machine can open
-it. Running `bin/dashboard` again opens the running page. While a
+it. If port 7480 is in use, the server takes the next free port and
+`bin/dashboard` prints the address. `--port <n>` asks for one port and
+fails if it is in use. Running `bin/dashboard` again opens the running
+page. The first start installs the page's node modules with `npm ci`,
+and so does the first start after the lock file changes. While a
 browser has the page open, the server checks worktrees every minute
 and pushes changes to the page as they happen; when no page is open,
 it does nothing. It fetches from GitHub only while a tab with the page
@@ -386,9 +390,10 @@ that contain script or load other files, and writes `icons/index.json`.
 Commit `icons/`, so other machines get the same icons. The skill lists
 the other source options.
 
-The page is a Vue app in `dashboard/web-src`, committed prebuilt to
-`dashboard/web`; the server and `bin/status` are in `dashboard/server`.
-To change the page, see `dashboard/web-src/README.md`.
+The page is a Vue app in `dashboard/web-src`. The server runs it from
+source through Vite, so no build is committed and an edit shows at once.
+The server and `bin/status` are in `dashboard/server`. To change the
+page, see `dashboard/web-src/README.md`.
 
 ### The fetch cache
 

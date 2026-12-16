@@ -15,8 +15,8 @@ import fs from "node:fs";
 import os from "node:os";
 import http from "node:http";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { PageServer } from "../web-src/dev-server.ts";
 import type { Obj } from "./util.ts";
 import type { GitScan } from "./scan.ts";
 import { Center } from "./scan.ts";
@@ -29,16 +29,12 @@ import { IMAGE_MAX, imageDir, imageFile, saveImage, saveUpload, uploadFile, with
 import { chatWorktrees, projectDocs, recentFiles, resolveProjectPath, searchFiles } from "./chat-files.ts";
 import { harnessModels } from "./models.ts";
 import { chatDispatches, dequeue, dispatchDir, isIsolated, lockState, readItems, readMeta, readQueue } from "./dispatch.ts";
-import { ValueError, asciiJson, isFile, iso, now, pyStr, realpath, truthy } from "./util.ts";
+import { ValueError, asciiJson, isFile, iso, now, pyStr, truthy } from "./util.ts";
 
-const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "web");
-const TYPES: Record<string, string> = {
-  ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
-  ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png",
-  ".woff2": "font/woff2", ".json": "application/json; charset=utf-8", ".map": "application/json; charset=utf-8",
-};
+const HTML = "text/html; charset=utf-8";
+// connect-src: the page's live-reload socket runs on the server's own port.
 const CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data: blob:;"
-  + " frame-ancestors 'none'";
+  + " connect-src 'self' ws://127.0.0.1:* ws://localhost:*; frame-ancestors 'none'";
 // Icon files come from other repos. Served alone, an SVG is a document at this
 // origin, so it gets no script and no outside loads even if the import check missed one.
 const ICON_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox";
@@ -236,7 +232,6 @@ function settingsView(state: State): Obj {
   const eff = summarizer.resolveCommand(root);
   const auto = summarizer.detected().find((k) => k.auto && k.found);
   const bin = path.join(root, "bin", "dashboard");
-  const portArg = state.port && state.port !== 7480 ? ` --port ${state.port}` : "";
   return {
     summarizer: {
       enabled: sum.enabled !== false, source: eff.source,
@@ -249,7 +244,7 @@ function settingsView(state: State): Obj {
       root, port: state.port, pid: process.pid, started_at: iso(state.startedAt),
       url: `http://127.0.0.1:${state.port}/`,
       commands: [
-        { label: "Start the server and open the page", command: `${bin} start${portArg}` },
+        { label: "Start the server and open the page", command: `${bin} start` },
         { label: "Stop the server", command: `${bin} stop` },
         { label: "Show whether it runs", command: `${bin} status` },
         { label: "Show the server log", command: `${bin} logs` },
@@ -303,32 +298,33 @@ function readBody(req: IncomingMessage, limit: number): Promise<Buffer> {
   });
 }
 
-export function makeServer(state: State, port: number, token: string): http.Server {
-  const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
-  const origins = new Set([...hosts].map((h) => `http://${h}`));
+/**
+ * The dashboard server. `loadPage` starts the page server (Vite) once this
+ * server listens; page requests wait for it. Set `state.port` to the bound
+ * port before the first request: the Host and Origin checks use it.
+ */
+export function makeServer(state: State, token: string,
+  loadPage: (server: http.Server) => Promise<PageServer>): http.Server {
   const tokenBuf = Buffer.from(token);
+  let page: Promise<PageServer> | null = null;
 
   const guard = (req: IncomingMessage, res: ServerResponse): boolean => {
-    if (!hosts.has(req.headers.host ?? "")) {
+    const hosts = [`127.0.0.1:${state.port}`, `localhost:${state.port}`];
+    if (!hosts.includes(req.headers.host ?? "")) {
       send(res, 403, { error: "unexpected Host header" });
       return false;
     }
     const origin = req.headers.origin;
-    if (origin && !origins.has(origin)) {
+    if (origin && !hosts.some((h) => origin === `http://${h}`)) {
       send(res, 403, { error: "unexpected Origin" });
       return false;
     }
     return true;
   };
 
-  const index = (res: ServerResponse) => {
-    let html: string;
-    try {
-      html = fs.readFileSync(path.join(WEB, "index.html"), "utf8");
-    } catch {
-      return send(res, 404, { error: "not found" });
-    }
-    send(res, 200, html.replaceAll("__CC_TOKEN__", token), TYPES[".html"]);
+  const index = async (req: IncomingMessage, res: ServerResponse) => {
+    const html = await (await page!).html(req.url ?? "/");
+    send(res, 200, html.replaceAll("__CC_TOKEN__", token), HTML);
   };
 
   const events = (req: IncomingMessage, res: ServerResponse) => {
@@ -355,26 +351,20 @@ export function makeServer(state: State, port: number, token: string): http.Serv
     void state.checkChanged();
   };
 
-  const staticFile = (res: ServerResponse, urlPath: string) => {
-    let rel: string;
-    try {
-      rel = decodeURIComponent(urlPath).replace(/^\/+/, "");
-    } catch {
-      return send(res, 404, { error: "not found" });
-    }
-    const root = realpath(WEB);
-    const f = realpath(path.join(root, rel));
-    if (rel.includes("\0") || (f !== root && !f.startsWith(root + path.sep))) return send(res, 404, { error: "not found" });
-    if (!isFile(f)) return index(res); // single-page app routes
-    if (f === path.join(root, "index.html")) return index(res);
-    send(res, 200, fs.readFileSync(f), TYPES[path.extname(f).toLowerCase()] ?? "application/octet-stream");
+  // Source modules and assets come from Vite; any other path is a page route.
+  const pageFile = async (req: IncomingMessage, res: ServerResponse) => {
+    const vite = await page!;
+    await new Promise<void>((resolve, reject) => {
+      res.on("close", () => resolve());
+      vite.middlewares(req, res, (err) => (err ? reject(err) : resolve(index(req, res))));
+    });
   };
 
   const doGet = async (req: IncomingMessage, res: ServerResponse) => {
     const url = req.url ?? "/";
     const p = url.split("?")[0];
     const query = url.includes("?") ? url.slice(url.indexOf("?") + 1) : "";
-    if (p === "/" || p.startsWith("/view/")) return index(res);
+    if (p === "/" || p.startsWith("/view/")) return index(req, res);
     if (p === "/api/state") {
       state.viewed();
       const snap = await state.snapshot();
@@ -562,7 +552,7 @@ export function makeServer(state: State, port: number, token: string): http.Serv
       return send(res, 200, { id: tid, text: fs.readFileSync(f, "utf8") });
     }
     if (p.startsWith("/api/")) return send(res, 404, { error: "not found" });
-    return staticFile(res, p);
+    return pageFile(req, res);
   };
 
   const doPost = async (req: IncomingMessage, res: ServerResponse) => {
@@ -957,6 +947,11 @@ export function makeServer(state: State, port: number, token: string): http.Serv
       if (!res.headersSent) send(res, 500, { error: errText(e) });
       else res.end();
     });
+  });
+
+  server.on("listening", () => {
+    page = loadPage(server);
+    page.catch((e) => console.error(`dashboard: the page server failed to start: ${errText(e)}`));
   });
 
   setInterval(() => {

@@ -4,9 +4,7 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "vue-tsc -b && vite build && ../web-hash.sh > ../web/source.sha",
-    "preview": "vite preview"
+    "typecheck": "vue-tsc -b"
   },
   "dependencies": {
     "@codemirror/lang-markdown": "^6.5.3",

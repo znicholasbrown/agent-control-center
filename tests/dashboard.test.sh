@@ -9,8 +9,10 @@ C="$TMP/center"
 D="$C/bin/dashboard"
 trap '"$D" stop >/dev/null 2>&1; rm -rf "$TMP"' EXIT
 
+"$ROOT/dashboard/ensure-deps.sh" || exit 1   # the page's node modules
 mkdir -p "$C/bin" "$C/projects" "$C/dashboard"
-cp -R "$ROOT/dashboard/server" "$ROOT/dashboard/web" "$C/dashboard/"
+cp -R "$ROOT/dashboard/server" "$ROOT/dashboard/ensure-deps.sh" "$C/dashboard/"
+ln -s "$ROOT/dashboard/web-src" "$C/dashboard/web-src"
 cp "$ROOT/bin/dashboard" "$D"
 echo "name=sandbox" >"$C/.control-center"
 PORT="$(node -e 'const s=require("net").createServer().listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})')"
@@ -40,6 +42,23 @@ other=$!
 sleep 0.5
 check "refuses a port in use"    "$("$D" start --no-open --port "$PORT" >/dev/null 2>&1; echo $?)" 1
 kill "$other"; wait "$other" 2>/dev/null
+
+# without --port: the first free port from 7480, so two checkouts run at once
+C3="$TMP/center3"
+mkdir -p "$C3/bin" "$C3/projects" "$C3/dashboard"
+cp -R "$C/dashboard/server" "$C/dashboard/ensure-deps.sh" "$C3/dashboard/"
+ln -s "$ROOT/dashboard/web-src" "$C3/dashboard/web-src"
+cp "$D" "$C3/bin/dashboard"
+echo "name=sandbox3" >"$C3/.control-center"
+"$D" start --no-open >/dev/null && "$C3/bin/dashboard" start --no-open >/dev/null
+p1="$(cat "$C/.state/dashboard.port")"; p3="$(cat "$C3/.state/dashboard.port")"
+check "free port: both start"    "$([ -n "$p1" ] && [ -n "$p3" ] && echo yes)" yes
+check "free port: different"     "$([ "$p1" != "$p3" ] && echo yes)" yes
+check "free port: from 7480 up"  "$([ "$p1" -ge 7480 ] && [ "$p3" -ge 7480 ] && echo yes)" yes
+check "free port: both answer"   "$(curl -s "http://127.0.0.1:$p1/api/state" | jq -r .center.name),$(curl -s "http://127.0.0.1:$p3/api/state" | jq -r .center.name)" "sandbox,sandbox3"
+check "page comes from source"   "$(curl -s "http://127.0.0.1:$p3/" | grep -c '/@vite/client')" 1
+check "source modules load"      "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$p3/src/main.ts")" 200
+"$C3/bin/dashboard" stop >/dev/null; "$D" stop >/dev/null
 
 # idle: with no page polling, the server stops its periodic passes
 node "$C/dashboard/server/main.ts" --root "$C" --port "$PORT" --no-network --local-every 1 --idle-after 2 >/dev/null 2>&1 &
@@ -293,7 +312,8 @@ kill "$srv"; wait "$srv" 2>/dev/null
 # turn: the server strips ACC_AGENT, ACC_CHAT, and ACC_TASK from the real acc.
 C2="$TMP/center2"
 mkdir -p "$C2/bin" "$C2/dashboard" "$C2/projects/p/handoffs"
-cp -R "$ROOT/dashboard/server" "$ROOT/dashboard/web" "$C2/dashboard/"
+cp -R "$ROOT/dashboard/server" "$C2/dashboard/"
+ln -s "$ROOT/dashboard/web-src" "$C2/dashboard/web-src"
 cp "$ROOT/bin/acc" "$C2/bin/acc"
 echo "name=sandbox2" >"$C2/.control-center"
 printf -- '---\nslug: p\n---\n' >"$C2/projects/p/PROJECT.md"

@@ -90,6 +90,7 @@ need git "required"
 need jq "required for Claude Code hook wiring (brew install jq)"
 need python3 "used by the path guard to resolve paths (falls back without it)"
 need node "Node.js 22.18 or newer, for bin/status and bin/dashboard"
+need npm "installs the status page's modules on the first bin/dashboard start"
 echo ""
 
 echo "agent CLIs detected:"
