@@ -13,7 +13,7 @@
 import { computed, nextTick, ref, watch } from "vue"
 import { RouterLink } from "vue-router"
 import { useMediaQuery } from "@vueuse/core"
-import { Ellipsis, ListEnd, PanelRight, X } from "@lucide/vue"
+import { Ellipsis, ListEnd, PanelRight, Paperclip, X } from "@lucide/vue"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet"
@@ -24,9 +24,9 @@ import ChatComposer from "@/components/app/ChatComposer.vue"
 import ChatPanel from "@/components/app/ChatPanel.vue"
 import ChatThread from "@/components/app/ChatThread.vue"
 import ProjectIcon from "@/components/app/ProjectIcon.vue"
-import { AGENTS, agentLabel, logLoader, splitImages } from "@/lib/chat"
-import { unqueue } from "@/lib/dispatch"
-import { deleteChat, fetchChat, renameChat, sendChat, type MessageImage } from "@/lib/chats"
+import { AGENTS, agentLabel, logLoader, splitAttachments } from "@/lib/chat"
+import { stopTurn, unqueue } from "@/lib/dispatch"
+import { deleteChat, fetchChat, renameChat, sendChat, type Attachments } from "@/lib/chats"
 import { ACTION_ICON } from "@/lib/icons"
 import { openFile } from "@/lib/open-files"
 import { chats, projectName, projects, sessions } from "@/lib/store"
@@ -154,10 +154,44 @@ async function removeChat() {
   await router.push(newChatTo())
 }
 
-async function send(b: { agent: string; model?: string; message: string; images: MessageImage[] }) {
+async function send(b: { agent: string; model?: string; message: string } & Attachments) {
   const cid = id.value
-  await sendChat(cid, b.agent, b.message, b.model, b.images)
+  await sendChat(cid, b.agent, b.message, b.model, { images: b.images, files: b.files })
   if (cid === id.value) await reload()
+}
+// Stop (the message box's button, with an empty box): stops the harness's
+// running turn. Stop drops the queued messages; their text goes back to the box.
+async function stop(agent: string) {
+  const s = chatSessions.value.find((x) => x.meta.agent === agent && (x.running || runningIds.value.includes(x.meta.dispatch_id)))
+  if (!s) return
+  const queued = s.queue ?? []
+  await stopTurn(s.meta.dispatch_id)
+  if (queued.length) composer.value?.restore(queued.map((q) => q.message))
+  await reload()
+}
+
+// Files dropped anywhere on the chat column go to the message box.
+const dropping = ref(false)
+let dragDepth = 0
+function onDragEnter(e: DragEvent) {
+  if (!composer.value?.canTake(e.dataTransfer)) return
+  dragDepth++
+  dropping.value = true
+}
+function onDragLeave() {
+  dragDepth = Math.max(0, dragDepth - 1)
+  if (!dragDepth) dropping.value = false
+}
+function onDragOver(e: DragEvent) {
+  if (composer.value?.canTake(e.dataTransfer)) e.preventDefault()
+}
+function onDrop(e: DragEvent) {
+  dragDepth = 0
+  dropping.value = false
+  if ((e as DragEvent & { accTaken?: boolean }).accTaken) return
+  if (!e.dataTransfer || !composer.value?.canTake(e.dataTransfer)) return
+  e.preventDefault()
+  composer.value.attach(e.dataTransfer)
 }
 const onError = (m: string) => { error.value = m }
 
@@ -166,7 +200,7 @@ const onError = (m: string) => { error.value = m }
 // back to the message box (restore).
 const composer = ref<InstanceType<typeof ChatComposer> | null>(null)
 const queued = computed(() => chatSessions.value
-  .flatMap((x) => (x.queue ?? []).map((q) => ({ ...q, harness: x.meta.agent, dispatchId: x.meta.dispatch_id, text: splitImages(q.message).text })))
+  .flatMap((x) => (x.queue ?? []).map((q) => ({ ...q, harness: x.meta.agent, dispatchId: x.meta.dispatch_id, text: splitAttachments(q.message).text })))
   .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0)))
 async function removeQueued(q: { qid: string; dispatchId: string }) {
   try {
@@ -252,13 +286,16 @@ watch(log, async (l, old) => {
       </DropdownMenu>
     </header>
     <div class="flex min-h-0 flex-1">
-      <div class="flex min-w-0 flex-1 flex-col">
+      <div class="relative flex min-w-0 flex-1 flex-col" @dragenter="onDragEnter" @dragleave="onDragLeave" @dragover="onDragOver" @drop="onDrop">
+        <div v-if="dropping" class="pointer-events-none absolute inset-3 z-20 flex items-center justify-center rounded-xl border-2 border-dashed border-ring bg-background/80">
+          <span class="flex items-center gap-2 text-sm font-medium"><Paperclip class="size-4" aria-hidden="true" />Attach files</span>
+        </div>
         <div ref="scroller" class="min-h-0 flex-1 overflow-y-auto" @scroll.passive="onScroll">
           <div class="mx-auto w-full max-w-[780px] px-5 py-6">
             <p v-if="loadError && !log && !deleting" class="text-sm text-destructive" role="alert">Could not load this chat: {{ loadError }}</p>
             <p v-else-if="!log" class="text-sm text-muted-foreground">Loading…</p>
             <ChatThread v-else :chat-id="id" :project="log.chat.project" :sessions="chatSessions" :events="log.chat.events" :show="show" :running-ids="runningIds"
-              @changed="reload" @error="onError" @open-file="onOpenFile" @restore="(m) => composer?.restore(m)" />
+              @changed="reload" @error="onError" @open-file="onOpenFile" />
           </div>
         </div>
         <div class="mx-auto w-full max-w-[780px] shrink-0 px-5 pb-5">
@@ -277,7 +314,8 @@ watch(log, async (l, old) => {
               </Tooltip>
             </li>
           </ul>
-          <ChatComposer ref="composer" v-model:error="error" :draft-key="id" :sessions="chatSessions" :running-agents="runningAgents" :send="send" :disabled="!log" />
+          <ChatComposer ref="composer" v-model:error="error" :draft-key="id" :chat="id" :project="log?.chat.project" :sessions="chatSessions" :running-agents="runningAgents"
+            :send="send" :stop="stop" :disabled="!log" />
         </div>
       </div>
       <ChatPanel v-if="wide && panelOpen && log" :log="log" @changed="reload" @error="onError" />

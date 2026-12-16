@@ -17,7 +17,7 @@ import ChatComposer from "@/components/app/ChatComposer.vue"
 import ProjectIcon from "@/components/app/ProjectIcon.vue"
 import { ApiError, activeTasks, chats, projectName, projects, taskById } from "@/lib/store"
 import { pendingTaskStep } from "@/lib/chat"
-import { newChat, type MessageImage } from "@/lib/chats"
+import { newChat, type Attachments } from "@/lib/chats"
 import { chatTo, newChatTask, router } from "@/lib/ui"
 
 const openProjects = computed(() => projects.value.filter((p) => p.status !== "done").sort((a, b) => a.name.localeCompare(b.name)))
@@ -64,9 +64,9 @@ const detach = (t: string) => { attached.value = attached.value.filter((x) => x 
 
 const error = ref<string | null>(null)
 const chosen = computed(() => openProjects.value.find((p) => p.slug === project.value) ?? null)
-async function start(b: { agent: string; model?: string; message: string; images: MessageImage[] }) {
+async function start(b: { agent: string; model?: string; message: string } & Attachments) {
   try {
-    const id = await newChat({ project: project.value, tasks: attached.value, agent: b.agent, model: b.model, message: b.message, images: b.images })
+    const id = await newChat({ project: project.value, tasks: attached.value, agent: b.agent, model: b.model, message: b.message, images: b.images, files: b.files })
     void router.push(chatTo(id))
   } catch (e) {
     if (e instanceof ApiError && e.id) {

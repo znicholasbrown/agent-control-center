@@ -338,19 +338,31 @@ test("modelChoices lists each model once: used, then the catalog, then typed nam
   assert.equal(modelLabel(catalog, "z"), "z")
 })
 
-test("image references: insert at the cursor, list, drop, and split from a sent message", async () => {
-  const { dropImageRef, imageRefs, insertImageRef, splitImages } = await import("../dashboard/web-src/src/lib/chat.ts")
-  assert.deepEqual(insertImageRef("look here", 4, 1), { text: "look [Image #1] here", caret: 15 })
-  assert.deepEqual(insertImageRef("", 0, 2), { text: "[Image #2] ", caret: 11 })
-  assert.deepEqual(insertImageRef("a ", 2, 3), { text: "a [Image #3] ", caret: 13 })
-  assert.deepEqual(insertImageRef("a\nb", 1, 4), { text: "a [Image #4]\nb", caret: 12 })
-  assert.deepEqual(imageRefs("[Image #2] and [Image #1] and [Image #2]"), [2, 1])
-  assert.equal(dropImageRef("see [Image #1] and [Image #2]", 1), "see and [Image #2]")
-  assert.equal(dropImageRef("[Image #1] first\n[Image #1] second", 1), "first\nsecond")
+test("attachment references: insert at the cursor, list, drop, and split from a sent message", async () => {
+  const { attachmentRefs, dropRef, insertRef, projectPathOf, refSpans, splitAttachments } = await import("../dashboard/web-src/src/lib/chat.ts")
+  assert.deepEqual(insertRef("look here", 4, 1), { text: "look [Image #1] here", caret: 15 })
+  assert.deepEqual(insertRef("", 0, 2), { text: "[Image #2] ", caret: 11 })
+  assert.deepEqual(insertRef("a ", 2, 3), { text: "a [Image #3] ", caret: 13 })
+  assert.deepEqual(insertRef("a\nb", 1, 4), { text: "a [Image #4]\nb", caret: 12 })
+  assert.deepEqual(attachmentRefs("[Image #2] and [Image #1] and [Image #2]"), [2, 1])
+  assert.equal(dropRef("see [Image #1] and [Image #2]", 1), "see and [Image #2]")
+  assert.equal(dropRef("[Image #1] first\n[Image #1] second", 1), "first\nsecond")
   const hash = "a".repeat(64)
-  assert.deepEqual(splitImages(`see [Image #1]\n\n[Image #1]: /x/chat-images/${hash}.png`),
-    { text: "see [Image #1]", images: [{ n: 1, name: `${hash}.png` }] })
-  assert.deepEqual(splitImages("[Image #1]: /not/an/image.txt"), { text: "[Image #1]: /not/an/image.txt", images: [] })
+  assert.deepEqual(splitAttachments(`see [Image #1]\n\n[Image #1]: /x/chat-images/${hash}.png`),
+    { text: "see [Image #1]", images: [{ n: 1, name: `${hash}.png` }], files: [] })
+  assert.deepEqual(splitAttachments("[Image #1]: /not/an/image.txt"), { text: "[Image #1]: /not/an/image.txt", images: [], files: [] })
+  // Files share the numbering with images.
+  assert.deepEqual(insertRef("a", 1, 2, "File"), { text: "a [File #2] ", caret: 12 })
+  assert.deepEqual(attachmentRefs("[File #3] [Image #1] [File #3]"), [3, 1])
+  assert.equal(dropRef("see [File #2] now", 2), "see now")
+  assert.deepEqual(refSpans("x [File #2] y [File #2]", 2), [[2, 11], [14, 23]])
+  assert.deepEqual(splitAttachments(`see [File #1] [Image #2] [File #3]\n\n[File #1]: /d/chat-images/files/${hash}/a b.pdf\n[Image #2]: /d/chat-images/${hash}.png\n[File #3]: /c/projects/p/notes/n.md`), {
+    text: "see [File #1] [Image #2] [File #3]",
+    images: [{ n: 2, name: `${hash}.png` }],
+    files: [{ n: 1, path: `/d/chat-images/files/${hash}/a b.pdf`, upload: `files/${hash}/a b.pdf` }, { n: 3, path: "/c/projects/p/notes/n.md", upload: null }],
+  })
+  assert.equal(projectPathOf("/c/projects/p/notes/n.md", "p"), "projects/p/notes/n.md")
+  assert.equal(projectPathOf("/elsewhere/n.md", "p"), null)
 })
 
 test("a turn keeps its texts and tool calls in order; the last text is the reply", async () => {

@@ -4,6 +4,7 @@
 // worktree, for lists that mix worktrees. The row is a button with a hover
 // background, not a link: no underline. Extra columns (action icon, time,
 // close) go in the slot, after the button, so they stay their own targets.
+// A row can be dragged onto the message box to attach the file.
 import { computed } from "vue"
 import { GitBranch } from "@lucide/vue"
 import FileIcon from "./FileIcon.vue"
@@ -12,6 +13,11 @@ import { fileName, folderOf, locate, splitMatch } from "@/lib/files"
 const props = defineProps<{ path: string; project: string; query?: string; place?: boolean; active?: boolean; edited?: boolean }>()
 defineEmits<{ open: [path: string] }>()
 const where = computed(() => locate(props.path, props.project))
+function onDragStart(e: DragEvent) {
+  e.dataTransfer?.setData("application/x-acc-path", props.path)
+  e.dataTransfer?.setData("text/plain", props.path)
+  if (e.dataTransfer) e.dataTransfer.effectAllowed = "copy"
+}
 const parts = computed(() => splitMatch(fileName(props.path), props.query?.trim() ?? ""))
 </script>
 
@@ -20,7 +26,7 @@ const parts = computed(() => splitMatch(fileName(props.path), props.query?.trim(
     :class="active && 'bg-muted'">
     <button type="button" data-row :aria-current="active ? 'true' : undefined" :title="path"
       class="flex min-w-0 flex-1 items-start gap-2 rounded-md px-2 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      @click="$emit('open', path)">
+      draggable="true" @dragstart="onDragStart" @click="$emit('open', path)">
       <FileIcon :path="path" class="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
       <span class="flex min-w-0 flex-1 flex-col">
         <span class="flex min-w-0 items-center gap-1.5">

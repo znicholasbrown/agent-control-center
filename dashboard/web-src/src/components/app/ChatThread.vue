@@ -4,23 +4,23 @@
 // agent's work folded (its texts and tool calls before the reply, in order;
 // while the turn runs, the latest tool call shows under the fold), the reply
 // with its harness in full, and an error line for a failed turn), with a line for each task that you or an agent attached or
-// detached, all in time order. Under it, a working line with Stop for each
-// session that runs a turn. Under a turn that edited files, a chip for each
+// detached, all in time order. Under it, a working line for each session
+// that runs a turn (Stop is the message box's button). A message's attached
+// files show as chips: a project file opens in the panel, an upload downloads. Under a turn that edited files, a chip for each
 // file in the project; a click asks the page to open it (open-file). `show`
 // filters the turns by harness ("all", or one harness); attach lines always show.
 // A message's pasted images show as thumbnails under it; a click opens one.
 import { computed, ref, watch } from "vue"
 import { Bot, ChevronDown, ChevronRight, CircleX, FileText, Info, Link2, Square, Unlink } from "@lucide/vue"
-import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import IconTip from "./IconTip.vue"
 import WorkingRing from "./WorkingRing.vue"
 import { plural } from "@/lib/format"
 import { elapsed, useSecondClock } from "@/lib/clock"
 import { renderMarkdown } from "@/lib/markdown"
-import { agentLabel, chatEntries, splitImages, splitWork, type SessionLog, type WorkItem } from "@/lib/chat"
-import { imageUrl } from "@/lib/chats"
-import { stopTurn } from "@/lib/dispatch"
+import { agentLabel, chatEntries, projectPathOf, splitAttachments, splitWork, type SentFile, type SessionLog, type WorkItem } from "@/lib/chat"
+import { imageUrl, uploadUrl } from "@/lib/chats"
+import FileIcon from "./files/FileIcon.vue"
 import { centerPath, fileName } from "@/lib/files"
 import type { ChatEvent } from "@/lib/types"
 
@@ -34,13 +34,13 @@ const props = defineProps<{
   /** Dispatch ids whose session row says a turn runs: the row can come before the refetched log. */
   runningIds: string[]
 }>()
-const emit = defineEmits<{ changed: []; error: [message: string]; "open-file": [path: string]; restore: [messages: string[]] }>()
+const emit = defineEmits<{ changed: []; error: [message: string]; "open-file": [path: string] }>()
 const clock = useSecondClock()
 
 // key: stable while the chat grows (a turn's key and its part of the turn),
 // so an open fold stays on its entry when a running turn above it gains items.
 type Entry = { key: string } & (
-  | { kind: "msg"; who: "user" | "agent"; text: string; harness: string; note?: string | null; images?: { n: number; name: string }[] }
+  | { kind: "msg"; who: "user" | "agent"; text: string; harness: string; note?: string | null; images?: { n: number; name: string }[]; files?: SentFile[] }
   | { kind: "event"; event: ChatEvent }
   | { kind: "work"; items: WorkItem[]; running: boolean }
   | { kind: "files"; paths: string[] }
@@ -59,9 +59,9 @@ const entries = computed<Entry[]>(() => {
     const t = e.turn
     if (props.show !== "all" && t.harness !== props.show) continue
     if (t.user) {
-      // Pasted images show as thumbnails, not as the file lines the agent got.
-      const u = splitImages(t.user)
-      out.push({ key: `${t.key}:user`, kind: "msg", who: "user", text: u.text, harness: t.harness, note: t.note, images: u.images })
+      // Attachments show as thumbnails and file chips, not as the file lines the agent got.
+      const u = splitAttachments(t.user)
+      out.push({ key: `${t.key}:user`, kind: "msg", who: "user", text: u.text, harness: t.harness, note: t.note, images: u.images, files: u.files })
     }
     // The reply (the last text) stays open; the texts and tools before it fold.
     const { work, reply } = splitWork(t.work)
@@ -99,23 +99,6 @@ const running = computed(() => props.sessions
     harness: x.meta.agent,
     since: [...x.items].reverse().find((i) => i.type === "user")?.at ?? null,
   })))
-const stopping = ref(new Set<string>())
-async function stop(did: string) {
-  stopping.value = new Set(stopping.value).add(did)
-  try {
-    // Stop drops the queued messages; their text goes back to the message box.
-    const queued = props.sessions.find((x) => x.meta.dispatch_id === did)?.queue ?? []
-    await stopTurn(did)
-    if (queued.length) emit("restore", queued.map((q) => q.message))
-    emit("changed")
-  } catch (e) {
-    emit("error", (e as Error).message)
-  } finally {
-    const n = new Set(stopping.value)
-    n.delete(did)
-    stopping.value = n
-  }
-}
 </script>
 
 <template>
@@ -181,6 +164,18 @@ async function stop(did: string) {
                 <span class="pointer-events-none absolute bottom-0.5 left-0.5 rounded bg-background/85 px-1 font-mono text-[10px] leading-4">#{{ i.n }}</span>
               </li>
             </ul>
+            <ul v-if="m.files?.length" class="mt-2 flex flex-wrap gap-2" aria-label="Attached files">
+              <li v-for="f in m.files" :key="f.n">
+                <component :is="f.upload ? 'a' : 'button'" v-bind="f.upload ? { href: uploadUrl(f.upload), download: fileName(f.path) } : { type: 'button' }"
+                  :title="f.path" :disabled="!f.upload && !projectPathOf(f.path, project)"
+                  class="flex h-9 max-w-60 items-center gap-2 rounded-md border bg-background px-2 text-left text-xs outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default"
+                  @click="!f.upload && projectPathOf(f.path, project) && emit('open-file', projectPathOf(f.path, project)!)">
+                  <FileIcon :path="f.path" class="size-3.5 shrink-0 text-muted-foreground" />
+                  <span class="truncate font-medium">{{ fileName(f.path) }}</span>
+                  <span class="shrink-0 font-mono text-[10px] text-muted-foreground">#{{ f.n }}</span>
+                </component>
+              </li>
+            </ul>
             <template v-if="m.note">
               <button type="button" :aria-expanded="notesOpen.has(m.key)"
                 class="mt-1.5 flex items-center gap-1 rounded-sm text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
@@ -203,7 +198,6 @@ async function stop(did: string) {
         <span class="text-xs font-medium text-muted-foreground" aria-hidden="true">{{ agentLabel(r.harness) }}</span>
       </span>
       <span v-if="r.since" class="tabular-nums text-muted-foreground" aria-hidden="true">{{ elapsed(r.since, clock) }}</span>
-      <Button size="sm" variant="outline" class="ml-auto" :aria-label="`Stop the ${agentLabel(r.harness)} turn`" :disabled="stopping.has(r.id)" @click="stop(r.id)"><Square />Stop</Button>
     </div>
   </div>
 </template>

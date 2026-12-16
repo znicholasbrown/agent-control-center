@@ -1412,3 +1412,34 @@ test("pasted images: stored by hash, checked by their bytes, named at the end of
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("attached files: any type, kept under their name, named with the images at the end of a message", async () => {
+  const { safeName, saveUpload, uploadFile, withAttachments } = await import("../dashboard/server/chat-images.ts");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acc-files-"));
+  try {
+    assert.equal(safeName("report final.pdf"), "report final.pdf");
+    assert.equal(safeName("../../.env"), "file.env");
+    assert.equal(safeName("a/b/c:d?.txt"), "c_d_.txt");
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("rest")]);
+    const img = saveUpload(dir, png, "shot.png");
+    assert.equal(img.kind, "image", "an image goes in with the pasted images");
+    const doc = saveUpload(dir, Buffer.from("hello"), "notes.txt");
+    assert.equal(doc.kind, "file");
+    assert.match(doc.name, /^files\/[0-9a-f]{64}\/notes\.txt$/);
+    assert.equal(saveUpload(dir, Buffer.from("hello"), "notes.txt").name, doc.name, "the same bytes and name reuse the file");
+    assert.throws(() => saveUpload(dir, Buffer.alloc(0), "x"), /empty/);
+    const stored = uploadFile(dir, doc.name)!;
+    assert.equal(fs.readFileSync(stored, "utf8"), "hello");
+    assert.equal(uploadFile(dir, "files/../../etc/passwd"), null);
+    assert.equal(uploadFile(dir, `files/${"0".repeat(64)}/x.txt`), null, "a name with no file");
+    const project = (rel: string) => (rel === "projects/p/handoffs/t.md" ? "/c/projects/p/handoffs/t.md" : null);
+    assert.equal(withAttachments(dir, "hi", [], [], project), "hi");
+    assert.equal(withAttachments(dir, "see [File #2], [Image #1], [File #3]", [{ n: 1, name: img.name }],
+      [{ n: 3, path: "projects/p/handoffs/t.md" }, { n: 2, name: doc.name }], project),
+      `see [File #2], [Image #1], [File #3]\n\n[Image #1]: ${path.join(dir, img.name)}\n[File #2]: ${stored}\n[File #3]: /c/projects/p/handoffs/t.md`);
+    assert.throws(() => withAttachments(dir, "x", [], [{ n: 1, path: "projects/other/x.md" }], project), /no attached file/);
+    assert.throws(() => withAttachments(dir, "x", [], [{ n: 0, name: doc.name }], project), /bad file number/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
