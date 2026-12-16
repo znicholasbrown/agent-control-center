@@ -25,7 +25,7 @@ import { iconFile, readIndex } from "./icons.ts";
 import * as summarizer from "./summarizer.ts";
 import * as newProject from "./new-project.ts";
 import { attachedTasks, readChat } from "./chat.ts";
-import { IMAGE_MAX, imageDir, imageFile, saveImage, withImages } from "./chat-images.ts";
+import { IMAGE_MAX, imageDir, imageFile, saveImage, saveUpload, uploadFile, withAttachments, type FileRef } from "./chat-images.ts";
 import { chatWorktrees, projectDocs, recentFiles, resolveProjectPath, searchFiles } from "./chat-files.ts";
 import { harnessModels } from "./models.ts";
 import { chatDispatches, dequeue, dispatchDir, isIsolated, lockState, readItems, readMeta, readQueue } from "./dispatch.ts";
@@ -462,6 +462,18 @@ export function makeServer(state: State, token: string,
       res.setHeader("Cache-Control", "private, max-age=31536000, immutable");
       return res.end(fs.readFileSync(f.file));
     }
+    if (p === "/api/chat/upload") {
+      // An attached file that is not an image: always a download, never shown as a page.
+      const name = new URLSearchParams(query).get("name") ?? "";
+      const f = uploadFile(imageDir(), name);
+      if (!f) return send(res, 404, { error: "not found" });
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "application/octet-stream");
+      res.setHeader("Content-Disposition", `attachment; filename="${path.basename(f).replace(/"/g, "_")}"`);
+      securityHeaders(res);
+      res.setHeader("Cache-Control", "private, max-age=31536000, immutable");
+      return res.end(fs.readFileSync(f));
+    }
     if (p === "/api/chat") {
       // One chat: its attached tasks and the log of each of its sessions, oldest first. Read only.
       const id = new URLSearchParams(query).get("id") ?? "";
@@ -552,7 +564,7 @@ export function makeServer(state: State, token: string,
     const cl = req.headers["content-length"];
     if (cl !== undefined && !/^\s*[+-]?\d+\s*$/.test(cl)) return send(res, 400, { error: "body is not JSON" });
     const n = cl === undefined ? 0 : parseInt(cl, 10);
-    const limit = req.url === "/api/file/save" ? SAVE_BODY_MAX : req.url === "/api/chat/image" ? IMAGE_BODY_MAX : 65536;
+    const limit = req.url === "/api/file/save" ? SAVE_BODY_MAX : req.url === "/api/chat/image" || req.url === "/api/chat/upload" ? IMAGE_BODY_MAX : 65536;
     if (!(n >= 0 && n < limit)) return send(res, 400, { error: "bad Content-Length" });
     try {
       const raw = n ? await readBody(req, n) : Buffer.alloc(0);
@@ -565,14 +577,22 @@ export function makeServer(state: State, token: string,
     }
     const p = req.url ?? "";
     const str = (k: string) => (k in body ? pyStr(body[k]) : "");
-    // The message with its pasted images named at the end (chat-images.ts), or an error.
-    const messageWithImages = (): { message: string } | { error: string } => {
+    // The message with its images and files named at the end (chat-images.ts), or an error.
+    // A project file must be a file of `project` (the chat's project).
+    const messageWithImages = (project: string): { message: string } | { error: string } => {
       const images = body.images === undefined ? [] : body.images;
+      const files = body.files === undefined ? [] : body.files;
       if (!Array.isArray(images) || images.some((i: any) => !i || typeof i !== "object" || typeof i.name !== "string" || typeof i.n !== "number")) {
         return { error: "bad images" };
       }
+      if (!Array.isArray(files) || files.some((f: any) => !f || typeof f !== "object" || typeof f.n !== "number"
+        || (typeof f.name === "string") === (typeof f.path === "string"))) {
+        return { error: "bad files" };
+      }
+      const refs: FileRef[] = files.map((f: any) => (typeof f.name === "string" ? { n: f.n, name: f.name } : { n: f.n, path: f.path }));
       try {
-        return { message: withImages(imageDir(), str("message"), images) };
+        return { message: withAttachments(imageDir(), str("message"), images, refs,
+          (rel) => resolveProjectPath(state.center.root, project, rel, false)) };
       } catch (e) {
         if (e instanceof ValueError) return { error: e.message };
         throw e;
@@ -700,6 +720,17 @@ export function makeServer(state: State, token: string,
         throw e;
       }
     }
+    if (p === "/api/chat/upload") {
+      // An attached file of any type: an image goes in with the pasted images. Returns its kind and name.
+      const data = str("data");
+      if (!data || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) return send(res, 400, { error: "the file is not base64" });
+      try {
+        return send(res, 200, saveUpload(imageDir(), Buffer.from(data, "base64"), str("filename")));
+      } catch (e) {
+        if (e instanceof ValueError) return send(res, 400, { error: e.message });
+        throw e;
+      }
+    }
     if (p === "/api/chat/new") {
       const project = str("project");
       const agent = str("agent");
@@ -712,7 +743,7 @@ export function makeServer(state: State, token: string,
       }
       if (!agent || agent.startsWith("-") || model.startsWith("-")) return send(res, 400, { error: "bad agent or model" });
       if (!message.trim()) return send(res, 400, { error: "message is required" });
-      const full = messageWithImages();
+      const full = messageWithImages(project);
       if ("error" in full) return send(res, 400, { error: full.error });
       const created = await new Promise<{ id: string } | { code: number; error: string }>((resolve) => {
         const bin = path.join(state.center.root, "bin", "acc");
@@ -741,7 +772,9 @@ export function makeServer(state: State, token: string,
       const message = str("message");
       if (!agent || agent.startsWith("-") || model.startsWith("-")) return send(res, 400, { error: "bad agent or model" });
       if (!message.trim()) return send(res, 400, { error: "message is required" });
-      const full = messageWithImages();
+      const chat = readChat(state.center.root, id);
+      if (!chat) return send(res, 404, { error: "no such chat" });
+      const full = messageWithImages(chat.project);
       if ("error" in full) return send(res, 400, { error: full.error });
       return accCmd("chat", 409, "chat-send", id,
         ["send", id, "--agent", agent, ...(model ? ["--model", model] : []), "--", full.message], () => ({ id }));

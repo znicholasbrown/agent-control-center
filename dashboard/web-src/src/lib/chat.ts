@@ -289,45 +289,68 @@ export function modelLabel(catalog: ModelChoice[], id: string): string {
   return catalog.find((m) => m.id === id)?.name ?? id
 }
 
-const IMAGE_REF = /\[Image #(\d+)\]/g
+// A draft refers to its attachments as "[Image #n]" (an image) or "[File #n]"
+// (any other file); images and files share one numbering.
+const REF = /\[(?:Image|File) #(\d+)\]/g
 
-/** The image numbers a draft refers to, in order, each once. */
-export function imageRefs(text: string): number[] {
-  return [...new Set([...text.matchAll(IMAGE_REF)].map((m) => Number(m[1])))]
+/** The attachment numbers a draft refers to, in order, each once. */
+export function attachmentRefs(text: string): number[] {
+  return [...new Set([...text.matchAll(REF)].map((m) => Number(m[1])))]
 }
 
-/** The draft without its references to image n, and without the spaces they leave behind. */
-export function dropImageRef(text: string, n: number): string {
+/** The draft without its references to attachment n, and without the spaces they leave behind. */
+export function dropRef(text: string, n: number): string {
   // At the start of a line the space after it goes; elsewhere the space before it.
-  const t = `\\[Image #${n}\\]`
+  const t = `\\[(?:Image|File) #${n}\\]`
   return text.replace(new RegExp(`^${t}[ \\t]?|[ \\t]?${t}`, "gm"), "")
 }
 
-/** The text with "[Image #n]" put in at the cursor, with a space before it where it needs one and a space after it. */
-export function insertImageRef(text: string, at: number, n: number): { text: string; caret: number } {
+/** The text with "[Image #n]" or "[File #n]" put in at the cursor, with a space before it where it needs one and a space after it. */
+export function insertRef(text: string, at: number, n: number, kind: "Image" | "File" = "Image"): { text: string; caret: number } {
   const before = text.slice(0, at), after = text.slice(at)
   // A space always follows, so text typed next stays apart from the reference.
-  const token = `${before && !/\s$/.test(before) ? " " : ""}[Image #${n}]${/^\s/.test(after) ? "" : " "}`
+  const token = `${before && !/\s$/.test(before) ? " " : ""}[${kind} #${n}]${/^\s/.test(after) ? "" : " "}`
   return { text: before + token + after, caret: before.length + token.length }
 }
 
+/** Where reference n is in the text: [start, end) of each occurrence, for marking it. */
+export function refSpans(text: string, n: number): [number, number][] {
+  return [...text.matchAll(new RegExp(`\\[(?:Image|File) #${n}\\]`, "g"))].map((m) => [m.index!, m.index! + m[0].length])
+}
+
 const IMAGE_LINE = /^\[Image #(\d+)\]: (.*\/([0-9a-f]{64}\.(?:png|jpg|gif|webp)))$/
+const FILE_LINE = /^\[File #(\d+)\]: (\/.+)$/
+const UPLOAD = /\/(files\/[0-9a-f]{64}\/[^/]+)$/
+
+/** A file a sent message names: an upload (`upload` is its stored name) or a file on this machine. */
+export interface SentFile { n: number; path: string; upload: string | null }
 
 /**
- * A sent message split into its text and the images the server named at its
- * end (server chat-images.ts: one "[Image #n]: <path>" line each).
+ * A sent message split into its text and the images and files the server
+ * named at its end (server chat-images.ts: one "[Image #n]: <path>" or
+ * "[File #n]: <path>" line each).
  */
-export function splitImages(text: string): { text: string; images: { n: number; name: string }[] } {
+export function splitAttachments(text: string): { text: string; images: { n: number; name: string }[]; files: SentFile[] } {
   const lines = text.split("\n")
   const images: { n: number; name: string }[] = []
+  const files: SentFile[] = []
   while (lines.length) {
-    const m = IMAGE_LINE.exec(lines[lines.length - 1])
-    if (!m) break
-    images.unshift({ n: Number(m[1]), name: m[3] })
+    const last = lines[lines.length - 1]
+    const m = IMAGE_LINE.exec(last)
+    const f = m ? null : FILE_LINE.exec(last)
+    if (m) images.unshift({ n: Number(m[1]), name: m[3] })
+    else if (f) files.unshift({ n: Number(f[1]), path: f[2], upload: UPLOAD.exec(f[2])?.[1] ?? null })
+    else break
     lines.pop()
   }
-  if (!images.length) return { text, images }
-  return { text: lines.join("\n").replace(/\s+$/, ""), images }
+  if (!images.length && !files.length) return { text, images, files }
+  return { text: lines.join("\n").replace(/\s+$/, ""), images, files }
+}
+
+/** A file on this machine as a center-relative project path (projects/<project>/...), or null when it is not in the project. */
+export function projectPathOf(abs: string, project: string): string | null {
+  const i = abs.indexOf(`/projects/${project}/`)
+  return i < 0 ? null : abs.slice(i + 1)
 }
 
 /**

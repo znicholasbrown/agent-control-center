@@ -15,14 +15,21 @@ export const fetchChat = (id: string) => getJSON<ChatLog>(`/api/chat?id=${encode
  */
 /** A pasted image the message refers to as "[Image #n]"; name is the stored file (uploadImage). */
 export interface MessageImage { n: number; name: string }
+/** A file the message refers to as "[File #n]": an upload (name, from uploadAttachment) or a project file (path, center-relative). */
+export type MessageFile = { n: number; name: string } | { n: number; path: string }
+/** What a send carries besides the text. */
+export interface Attachments { images: MessageImage[]; files: MessageFile[] }
 
-export async function newChat(b: { project: string; tasks: string[]; agent: string; model?: string; message: string; images?: MessageImage[] }): Promise<string> {
+export async function newChat(b: { project: string; tasks: string[]; agent: string; model?: string; message: string } & Partial<Attachments>): Promise<string> {
   return (await post<{ id: string }>("/api/chat/new", b)).id
 }
 
 /** model applies to this turn only; leave it out for the harness default. */
-export async function sendChat(id: string, agent: string, message: string, model?: string, images: MessageImage[] = []): Promise<void> {
-  await post("/api/chat/send", { id, agent, message, ...(model ? { model } : {}), ...(images.length ? { images } : {}) })
+export async function sendChat(id: string, agent: string, message: string, model?: string, a: Attachments = { images: [], files: [] }): Promise<void> {
+  await post("/api/chat/send", {
+    id, agent, message, ...(model ? { model } : {}),
+    ...(a.images.length ? { images: a.images } : {}), ...(a.files.length ? { files: a.files } : {}),
+  })
 }
 
 /** Each harness's models, from the catalogs on disk (server models.ts). Fetched once per page load. */
@@ -38,12 +45,19 @@ export function fetchModels(): Promise<Record<string, ModelChoice[]>> {
 /** The URL of a stored image (its name from uploadImage). */
 export const imageUrl = (name: string) => `/api/chat/image?name=${encodeURIComponent(name)}`
 
-/** Stores a pasted image on this machine and returns its name. */
-export async function uploadImage(file: Blob): Promise<string> {
+/** The download URL of a stored file that is not an image (its name from uploadAttachment). */
+export const uploadUrl = (name: string) => `/api/chat/upload?name=${encodeURIComponent(name)}`
+
+/** The largest file the server takes (server chat-images.ts IMAGE_MAX). */
+export const ATTACH_MAX = 10 << 20
+
+/** Stores an attached file of any type on this machine. The server decides by its bytes whether it is an image. */
+export async function uploadAttachment(file: File): Promise<{ kind: "image" | "file"; name: string }> {
+  if (file.size > ATTACH_MAX) throw new Error(`${file.name} is larger than 10 MB`)
   const bytes = new Uint8Array(await file.arrayBuffer())
   let bin = ""
   for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
-  return (await post<{ name: string }>("/api/chat/image", { data: btoa(bin) })).name
+  return post<{ kind: "image" | "file"; name: string }>("/api/chat/upload", { data: btoa(bin), filename: file.name })
 }
 
 export async function attachTask(id: string, task: string): Promise<void> {

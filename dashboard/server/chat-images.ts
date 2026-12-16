@@ -71,3 +71,69 @@ export function withImages(dir: string, message: string, images: { n: number; na
   });
   return `${message.replace(/\s+$/, "")}\n\n${lines.join("\n")}`;
 }
+
+// Other files (any type) attached to a message: stored in files/<sha256>/<name>
+// under the same folder, so the agent sees the original name. A message names
+// them as "[File #n]: /abs/path" lines. A file from the project needs no
+// upload: its line names the project file itself.
+
+/** A stored file's name: files/<hash>/<a safe file name>. */
+export const FILE_NAME = /^files\/[0-9a-f]{64}\/[A-Za-z0-9][A-Za-z0-9._ ()+-]{0,119}$/;
+
+/** A file name the store accepts: other characters become "_", at most 120 characters. */
+export function safeName(name: string): string {
+  const base = (name.split(/[\\/]/).pop() ?? "").replace(/[^A-Za-z0-9._ ()+-]/g, "_").slice(0, 120).trim();
+  return /^[A-Za-z0-9]/.test(base) ? base : `file${base}`.slice(0, 120);
+}
+
+/**
+ * Stores an attached file. An image (by its bytes) goes in as a pasted image;
+ * any other file goes in under files/. Returns the kind and the stored name.
+ */
+export function saveUpload(dir: string, bytes: Buffer, filename: string): { kind: "image" | "file"; name: string } {
+  if (!bytes.length || bytes.length > IMAGE_MAX) throw new ValueError("the file is empty or larger than 10 MB");
+  if (imageKind(bytes)) return { kind: "image", name: saveImage(dir, bytes) };
+  const hash = crypto.createHash("sha256").update(bytes).digest("hex");
+  const name = `files/${hash}/${safeName(filename)}`;
+  const f = path.join(dir, ...name.split("/"));
+  if (!fs.existsSync(f)) {
+    fs.mkdirSync(path.dirname(f), { recursive: true, mode: 0o700 });
+    const tmp = `${f}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, bytes, { mode: 0o600 });
+    fs.renameSync(tmp, f);
+  }
+  return { kind: "file", name };
+}
+
+/** The stored file of a name, or null for a bad or missing name. */
+export function uploadFile(dir: string, name: string): string | null {
+  if (!FILE_NAME.test(name)) return null;
+  const f = path.join(dir, ...name.split("/"));
+  return fs.existsSync(f) ? f : null;
+}
+
+export type FileRef = { n: number; name: string } | { n: number; path: string };
+
+/**
+ * The message with its images and files named at the end, one line each, in
+ * number order. `project` turns a project path (center-relative) into its
+ * real path, or null when it is not a file of the chat's project. Throws
+ * ValueError for a missing image or file.
+ */
+export function withAttachments(dir: string, message: string, images: { n: number; name: string }[], files: FileRef[],
+  project: (rel: string) => string | null): string {
+  const lines: { n: number; line: string }[] = [];
+  for (const { n, name } of images) {
+    const f = imageFile(dir, name);
+    if (!Number.isInteger(n) || n < 1 || !f) throw new ValueError(`no pasted image ${name}`);
+    lines.push({ n, line: `[Image #${n}]: ${f.file}` });
+  }
+  for (const r of files) {
+    if (!Number.isInteger(r.n) || r.n < 1) throw new ValueError("bad file number");
+    const f = "name" in r ? uploadFile(dir, r.name) : project(r.path);
+    if (!f) throw new ValueError(`no attached file ${"name" in r ? r.name : r.path}`);
+    lines.push({ n: r.n, line: `[File #${r.n}]: ${f}` });
+  }
+  if (!lines.length) return message;
+  return `${message.replace(/\s+$/, "")}\n\n${lines.sort((a, b) => a.n - b.n).map((l) => l.line).join("\n")}`;
+}

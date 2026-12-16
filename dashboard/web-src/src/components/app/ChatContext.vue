@@ -90,7 +90,7 @@ const related = computed(() => relatedSessions(
       <ul v-else class="flex flex-col gap-2">
         <li v-for="a in attached" :key="a.task" class="flex items-start gap-2 rounded-lg border p-3">
           <div class="min-w-0 flex-1">
-            <RouterLink v-if="a.row" :to="itemTo('task', a.task)" class="block truncate rounded-sm font-mono text-xs outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">{{ slug(a.task) }}</RouterLink>
+            <RouterLink v-if="a.row" :to="itemTo('task', a.task)" class="block truncate -mx-1 rounded-sm px-1 font-mono text-xs outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring">{{ slug(a.task) }}</RouterLink>
             <p v-else class="truncate font-mono text-xs">{{ slug(a.task) }}</p>
             <p class="mt-1 text-xs text-muted-foreground">{{ a.row ? `${a.row.status_raw} · ` : "" }}{{ by(a.by) }}</p>
           </div>
@@ -106,7 +106,7 @@ const related = computed(() => relatedSessions(
         <li v-for="o in own" :key="o.log.meta.dispatch_id" class="flex flex-col gap-1.5">
           <div class="flex items-center gap-2">
             <span class="size-2 shrink-0 rounded-full" :class="stateOf(o).mark" aria-hidden="true" />
-            <RouterLink v-if="o.row" :to="itemTo('session', o.row.id)" class="rounded-sm font-medium outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">{{ agentLabel(o.log.meta.agent) }}</RouterLink>
+            <RouterLink v-if="o.row" :to="itemTo('session', o.row.id)" class="-mx-1 rounded-sm px-1 font-medium outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring">{{ agentLabel(o.log.meta.agent) }}</RouterLink>
             <span v-else class="font-medium">{{ agentLabel(o.log.meta.agent) }}</span>
             <span class="text-muted-foreground">{{ stateOf(o).label }}</span>
           </div>
@@ -126,7 +126,7 @@ const related = computed(() => relatedSessions(
         <ul class="flex flex-col gap-1.5">
           <li v-for="s in related" :key="s.id" class="flex min-w-0 items-center gap-2">
             <span class="size-2 shrink-0 rounded-full" :class="SESSION[s.state].mark" aria-hidden="true" />
-            <RouterLink :to="itemTo('session', s.id)" class="min-w-0 truncate rounded-sm outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">{{ sessionTitle(s) }}</RouterLink>
+            <RouterLink :to="itemTo('session', s.id)" class="-mx-1 min-w-0 truncate rounded-sm px-1 outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring">{{ sessionTitle(s) }}</RouterLink>
             <span class="ml-auto shrink-0 text-xs text-muted-foreground">{{ SESSION[s.state].label }}</span>
           </li>
         </ul>
@@ -137,7 +137,7 @@ const related = computed(() => relatedSessions(
       <h3 id="ctx-wt-h" class="text-xs font-medium text-muted-foreground">Worktrees</h3>
       <ul class="flex flex-col gap-2">
         <li v-for="w in worktrees" :key="w.id" class="min-w-0">
-          <RouterLink :to="itemTo('worktree', w.id)" class="block truncate rounded-sm font-mono text-xs outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">{{ w.repo }} / {{ w.name }}</RouterLink>
+          <RouterLink :to="itemTo('worktree', w.id)" class="block truncate -mx-1 rounded-sm px-1 font-mono text-xs outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring">{{ w.repo }} / {{ w.name }}</RouterLink>
           <p v-if="w.dirty" class="text-xs text-state-cleanup-foreground">{{ plural(w.dirty, "changed file") }}</p>
         </li>
       </ul>
