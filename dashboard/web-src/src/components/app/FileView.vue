@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// One open file in the chat panel: a header with its path, the Preview and
-// Edit switch, and Save in Edit mode; under it the file. Preview shows a
+// One open file in the chat panel: a header with where it is (FileCrumbs),
+// the Preview and Edit switch, Save in Edit mode, and Close; under it the file. Preview shows a
 // Markdown file rendered (its frontmatter as a row of tags) and any other
 // file as plain text; it shows your unsaved edits. Edit loads CodeMirror on
 // first use (its own chunk), so the page does not grow. Save, or Cmd+S,
@@ -9,21 +9,18 @@
 // asks first, because it drops them.
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue"
 import type { EditorView } from "codemirror"
-import { RotateCw, Save } from "@lucide/vue"
+import { RotateCw, Save, X } from "@lucide/vue"
 import { Button } from "@/components/ui/button"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import FileCrumbs from "./files/FileCrumbs.vue"
 import { renderDoc } from "@/lib/markdown-view"
 import { isEdited, loadFile, saveOpenFile, type OpenFile } from "@/lib/open-files"
 import { fileName } from "@/lib/files"
 import { confirm } from "@/lib/ui"
 
 const props = defineProps<{ chat: string; project: string; file: OpenFile }>()
-
-const shown = computed(() => {
-  const prefix = `projects/${props.project}/`
-  return props.file.path.startsWith(prefix) ? props.file.path.slice(prefix.length) : props.file.path
-})
+const emit = defineEmits<{ close: [] }>()
 const markdown = computed(() => /\.(md|markdown)$/i.test(props.file.path))
 const doc = computed(() => (markdown.value && props.file.mode === "preview" ? renderDoc(props.file.draft) : null))
 const tags = computed(() => Object.entries(doc.value?.frontmatter ?? {}))
@@ -100,20 +97,21 @@ onBeforeUnmount(destroyEditor)
 
 <template>
   <div class="flex h-full min-h-0 flex-col" @keydown="onKey">
-    <div class="flex shrink-0 items-center gap-2 border-b px-3 py-2">
-      <Tooltip>
-        <TooltipTrigger as-child>
-          <p tabindex="0" class="min-w-0 flex-1 truncate rounded-sm text-left font-mono text-xs text-muted-foreground outline-none [direction:rtl] focus-visible:ring-2 focus-visible:ring-ring"><bdi>{{ shown }}</bdi></p>
-        </TooltipTrigger>
-        <TooltipContent>{{ file.path }}</TooltipContent>
-      </Tooltip>
-      <Tabs v-model="file.mode">
+    <div class="@container flex h-12 shrink-0 items-center gap-2 border-b px-3">
+      <FileCrumbs :path="file.path" :project="project" />
+      <Tabs v-model="file.mode" class="shrink-0">
         <TabsList class="h-7">
           <TabsTrigger value="preview" class="px-2 text-xs">Preview</TabsTrigger>
           <TabsTrigger value="edit" class="px-2 text-xs">Edit</TabsTrigger>
         </TabsList>
       </Tabs>
       <Button v-if="file.mode === 'edit'" size="sm" class="h-7" :disabled="!edited || file.saving || file.base === null" @click="save"><Save />Save</Button>
+      <Tooltip>
+        <TooltipTrigger as-child>
+          <Button variant="ghost" size="icon-sm" :aria-label="`Close ${fileName(file.path)}`" @click="emit('close')"><X /></Button>
+        </TooltipTrigger>
+        <TooltipContent>Close</TooltipContent>
+      </Tooltip>
     </div>
     <div v-if="file.saveError || editorError" role="alert" class="flex shrink-0 items-center gap-2 border-b bg-destructive/5 px-3 py-2 text-xs text-destructive">
       <span class="min-w-0 flex-1">{{ file.saveError ?? editorError }}</span>

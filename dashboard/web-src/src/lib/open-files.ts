@@ -1,9 +1,11 @@
 // The files open in a chat's panel, per chat, in memory only: a reload or a
 // new page starts with none. Each file keeps its read text, your edits
-// (draft), and the mtime that a save sends back. The panel's active tab is
-// here too ("context", "files", or a file path), so a file chip in the
-// conversation can open a file and show it.
+// (draft), and the mtime that a save sends back. The panel's tab ("context"
+// or "files") and the file it shows (active, or null) are here too, so a
+// file chip in the conversation can open a file and show it. The panel's
+// width is one value for every chat, kept in localStorage.
 import { computed, reactive, watch } from "vue"
+import { useLocalStorage } from "@vueuse/core"
 import { readFile, saveFile } from "./chats"
 import { openTab } from "./files"
 import { ApiError } from "./store"
@@ -23,12 +25,17 @@ export interface OpenFile {
   conflict: boolean
 }
 
-interface PanelFiles { files: OpenFile[]; active: string }
+interface PanelFiles { files: OpenFile[]; tab: "context" | "files"; active: string | null }
+
+/** The panel's width in pixels, as you last dragged it. */
+export const PANEL_MIN = 320
+export const PANEL_DEFAULT = 420
+export const panelWidth = useLocalStorage("acc.chat-panel.width", PANEL_DEFAULT)
 
 const byChat = reactive(new Map<string, PanelFiles>())
 
 export function panelFiles(chat: string): PanelFiles {
-  if (!byChat.has(chat)) byChat.set(chat, { files: [], active: "context" })
+  if (!byChat.has(chat)) byChat.set(chat, { files: [], tab: "context", active: null })
   return byChat.get(chat)!
 }
 
@@ -48,7 +55,7 @@ watch(hasUnsavedEdits, (on) => {
   else window.removeEventListener("beforeunload", confirmUnload)
 })
 
-/** Opens the file in a tab (or shows its tab) and makes it the active tab. */
+/** Opens the file (or finds it open) and shows it. */
 export function openFile(chat: string, path: string) {
   const p = panelFiles(chat)
   const edited = new Set(p.files.filter(isEdited).map((f) => f.path))
@@ -68,7 +75,7 @@ export function closeFile(chat: string, path: string) {
   const i = p.files.findIndex((f) => f.path === path)
   if (i < 0) return
   p.files = p.files.filter((f) => f.path !== path)
-  if (p.active === path) p.active = p.files[Math.min(i, p.files.length - 1)]?.path ?? "files"
+  if (p.active === path) p.active = p.files[Math.min(i, p.files.length - 1)]?.path ?? null
 }
 
 /** Reads the file again; your edits are dropped. */

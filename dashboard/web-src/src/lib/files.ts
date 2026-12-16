@@ -54,3 +54,32 @@ export const fileName = (p: string) => p.slice(p.lastIndexOf("/") + 1)
 
 /** The folder part of a path, without the trailing slash. */
 export const folderOf = (p: string) => p.slice(0, Math.max(0, p.lastIndexOf("/")))
+
+/**
+ * Where a project file is: in a worktree (code/<repo>/<worktree>/...) or in
+ * the project's own docs. `rel` is the path inside the worktree, or inside
+ * the project for docs. The panel shows the repo and worktree as badges and
+ * `rel` as the folders and the name.
+ */
+export interface FilePlace { repo: string | null; worktree: string | null; rel: string }
+export function locate(path: string, project: string): FilePlace {
+  const prefix = `projects/${project}/`
+  const rel = path.startsWith(prefix) ? path.slice(prefix.length) : path
+  const m = /^code\/([^/]+)\/([^/]+)\/(.+)$/.exec(rel)
+  return m ? { repo: m[1], worktree: m[2], rel: m[3] } : { repo: null, worktree: null, rel }
+}
+
+/** The kind of file, for its icon. */
+export function fileKind(p: string): "doc" | "image" | "code" | "other" {
+  const ext = p.slice(p.lastIndexOf(".") + 1).toLowerCase()
+  if (["md", "markdown", "txt"].includes(ext)) return "doc"
+  if (["png", "jpg", "jpeg", "gif", "webp", "svg"].includes(ext)) return "image"
+  if (["ts", "tsx", "js", "mjs", "cjs", "vue", "py", "rs", "go", "sh", "css", "html", "json", "yaml", "yml", "toml", "sql"].includes(ext)) return "code"
+  return "other"
+}
+
+/** The name split around the first case-insensitive match of `q`, to mark it. */
+export function splitMatch(name: string, q: string): [string, string, string] {
+  const i = q ? name.toLowerCase().indexOf(q.toLowerCase()) : -1
+  return i < 0 ? [name, "", ""] : [name.slice(0, i), name.slice(i, i + q.length), name.slice(i + q.length)]
+}

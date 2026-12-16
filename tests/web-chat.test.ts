@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { STALE_ERROR, agentLabel, pendingTaskStep, chatEntries, chatTurns, defaultAgent, findSession, logLoader, logTurns, modelSuggestions, newestDispatch, newestTaskChat, recentChats, relatedSessions, sessionTokens, showTurns, targetSession, taskChat } from "../dashboard/web-src/src/lib/chat.ts";
-import { centerPath, openTab } from "../dashboard/web-src/src/lib/files.ts";
+import { centerPath, fileKind, locate, openTab, splitMatch } from "../dashboard/web-src/src/lib/files.ts";
 import { renderDoc } from "../dashboard/web-src/src/lib/markdown-view.ts";
 import type { ChatItem } from "../dashboard/web-src/src/lib/types.ts";
 
@@ -362,3 +362,20 @@ test("a turn keeps its texts and tool calls in order; the last text is the reply
   assert.deepEqual(s.work, [{ kind: "text", text: "looking" }, { kind: "tool", name: "Read", summary: "a.ts" }, { kind: "tool", name: "Bash", summary: "ls" }])
   assert.deepEqual(splitWork([{ kind: "tool", name: "Bash", summary: "ls" }]), { work: [{ kind: "tool", name: "Bash", summary: "ls" }], reply: null })
 })
+
+test("locate splits a project file into repo, worktree, and the path inside", () => {
+  assert.deepEqual(locate("projects/demo/code/acc/t1/dashboard/a.ts", "demo"), { repo: "acc", worktree: "t1", rel: "dashboard/a.ts" });
+  assert.deepEqual(locate("projects/demo/handoffs/t1.md", "demo"), { repo: null, worktree: null, rel: "handoffs/t1.md" });
+  // A file directly under code/<repo> is not in a worktree.
+  assert.deepEqual(locate("projects/demo/code/acc", "demo"), { repo: null, worktree: null, rel: "code/acc" });
+});
+
+test("fileKind and splitMatch", () => {
+  assert.equal(fileKind("a/b.md"), "doc");
+  assert.equal(fileKind("shot.PNG"), "image");
+  assert.equal(fileKind("x.vue"), "code");
+  assert.equal(fileKind("LICENSE"), "other");
+  assert.deepEqual(splitMatch("ChatPanel.vue", "panel"), ["Chat", "Panel", ".vue"]);
+  assert.deepEqual(splitMatch("a.ts", "zz"), ["a.ts", "", ""]);
+  assert.deepEqual(splitMatch("a.ts", ""), ["a.ts", "", ""]);
+});
