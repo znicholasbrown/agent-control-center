@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // The chat page's right panel: an icon rail on the right edge that always
-// shows, and a content column beside it. The rail has Context, Files, and
-// Search files, then one icon per open file (its path in a tooltip, a dot
-// for unsaved edits; a middle click closes it). The content column shows
+// shows, and a content column beside it. The rail has Context and Files
+// (which has the file search), then one icon per open file (its path in a
+// tooltip, a dot for unsaved edits; a middle click closes it). The content column shows
 // Context, Files, or one open file, each under a header row of the same
 // height. A click on the rail item that already shows closes the column;
 // any other rail item opens it (v-model:open). The column's height is the
@@ -12,15 +12,13 @@
 // click resets it. The chat keeps at least CHAT_MIN px. Below 1024px the chat
 // page shows the panel in a sheet (overlay): then the column always shows,
 // fills the sheet, never resizes, and leaves room for the sheet's close button.
-import { computed, defineAsyncComponent, ref, type Component } from "vue"
+import { computed, defineAsyncComponent, type Component } from "vue"
 import { useWindowSize } from "@vueuse/core"
-import { Files, ListChecks, Search } from "@lucide/vue"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Files, ListChecks } from "@lucide/vue"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import ChatContext from "./ChatContext.vue"
 import ChatFiles from "./ChatFiles.vue"
 import FileIcon from "./files/FileIcon.vue"
-import FileSearch from "./files/FileSearch.vue"
 import { fileName, locate } from "@/lib/files"
 import { PANEL_DEFAULT, PANEL_MIN, closeFile, isEdited, openFile, panelFiles, panelWidth, type OpenFile } from "@/lib/open-files"
 import { confirm } from "@/lib/ui"
@@ -83,12 +81,6 @@ const showTab = (tab: "context" | "files") => pick(current(tab), () => {
 })
 const showFile = (p: string) => pick(panel.value.active === p, () => openFile(chatId.value, p))
 
-const searchOpen = ref(false)
-function openFromSearch(p: string) {
-  searchOpen.value = false
-  openFile(chatId.value, p)
-  open.value = true
-}
 const railTip = (p: string) => {
   const w = locate(p, project.value)
   return w.worktree ? `${w.repo} / ${w.worktree} / ${w.rel}` : w.rel
@@ -137,19 +129,6 @@ const railCurrent = "bg-muted text-foreground ring-1 ring-border"
         </TooltipTrigger>
         <TooltipContent side="left">{{ v.label }}</TooltipContent>
       </Tooltip>
-      <Popover v-model:open="searchOpen">
-        <Tooltip>
-          <TooltipTrigger as-child>
-            <PopoverTrigger as-child>
-              <button type="button" :class="railButton" aria-label="Search files"><Search class="size-4" aria-hidden="true" /></button>
-            </PopoverTrigger>
-          </TooltipTrigger>
-          <TooltipContent side="left">Search files</TooltipContent>
-        </Tooltip>
-        <PopoverContent side="left" align="start" class="flex max-h-[min(480px,70vh)] w-96 flex-col p-2">
-          <FileSearch :chat="chatId" :project="project" :open="panel.files" :active="panel.active" autofocus @open="openFromSearch" />
-        </PopoverContent>
-      </Popover>
       <template v-if="panel.files.length">
         <div class="my-1 h-px w-6 bg-border" aria-hidden="true" />
         <div class="flex min-h-0 flex-col items-center gap-1 overflow-y-auto">

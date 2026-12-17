@@ -26,7 +26,7 @@ import * as summarizer from "./summarizer.ts";
 import * as newProject from "./new-project.ts";
 import { attachedTasks, readChat } from "./chat.ts";
 import { IMAGE_MAX, imageDir, imageFile, saveImage, saveUpload, uploadFile, withAttachments, type FileRef } from "./chat-images.ts";
-import { chatWorktrees, decodeText, fileDiff, imageType, projectDocs, recentFiles, resolveChatPath, resolveProjectPath, searchFiles } from "./chat-files.ts";
+import { chatWorktrees, decodeText, fileDiff, imageType, listDir, projectDocs, recentFiles, resolveChatPath, resolveProjectPath, searchFiles } from "./chat-files.ts";
 import { harnessModels } from "./models.ts";
 import { chatDispatches, dequeue, dispatchDir, isIsolated, lockState, readItems, readMeta, readQueue } from "./dispatch.ts";
 import { fileURLToPath } from "node:url";
@@ -491,7 +491,7 @@ export function makeServer(state: State, token: string,
         .map((v) => ({ meta: v.meta, items: readItems(root, v.id), running: v.running, stale: v.stale, queue: readQueue(root, v.id) }));
       return send(res, 200, { chat, tasks: attachedTasks(chat), sessions });
     }
-    if (p === "/api/chat/files" || p === "/api/chat/search" || p === "/api/chat/resolve" || p === "/api/chat/diff") {
+    if (p === "/api/chat/files" || p === "/api/chat/search" || p === "/api/chat/resolve" || p === "/api/chat/diff" || p === "/api/chat/dir") {
       // What a chat can open: files its agents touched, its project docs, its worktrees. Read only.
       const params = new URLSearchParams(query);
       const id = params.get("id") ?? "";
@@ -508,6 +508,12 @@ export function makeServer(state: State, token: string,
         const rel = params.get("path") ?? "";
         if (!resolveProjectPath(root, chat.project, rel, false)) return send(res, 400, { error: "not a file in this project" });
         return send(res, 200, { diff: fileDiff(root, chat.project, rel) });
+      }
+      if (p === "/api/chat/dir") {
+        // One folder of one worktree of the chat, for the file tree (listDir).
+        const entries = listDir(root, chat, params.get("in") ?? "", params.get("dir") ?? "");
+        if (!entries) return send(res, 400, { error: "not a folder of a worktree of this chat" });
+        return send(res, 200, { entries });
       }
       if (p === "/api/chat/search") {
         // in: list one worktree of the chat (its center-relative path).

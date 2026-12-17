@@ -4,7 +4,7 @@
 // dispatch (lib/dispatch.ts).
 import { getJSON, post } from "./store"
 import type { ModelChoice } from "./chat"
-import type { ChatFiles, ChatLog, FileText } from "./types"
+import type { ChatFiles, ChatLog, DirEntry, FileText } from "./types"
 
 export const fetchChat = (id: string) => getJSON<ChatLog>(`/api/chat?id=${encodeURIComponent(id)}`)
 
@@ -84,6 +84,12 @@ export const fetchChatFiles = (id: string) => getJSON<ChatFiles>(`/api/chat/file
 export async function searchChatFiles(id: string, q: string, within?: string): Promise<string[]> {
   const inPart = within === undefined ? "" : `&in=${encodeURIComponent(within)}`
   return (await getJSON<{ paths: string[] }>(`/api/chat/search?id=${encodeURIComponent(id)}&q=${encodeURIComponent(q)}${inPart}`)).paths
+}
+
+/** One folder of a chat's worktree (`within`, its center-relative path); dir "" is its top. */
+export async function listChatDir(id: string, within: string, dir: string): Promise<DirEntry[]> {
+  return (await getJSON<{ entries: DirEntry[] }>(
+    `/api/chat/dir?id=${encodeURIComponent(id)}&in=${encodeURIComponent(within)}&dir=${encodeURIComponent(dir)}`)).entries
 }
 
 /** The URL of a project file's bytes: an image shows; any other file downloads (server /api/file/raw). */

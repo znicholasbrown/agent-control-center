@@ -190,6 +190,40 @@ export function searchFiles(root: string, chat: ChatMeta, q: string, within?: st
   return out;
 }
 
+export interface DirEntry { name: string; dir: boolean }
+
+/**
+ * One folder of a chat's worktree, for the page's file tree: its files and
+ * folders that git lists (tracked, and new ones that .gitignore does not
+ * exclude), folders first, then by name. `within` is the worktree's
+ * center-relative path (chatWorktrees); `dir` is a folder inside it, "" for
+ * its top. Null: not a worktree of the chat, a bad folder, or no git.
+ */
+export function listDir(root: string, chat: ChatMeta, within: string, dir: string): DirEntry[] | null {
+  const wt = worktreeDirs(root, chat).find((w) => w.rel === within);
+  if (!wt) return null;
+  const clean = dir.replace(/\/+$/, "");
+  if (clean && (path.isAbsolute(clean) || clean.split("/").some((part) => !part || part === "." || part === ".."))) return null;
+  const listed = git(wt.dir, ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", clean ? `${clean}/` : "."]);
+  if (listed === null) return null;
+  const dirs = new Set<string>();
+  const files = new Set<string>();
+  const start = clean ? clean.length + 1 : 0;
+  for (const f of listed.split("\0")) {
+    if (!f || (clean && !f.startsWith(`${clean}/`))) continue;
+    const rest = f.slice(start);
+    const cut = rest.indexOf("/");
+    if (cut >= 0) dirs.add(rest.slice(0, cut));
+    // A tracked file deleted on disk is still in the index.
+    else if (fs.existsSync(path.join(wt.dir, f))) files.add(rest);
+  }
+  const byName = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: "base", numeric: true });
+  return [
+    ...[...dirs].sort(byName).map((name) => ({ name, dir: true })),
+    ...[...files].filter((f) => !dirs.has(f)).sort(byName).map((name) => ({ name, dir: false })),
+  ];
+}
+
 /**
  * The center-relative path of the file that a path in the chat names, or null.
  * Agents write absolute paths, or paths relative to a repo or to the project.

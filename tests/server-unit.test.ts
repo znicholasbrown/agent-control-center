@@ -18,7 +18,7 @@ import {
   attachedTasks, chatDir, createChat, listChats, migrateDispatches, readChat, updateChat,
 } from "../dashboard/server/chat.ts";
 import {
-  chatWorktrees, decodeText, fileDiff, imageType, projectDocs, recentFiles, resolveChatPath, resolveProjectPath, searchFiles,
+  chatWorktrees, decodeText, fileDiff, imageType, listDir, projectDocs, recentFiles, resolveChatPath, resolveProjectPath, searchFiles,
 } from "../dashboard/server/chat-files.ts";
 import { chatPrompt, HARNESSES } from "../dashboard/server/harness.ts";
 import { Center } from "../dashboard/server/scan.ts";
@@ -1356,6 +1356,24 @@ test("searchFiles within a worktree lists only its files, whatever the docs and 
   assert.deepEqual(searchFiles(root, chat, "", "projects/demo/code/r/nope"), []);
 });
 
+test("listDir lists one folder of a chat's worktree, folders first", () => {
+  const { root, wt } = filesCenter();
+  const chat = updateChat(root, createChat(root, "demo", "c").chat_id, (m) => {
+    m.events.push({ type: "attach", task: "demo/t1", by: "user", at: "1" });
+  });
+  fs.writeFileSync(path.join(wt, ".gitignore"), "dist/\n");
+  fs.mkdirSync(path.join(wt, "dist"));
+  fs.writeFileSync(path.join(wt, "dist/out.js"), "x");
+  fs.writeFileSync(path.join(wt, "src/new.ts"), "x");
+  const ls = (dir: string, within = "projects/demo/code/r/t1") => listDir(root, chat, within, dir);
+  assert.deepEqual(ls(""), [{ name: "src", dir: true }, { name: ".gitignore", dir: false }, { name: "README.md", dir: false }], "ignored folders are left out");
+  assert.deepEqual(ls("src"), [{ name: "new.ts", dir: false }, { name: "Widget.vue", dir: false }], "new files too");
+  fs.rmSync(path.join(wt, "src/Widget.vue"));
+  assert.deepEqual(ls("src"), [{ name: "new.ts", dir: false }], "a deleted tracked file is left out");
+  assert.equal(ls("../t1"), null);
+  assert.equal(ls("/etc"), null);
+  assert.equal(ls("", "projects/demo/code/r/main"), null, "not a worktree of the chat");
+});
 test("resolveChatPath finds the project file a path in the chat names", () => {
   const { root, wt } = filesCenter();
   const chat = updateChat(root, createChat(root, "demo", "c").chat_id, (m) => {

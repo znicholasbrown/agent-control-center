@@ -4,13 +4,14 @@
 // worktree, for lists that mix worktrees. The row is a button with a hover
 // background, not a link: no underline. Extra columns (action icon, time,
 // close) go in the slot, after the button, so they stay their own targets.
-// A row can be dragged onto the message box to attach the file.
+// A row can be dragged onto the message box to attach the file. With
+// `compact` (the file tree, which shows the folder itself) the row is one line.
 import { computed } from "vue"
 import { GitBranch } from "@lucide/vue"
 import FileIcon from "./FileIcon.vue"
 import { fileName, folderOf, locate, splitMatch } from "@/lib/files"
 
-const props = defineProps<{ path: string; project: string; query?: string; place?: boolean; active?: boolean; edited?: boolean }>()
+const props = defineProps<{ path: string; project: string; query?: string; place?: boolean; active?: boolean; edited?: boolean; compact?: boolean }>()
 defineEmits<{ open: [path: string] }>()
 const where = computed(() => locate(props.path, props.project))
 function onDragStart(e: DragEvent) {
@@ -25,16 +26,16 @@ const parts = computed(() => splitMatch(fileName(props.path), props.query?.trim(
   <div class="group/row flex min-w-0 items-center gap-1 rounded-md pr-1 hover:bg-muted/70 has-focus-visible:bg-muted/70"
     :class="active && 'bg-muted'">
     <button type="button" data-row :aria-current="active ? 'true' : undefined" :title="path"
-      class="flex min-w-0 flex-1 items-start gap-2 rounded-md px-2 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      draggable="true" @dragstart="onDragStart" @click="$emit('open', path)">
-      <FileIcon :path="path" class="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+      class="flex min-w-0 flex-1 gap-2 rounded-md px-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      :class="compact ? 'items-center py-1' : 'items-start py-1.5'" draggable="true" @dragstart="onDragStart" @click="$emit('open', path)">
+      <FileIcon :path="path" class="size-3.5 shrink-0 text-muted-foreground" :class="!compact && 'mt-0.5'" />
       <span class="flex min-w-0 flex-1 flex-col">
         <span class="flex min-w-0 items-center gap-1.5">
           <span class="truncate" :class="active && 'font-medium'">{{ parts[0] }}<mark class="rounded-[2px] bg-state-paused/25 text-inherit">{{ parts[1] }}</mark>{{ parts[2] }}</span>
           <span v-if="edited" class="size-1.5 shrink-0 rounded-full bg-foreground/70" aria-hidden="true" />
           <span v-if="edited" class="sr-only">(edited)</span>
         </span>
-        <span class="flex min-w-0 items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
+        <span v-if="!compact" class="flex min-w-0 items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
           <span v-if="place && where.worktree" class="inline-flex shrink-0 items-center gap-0.5 rounded-sm bg-ref px-1 text-ref-foreground">
             <GitBranch class="size-2.5" aria-hidden="true" />{{ where.worktree }}
           </span>
