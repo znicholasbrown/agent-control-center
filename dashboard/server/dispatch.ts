@@ -17,6 +17,9 @@ export interface DispatchMeta {
   // The `isolated` file holds this switch; only old folders have it in meta.json.
   // Views and the status page report the result of isIsolated here.
   isolated?: boolean;
+  // The model of the newest turn, as the harness reports it while the turn runs.
+  // `at` is the time of that turn's user item. turn_end records it for good.
+  turn_model?: { at: string; model: string };
 }
 export interface Lock { pid: number; started: string; at: string }
 export interface DispatchView {

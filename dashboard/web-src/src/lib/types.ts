@@ -145,12 +145,15 @@ export type ChatItem =
 
 /** GET /api/dispatch/log: the chat of one dispatch. */
 export interface DispatchLog {
-  meta: { dispatch_id: string; agent: string; model: string | null; task?: string; chat_id?: string; cwd: string; session_id: string | null; created_at: string; isolated?: boolean }
+  meta: { dispatch_id: string; agent: string; model: string | null; task?: string; chat_id?: string; cwd: string; session_id: string | null; created_at: string; isolated?: boolean; turn_model?: { at: string; model: string } }
   items: ChatItem[]
   running: boolean
   /** The turn's runner died: a last turn without an end failed. */
   stale: boolean
 }
+
+/** GET /api/chat/dir: one entry of a worktree folder. */
+export interface DirEntry { name: string; dir: boolean }
 
 /** GET /api/chat/files?id=: what a chat can open. Every path is relative to the center root. */
 export interface ChatFiles {

@@ -610,6 +610,26 @@ async function turnMain(root: string, id: string): Promise<number> {
           let failure: unknown;
           let tokens: Tokens | null = null;
           let ranModel: string | undefined; // the model the harness reports
+          // The model goes into meta.json as soon as it is known, so the page can show
+          // it while the turn runs (turn_end has it after). `at` names the turn.
+          const since = Date.parse(user.at as string);
+          let lastLook = 0;
+          const learn = (m: string | null | undefined) => {
+            if (!m || m === ranModel) return;
+            ranModel = m;
+            try {
+              updateMeta(root, id, (fresh) => ({ ...fresh, turn_model: { at: user.at as string, model: m } }));
+            } catch (e: any) {
+              process.stderr.write(`acc: cannot record the model of the turn: ${e?.message ?? e}\n`);
+            }
+          };
+          // A harness whose stream does not name the model: look it up, at most once a second.
+          const lookUp = (force: boolean) => {
+            if (ranModel || !harness.turnModel || !meta.session_id) return;
+            if (!force && Date.now() - lastLook < 1000) return;
+            lastLook = Date.now();
+            learn(harness.turnModel(meta.session_id, since));
+          };
           const errLines: string[] = [];
           let done = false;
           let drainTimer: NodeJS.Timeout | undefined;
@@ -653,7 +673,8 @@ async function turnMain(root: string, id: string): Promise<number> {
               updateMeta(root, id, (fresh) => ({ ...fresh, session_id: u.sessionId as string }));
             }
             if (u.tokens) tokens = u.tokens;
-            if (u.model) ranModel = u.model;
+            learn(u.model);
+            lookUp(false);
             if (u.error) error = u.error;
           }));
           const endErr = eachLine(child.stderr!, guard((line: string) => {
@@ -675,6 +696,7 @@ async function turnMain(root: string, id: string): Promise<number> {
             endErr();
             child.stdout?.destroy();
             child.stderr?.destroy();
+            lookUp(true);
             const ok = code === 0 && error === undefined;
             const end: ChatItem = { type: "turn_end", at: stamp(), ok, exit_code: code, tokens, ...(ranModel ? { model: ranModel } : {}) };
             if (!ok) end.error = error ?? (errLines.join("\n") || `${argv[0]} exited with code ${code}`);

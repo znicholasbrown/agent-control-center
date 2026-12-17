@@ -116,7 +116,7 @@ export function logLoader<L>(fetchLog: (id: string) => Promise<L>, set: (log: L 
 
 /** One dispatch's log, as GET /api/chat?id= lists it. */
 export interface SessionLog {
-  meta: { dispatch_id: string; agent: string; model: string | null; created_at: string; isolated?: boolean; cwd?: string }
+  meta: { dispatch_id: string; agent: string; model: string | null; created_at: string; isolated?: boolean; cwd?: string; turn_model?: { at: string; model: string } }
   items: ChatItem[]
   running: boolean
   stale: boolean
@@ -150,6 +150,17 @@ export interface TaskTurn extends ChatTurn {
  * Every session's turns in the time order of their user messages. Each
  * session fails its own open last turn when it runs no turn now.
  */
+/**
+ * The model a turn ran with: the one the harness reported (turn_end, or while
+ * the turn runs, meta.turn_model of the session's newest turn), else the one
+ * the message asked for. Null: not known yet, the harness default.
+ */
+function turnModel(s: SessionLog, turn: ChatTurn, first: ChatItem): string | null {
+  const ended = turn.end && turn.end !== "stopped" ? turn.end.model : undefined
+  const live = s.meta.turn_model?.at === first.at ? s.meta.turn_model.model : undefined
+  return ended ?? live ?? (first.type === "user" ? first.model : null) ?? null
+}
+
 export function taskChat(sessions: SessionLog[]): TaskTurn[] {
   const all: { turn: TaskTurn; at: string }[] = []
   for (const s of sessions) {
@@ -157,7 +168,7 @@ export function taskChat(sessions: SessionLog[]): TaskTurn[] {
       const user = first.type === "user" ? first : null
       all.push({
         turn: {
-          ...turn, harness: s.meta.agent, dispatchId: s.meta.dispatch_id, cwd: s.meta.cwd ?? "", model: (turn.end && turn.end !== "stopped" ? turn.end.model : undefined) ?? user?.model ?? null, note: user?.note ?? null,
+          ...turn, harness: s.meta.agent, dispatchId: s.meta.dispatch_id, cwd: s.meta.cwd ?? "", model: turnModel(s, turn, first), note: user?.note ?? null,
           key: `${s.meta.dispatch_id}:${n}`, at: first.at,
         },
         at: first.at,

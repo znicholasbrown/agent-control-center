@@ -168,6 +168,15 @@ test("taskChat carries each turn's harness, model, and note", () => {
   assert.equal(turns[1].harness, "codex");
 });
 
+test("taskChat shows the model the harness reports for a running turn", () => {
+  const running = { meta: { ...meta("x9", "claude", "2026-12-15T10:00:00Z"), turn_model: { at: "2026-12-15T10:00:01Z", model: "claude-haiku-5-5" } },
+    running: true, stale: false, items: [u("go", "2026-12-15T10:00:01Z", { model: null })] };
+  assert.equal(taskChat([running])[0].model, "claude-haiku-5-5");
+  // meta.turn_model of an older turn does not name this one
+  const older = { ...running, meta: { ...running.meta, turn_model: { at: "2026-12-15T09:00:00Z", model: "claude-haiku-5-5" } } };
+  assert.equal(taskChat([older])[0].model, null);
+});
+
 test("taskChat fails an open last turn only in the session that is not running", () => {
   const ended = taskChat([claude, codex]);
   assert.deepEqual(ended[3].end, { ok: false, error: STALE_ERROR, tokens: null });
