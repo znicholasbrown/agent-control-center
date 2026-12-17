@@ -23,6 +23,7 @@ import ConfirmDialog from "@/components/app/ConfirmDialog.vue"
 import DetailSheet from "@/components/app/DetailSheet.vue"
 import ShortcutsDialog from "@/components/app/ShortcutsDialog.vue"
 import NewProjectDialog from "@/components/app/NewProjectDialog.vue"
+import NewTaskDialog from "@/components/app/NewTaskDialog.vue"
 import SelectionBar from "@/components/app/SelectionBar.vue"
 import PageTitle from "@/components/app/PageTitle.vue"
 import CenterFavicon from "@/components/app/CenterFavicon.vue"
@@ -39,7 +40,7 @@ import ChatPage from "@/views/ChatPage.vue"
 import NewChatPage from "@/views/NewChatPage.vue"
 import { ago } from "@/lib/format"
 import { connection, lastGood, now, refreshing, requestRefresh, snapshot, startLive } from "@/lib/store"
-import { newProjectOpen, pageChatId, paletteOpen, ui } from "@/lib/ui"
+import { newProjectOpen, openNewTask, pageChatId, paletteOpen, ui } from "@/lib/ui"
 import { useShortcuts } from "@/lib/keyboard"
 import { mode } from "@/lib/theme"
 
@@ -106,6 +107,7 @@ const openPalette = () => { paletteOpen.value = true }
             <div class="ml-auto flex w-full min-w-0 items-center gap-2 sm:w-auto sm:shrink">
               <QueryInput v-if="ui.view !== 'settings'" :placeholder="placeholder" />
               <Button v-if="ui.view === 'projects'" @click="newProjectOpen = true"><Plus />New project</Button>
+              <Button v-if="ui.view === 'tasks'" @click="openNewTask({ project: ui.scope })"><Plus />New task</Button>
               <Button variant="outline" :disabled="refreshing || connection === 'down'" :aria-busy="busy" @click="requestRefresh"
                 :title="updated ? `${updated.detail} Click to check again.` : undefined"
                 :aria-label="busy ? 'Checking' : updated ? `Refresh. ${updated.detail}` : 'Refresh'">
@@ -175,6 +177,7 @@ const openPalette = () => { paletteOpen.value = true }
     <CommandPalette />
     <ShortcutsDialog />
     <NewProjectDialog />
+    <NewTaskDialog />
     <CenterFavicon />
     <Toaster position="bottom-center" rich-colors />
   </TooltipProvider>

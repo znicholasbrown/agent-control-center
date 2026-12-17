@@ -261,3 +261,9 @@ export function confirm(req: ConfirmRequest): Promise<{ ok: boolean; checked: st
 export const paletteOpen = ref(false)
 export const shortcutsOpen = ref(false)
 export const newProjectOpen = ref(false)
+// New task: the dialog's open state and how it was opened. From a chat's
+// Attach task list the project is fixed and the new task is attached on success.
+export const newTask = reactive({ open: false, project: null as string | null, fixed: false, name: "", onCreated: null as ((id: string) => void) | null })
+export function openNewTask(opts: { project?: string | null; fixed?: boolean; name?: string; onCreated?: (id: string) => void } = {}): void {
+  Object.assign(newTask, { project: opts.project ?? null, fixed: opts.fixed ?? false, name: opts.name ?? "", onCreated: opts.onCreated ?? null, open: true })
+}

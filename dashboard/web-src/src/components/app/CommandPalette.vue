@@ -10,7 +10,7 @@ import {
 } from "@/components/ui/command"
 import { SESSION, plain, worktreeKind } from "@/lib/format"
 import { chats, projectName, projects, repos, requestRefresh, sessions, tasks, worktrees } from "@/lib/store"
-import { VIEWS, VIEW_TITLE, chatTo, go, newChatTo, open, openProject, newProjectOpen, paletteOpen, releaseTo, router, shortcutsOpen, type View } from "@/lib/ui"
+import { VIEWS, VIEW_TITLE, chatTo, go, newChatTo, open, openProject, newProjectOpen, openNewTask, paletteOpen, releaseTo, router, shortcutsOpen, ui, type View } from "@/lib/ui"
 import ProjectIcon from "./ProjectIcon.vue"
 import { mode } from "@/lib/theme"
 import { sessionTitle } from "@/lib/sessions"
@@ -39,6 +39,7 @@ const KEYS: Partial<Record<View, string>> = { home: "G H", tasks: "G T", worktre
       <CommandGroup heading="Actions">
         <CommandItem value="action new chat create" @select="run(() => void router.push(newChatTo()))"><component :is="ACTION_ICON.newChat" aria-hidden="true" />New chat</CommandItem>
         <CommandItem value="action new project create" @select="run(() => { newProjectOpen = true })"><component :is="ACTION_ICON.newProject" aria-hidden="true" />New project</CommandItem>
+        <CommandItem value="action new task create" @select="run(() => openNewTask({ project: ui.scope }))"><component :is="ACTION_ICON.newTask" aria-hidden="true" />New task</CommandItem>
         <CommandItem value="action refresh check github" @select="run(requestRefresh)"><component :is="ACTION_ICON.refresh" aria-hidden="true" />Refresh</CommandItem>
         <CommandItem value="action theme light" @select="run(setMode('light'))"><component :is="THEME_ICON.light" aria-hidden="true" />Light theme</CommandItem>
         <CommandItem value="action theme dark" @select="run(setMode('dark'))"><component :is="THEME_ICON.dark" aria-hidden="true" />Dark theme</CommandItem>
