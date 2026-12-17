@@ -238,7 +238,7 @@ watch(log, async (l, old) => {
 </script>
 
 <template>
-  <div class="flex h-svh min-h-0 flex-col">
+  <div class="chat-page flex h-svh min-h-0 flex-col">
     <header class="flex shrink-0 items-center gap-3 border-b px-5 py-3 md:px-6">
       <SidebarTrigger class="-ml-1" />
       <input v-if="editing" ref="titleInput" v-model="draft" aria-label="Chat title"

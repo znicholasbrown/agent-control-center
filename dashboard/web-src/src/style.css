@@ -236,6 +236,8 @@
      dialog (which locks scrolling) then never moves the page sideways.
      App.vue turns off reka's own scrollbar padding to match. */
   html { scrollbar-gutter: stable; }
+  /* A chat fills the viewport and scrolls its own panes. */
+  html:has(.chat-page) { scrollbar-gutter: auto; }
   /* Thin scrollbars with a quiet thumb and no track, in every scrolling
      area. With "always show scrollbars" on (macOS, or a mouse attached),
      the browser's default bars are wide and gray inside the panels.
