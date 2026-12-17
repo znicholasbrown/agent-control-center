@@ -15,6 +15,7 @@ trap 'rm -rf "$TMP"' EXIT
 
 mkdir -p "$CENTER/bin" "$CENTER/templates" "$CENTER/projects/demo/code"
 cp "$ROOT/bin/wt-new" "$CENTER/bin/wt-new"
+cp "$ROOT/bin/task-new" "$CENTER/bin/task-new"
 cp "$ROOT/templates/handoff.md" "$CENTER/templates/handoff.md"
 : >"$CENTER/projects/demo/PROJECT.md"
 

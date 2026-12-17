@@ -42,7 +42,7 @@ check() { if eval "$2"; then echo "  ok      $1"; else echo "  FAIL    $1"; fail
 for form in "help" ""; do
   out="$("$ACC" $form 2>&1)"; rc=$?
   check "acc ${form:-<none>} exits 0" '[ $rc = 0 ]'
-  for c in help status sessions dashboard wt sync link bootstrap branch-status icons; do
+  for c in help status sessions dashboard wt task sync link bootstrap branch-status icons; do
     check "acc ${form:-<none>} lists $c" 'grep -qw "$c" <<<"$out"'
   done
 done
@@ -58,6 +58,15 @@ check "acc wt ls matches bin/wt-ls" '[ "$(cd "$C" && "$ACC" wt ls 2>&1)" = "$(cd
 out="$("$ACC" wt 2>&1)"; rc=$?
 check "acc wt alone exits 2" '[ $rc = 2 ]'
 check "acc wt alone prints usage" 'grep -q "usage: acc wt" <<<"$out"'
+
+# --- task ----------------------------------------------------------------------
+mkdir -p "$C/templates" && cp "$ROOT/templates/handoff.md" "$C/templates/"
+out="$("$ACC" task new t-acc --project demo --title 'From acc' 2>&1)"; rc=$?
+check "acc task new exits 0 and prints the handoff" '[ $rc = 0 ] && [ "$out" = "$C/projects/demo/handoffs/t-acc.md" ]'
+check "acc task new passes the options" 'grep -qx "# From acc" "$C/projects/demo/handoffs/t-acc.md"'
+out="$("$ACC" task 2>&1)"; rc=$?
+check "acc task alone exits 2" '[ $rc = 2 ]'
+check "acc task alone prints usage" 'grep -q "usage: acc task new" <<<"$out"'
 
 # --- status ------------------------------------------------------------------
 a="$("$ACC" status --json --no-network)"; rc=$?

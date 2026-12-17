@@ -5,7 +5,7 @@
 #   Run from anywhere inside a project directory, or pass --project.
 #   Creates projects/<slug>/code/<repo>/<task-slug> on branch <task-slug>,
 #   copies untracked .env* files from main, and scaffolds
-#   handoffs/<task-slug>.md if missing and binds it to the worktree.
+#   handoffs/<task-slug>.md with bin/task-new if missing, and binds it to the worktree.
 set -euo pipefail
 
 CC_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -72,11 +72,7 @@ done
 
 HANDOFF="$PROJ_DIR/handoffs/$TASK.md"
 if [ ! -f "$HANDOFF" ]; then
-  mkdir -p "$PROJ_DIR/handoffs"
-  sed -e "s|{{TASK_SLUG}}|$TASK|g" \
-      -e "s|{{PROJECT_SLUG}}|$SLUG|g" \
-      -e "s|{{DATE}}|$(date +%F)|g" \
-      "$CC_ROOT/templates/handoff.md" >"$HANDOFF"
+  "$CC_ROOT/bin/task-new" "$TASK" --project "$SLUG" >/dev/null
   echo "created handoff: $HANDOFF"
 fi
 

@@ -968,6 +968,17 @@ export const COMMANDS: AccCommand[] = [
       return runScript(root, rel, args.slice(1));
     },
   },
+  {
+    name: "task",
+    summary: "Create a task without a worktree: task new <task> [--project p] [--title t] [--goal g] [--ticket r]",
+    run: async (args, root) => {
+      if (args[0] !== "new") {
+        process.stderr.write("usage: acc task new <task> [--project p] [--title t] [--goal g] [--ticket r]\n");
+        return 2;
+      }
+      return runScript(root, "bin/task-new", args.slice(1));
+    },
+  },
   { name: "sync", summary: "Pull or push the control-center docs: sync pull|push", run: script("bin/sync.sh") },
   { name: "link", summary: "Wire this center into the agent CLIs", run: script("bin/link.sh") },
   { name: "bootstrap", summary: "Set up a new control center", run: script("bin/bootstrap.sh") },

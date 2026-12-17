@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# task-new — create a task's handoff file, without a worktree.
+#
+# Usage: task-new <task-slug> [--project <slug>] [--title <text>] [--goal <text>] [--ticket <ref>]
+#   Run from anywhere inside a project directory, or pass --project.
+#   Writes projects/<slug>/handoffs/<task-slug>.md from templates/handoff.md
+#   with status active, and prints its path. --title replaces the heading,
+#   --goal fills the Goal section, --ticket adds a ticket: key. It never
+#   overwrites a handoff, and it does not push: the caller runs sync.sh.
+#   bin/wt-new calls it; the status page calls it for New task.
+#   Exit 2 with one "error:" line when the task cannot be created.
+set -euo pipefail
+
+CC_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+
+die() { echo "error: $*" >&2; exit 2; }
+usage() { die "usage: task-new <task-slug> [--project <slug>] [--title <text>] [--goal <text>] [--ticket <ref>]"; }
+
+TASK="${1:-}"
+[ $# -gt 0 ] && shift
+PROJECT="" TITLE="" GOAL="" TICKET=""
+while [ $# -gt 0 ]; do
+  [ $# -ge 2 ] || usage
+  case "$1" in
+    --project) PROJECT="$2" ;;
+    --title) TITLE="$2" ;;
+    --goal) GOAL="$2" ;;
+    --ticket) TICKET="$2" ;;
+    *) usage ;;
+  esac
+  shift 2
+done
+[ -n "$TASK" ] || usage
+# The same rule as task ids on the status page; no slash, so the guard hook
+# and the handoffs/ folder stay flat.
+[[ "$TASK" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "task slug must be letters, digits, '.', '_', or '-', and start with a letter or digit: $TASK"
+[[ "$TICKET" != *$'\n'* ]] || die "ticket must be one line"
+
+# Locate the project root: --project flag, or walk up from cwd to PROJECT.md.
+if [ -n "$PROJECT" ]; then
+  PROJ_DIR="$CC_ROOT/projects/$PROJECT"
+else
+  PROJ_DIR="$PWD"
+  while [ "$PROJ_DIR" != "/" ] && [ ! -f "$PROJ_DIR/PROJECT.md" ]; do
+    PROJ_DIR="$(dirname "$PROJ_DIR")"
+  done
+fi
+[ -f "$PROJ_DIR/PROJECT.md" ] || die "not inside a project (no PROJECT.md found); use --project <slug>"
+SLUG="$(basename "$PROJ_DIR")"
+
+HANDOFF="$PROJ_DIR/handoffs/$TASK.md"
+[ -e "$HANDOFF" ] && die "a task named $TASK already exists in $SLUG"
+mkdir -p "$PROJ_DIR/handoffs"
+
+# awk reads every value from the environment, so no character in a title or
+# goal is special. noclobber refuses a file another process wrote meanwhile.
+set -o noclobber
+TN_TASK="$TASK" TN_PROJECT="$SLUG" TN_DATE="$(date +%F)" TN_TITLE="$TITLE" TN_GOAL="$GOAL" TN_TICKET="$TICKET" \
+awk '
+  function fill(s) {
+    gsub(/\{\{TASK_SLUG\}\}/, "\001T", s); gsub(/\{\{PROJECT_SLUG\}\}/, "\001P", s); gsub(/\{\{DATE\}\}/, "\001D", s)
+    out = ""
+    while ((i = index(s, "\001")) > 0) {
+      k = substr(s, i + 1, 1)
+      out = out substr(s, 1, i - 1) (k == "T" ? ENVIRON["TN_TASK"] : k == "P" ? ENVIRON["TN_PROJECT"] : ENVIRON["TN_DATE"])
+      s = substr(s, i + 2)
+    }
+    return out s
+  }
+  /^status:/ && !done_status {
+    print "status: active"
+    if (ENVIRON["TN_TICKET"] != "") print "ticket: " ENVIRON["TN_TICKET"]
+    done_status = 1; next
+  }
+  /^# / && !done_heading {
+    done_heading = 1
+    if (ENVIRON["TN_TITLE"] != "") { print "# " ENVIRON["TN_TITLE"]; next }
+  }
+  /^## / { in_goal = ($0 ~ /^## Goal[[:space:]]*$/) }
+  in_goal && /^<!--.*-->$/ && ENVIRON["TN_GOAL"] != "" { print ENVIRON["TN_GOAL"]; next }
+  { print fill($0) }
+' "$CC_ROOT/templates/handoff.md" >"$HANDOFF" || die "could not write $HANDOFF"
+
+echo "$HANDOFF"
