@@ -182,9 +182,25 @@ export function targetSession(sessions: SessionLog[], agent: string): string | n
   return best?.dispatch_id ?? null
 }
 
-/** The harness of the last turn, else claude. */
-export function defaultAgent(turns: { harness: string }[]): string {
-  return turns[turns.length - 1]?.harness ?? "claude"
+/**
+ * The harness and model of the chat's last sent message: a turn's user item,
+ * a queued message, or a session whose first turn has not started. The model
+ * is "" for the harness default. With no message: claude and its default.
+ */
+export function lastSent(sessions: SessionLog[]): { agent: string; model: string } {
+  let last = { agent: "claude", model: "", at: -Infinity }
+  const see = (agent: string, model: string | null | undefined, stamp: string) => {
+    const at = Date.parse(stamp)
+    if (at >= last.at) last = { agent, model: model ?? "", at }
+  }
+  for (const s of sessions) {
+    let users = 0
+    for (const i of s.items) if (i.type === "user") { users++; see(s.meta.agent, i.model, i.at) }
+    for (const q of s.queue ?? []) see(s.meta.agent, q.model, q.at)
+    // A session whose first turn has not started yet has no user item.
+    if (!users) see(s.meta.agent, s.meta.model, s.meta.created_at)
+  }
+  return { agent: last.agent, model: last.model }
 }
 
 /** The distinct models used with that harness on the task, newest first. */

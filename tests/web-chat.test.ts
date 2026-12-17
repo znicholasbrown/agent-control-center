@@ -2,7 +2,7 @@
 // Run: tests/web-chat.test.sh (node --test tests/web-chat.test.ts)
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { STALE_ERROR, agentLabel, pendingTaskStep, chatEntries, chatTurns, defaultAgent, findSession, logLoader, logTurns, modelSuggestions, newestDispatch, newestTaskChat, recentChats, relatedSessions, sessionTokens, showTurns, targetSession, taskChat } from "../dashboard/web-src/src/lib/chat.ts";
+import { STALE_ERROR, agentLabel, pendingTaskStep, chatEntries, chatTurns, findSession, lastSent, logLoader, logTurns, modelSuggestions, newestDispatch, newestTaskChat, recentChats, relatedSessions, sessionTokens, showTurns, targetSession, taskChat } from "../dashboard/web-src/src/lib/chat.ts";
 import { centerPath, fileKind, locate, openTab, splitMatch } from "../dashboard/web-src/src/lib/files.ts";
 import { renderDoc } from "../dashboard/web-src/src/lib/markdown-view.ts";
 import { renderMarkdown } from "../dashboard/web-src/src/lib/markdown.ts";
@@ -195,11 +195,16 @@ test("targetSession picks the newest dispatch of the harness, or null", () => {
   assert.equal(targetSession([], "claude"), null);
 });
 
-test("defaultAgent is the harness of the last turn, else claude", () => {
-  assert.equal(defaultAgent(taskChat([claude, codex])), "codex");
-  assert.equal(defaultAgent(taskChat([claude])), "claude");
-  assert.equal(defaultAgent(taskChat([codex])), "codex");
-  assert.equal(defaultAgent([]), "claude");
+test("lastSent is the harness and model of the chat's last sent message, else claude", () => {
+  assert.deepEqual(lastSent([claude, codex]), { agent: "codex", model: "gpt-5-mini" });
+  assert.deepEqual(lastSent([claude]), { agent: "claude", model: "opus" });
+  assert.deepEqual(lastSent([]), { agent: "claude", model: "" });
+  // a queued message is the last one sent
+  const queuedOnClaude = { ...claude, queue: [{ qid: "q", message: "next", model: null, at: "2026-12-15T09:04:00Z" }] };
+  assert.deepEqual(lastSent([queuedOnClaude, codex]), { agent: "claude", model: "" });
+  // a new session whose first turn has not started: its record names the harness and model
+  const fresh = { meta: meta("x2", "codex", "2026-12-15T09:05:00Z", "gpt-5"), running: true, stale: false, items: [] };
+  assert.deepEqual(lastSent([claude, codex, fresh]), { agent: "codex", model: "gpt-5" });
 });
 
 test("modelSuggestions lists the models used with a harness, newest first, once each", () => {
