@@ -21,6 +21,9 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -z "$REPO" ] || [ -z "$TASK" ] && usage
+# bin/task-new writes the handoff and refuses other slugs; check first, so a
+# refused slug leaves no worktree or branch behind.
+[[ "$TASK" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "error: task slug must be letters, digits, '.', '_', or '-', and start with a letter or digit: $TASK" >&2; exit 1; }
 
 # Locate the project root: --project flag, or walk up from cwd to PROJECT.md.
 if [ -n "$PROJECT" ]; then

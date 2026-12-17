@@ -145,4 +145,14 @@ else
   fail=1
 fi
 
+# --- a slug task-new refuses creates nothing ---------------------------------
+if ! "$CENTER/bin/wt-new" repo _bad --project demo >/dev/null 2>&1 &&
+   [ ! -e "$CENTER/projects/demo/code/repo/_bad" ] &&
+   ! git -C "$CENTER/projects/demo/code/repo/main" show-ref --verify --quiet refs/heads/_bad; then
+  echo "  ok      refused slug: no worktree, no branch"
+else
+  echo "  FAIL    refused slug: no worktree, no branch"
+  fail=1
+fi
+
 exit $fail

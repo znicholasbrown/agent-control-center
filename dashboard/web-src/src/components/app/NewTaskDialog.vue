@@ -48,6 +48,10 @@ function setStep(id: string, state: StepState, detail?: string[]) {
 }
 
 async function create() {
+  // Keep the opener's choices: the dialog may close, and open again from
+  // somewhere else, while this run's push still goes on.
+  const onCreated = newTask.onCreated
+  const name = form.name
   error.value = null
   steps.value = [
     { id: "write", label: "Write the handoff", state: "waiting" },
@@ -62,14 +66,13 @@ async function create() {
     created.value = r
     phase.value = "done"
     await fetchState()
-    const onCreated = newTask.onCreated
     if (onCreated) {
       // From a chat: attach the task and close; the chat shows it.
       newTask.open = false
       onCreated(r.id)
-      toast.success(`Created ${form.name}.`)
+      toast.success(`Created ${name}.`)
     } else if (r.pushed) {
-      toast.success(`Created ${form.name}.`)
+      toast.success(`Created ${name}.`)
     }
   } catch (e) {
     // Before the first step, the form was refused: show why under the form.
