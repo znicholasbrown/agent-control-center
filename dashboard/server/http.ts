@@ -24,6 +24,7 @@ import * as actions from "./actions.ts";
 import { iconFile, readIndex } from "./icons.ts";
 import * as summarizer from "./summarizer.ts";
 import * as newProject from "./new-project.ts";
+import * as newTask from "./new-task.ts";
 import { attachedTasks, readChat } from "./chat.ts";
 import { IMAGE_MAX, imageDir, imageFile, saveImage, saveUpload, uploadFile, withAttachments, type FileRef } from "./chat-images.ts";
 import { chatWorktrees, projectDocs, recentFiles, resolveProjectPath, searchFiles } from "./chat-files.ts";
@@ -885,6 +886,32 @@ export function makeServer(state: State, token: string,
         line({ result: r });
       } catch (e) {
         state.record("create-project", String(body.slug ?? ""), false, errText(e));
+        line({ error: errText(e) });
+      }
+      state.assembled = null;
+      state.wake();
+      void state.checkChanged();
+      return res.end();
+    }
+    if (p === "/api/task/create") {
+      // As /api/project/create: 400 with a message for a refused form, then one
+      // JSON object per line for each step, then {"result"} or {"error"}.
+      try {
+        newTask.validate(state.center, body);
+      } catch (e) {
+        if (e instanceof ValueError) return send(res, 400, { error: e.message });
+        throw e;
+      }
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+      const line = (o: unknown) => { res.write(asciiJson(JSON.stringify(o)) + "\n"); };
+      try {
+        const r = await newTask.createTask(state.center, body,
+          (step, st, detail) => line(detail ? { step, state: st, detail } : { step, state: st }));
+        state.record("create-task", r.id, true, `created task ${r.id}`);
+        line({ result: r });
+      } catch (e) {
+        state.record("create-task", `${String(body.project ?? "")}/${String(body.slug ?? "")}`, false, errText(e));
         line({ error: errText(e) });
       }
       state.assembled = null;

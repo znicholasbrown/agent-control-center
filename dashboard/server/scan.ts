@@ -81,6 +81,15 @@ export interface GitScan {
 
 type Reason = { code: string; text: string };
 
+/**
+ * A task's title: the Goal's first paragraph, else the "# " heading when it is
+ * not just the slug (a task made with a name on the status page), else the slug.
+ */
+export function taskTitle(text: string, slug: string): string {
+  const heading = /^# +(.+?)\s*$/m.exec(text.replace(/^---\n[\s\S]*?\n---\n/, ""))?.[1] ?? "";
+  return firstParagraph(section(text, "Goal")) || (heading && heading !== slug ? heading : slug);
+}
+
 export class Center {
   root: string;
   net = new NetState();
@@ -996,7 +1005,7 @@ export class Center {
         const last = valid.length ? Math.max(...valid) : null;
         const t: Obj = {
           id: tid, project: pr.slug, task: stem(f),
-          title: or(firstParagraph(section(text, "Goal")), stem(f)),
+          title: taskTitle(text, stem(f)),
           next_step: firstParagraph(section(text, "Next steps")),
           current_state: firstParagraph(section(text, "Current state")),
           status_raw: pyStr(raw), status: st,

@@ -383,6 +383,60 @@ test("createProject writes the docs, clones each repo, and pushes", async () => 
   }
 });
 
+test("createTask writes the handoff with bin/task-new and pushes", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const { createTask, validate } = await import("../dashboard/server/new-task.ts");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "acc-task-"));
+  try {
+    fs.mkdirSync(path.join(root, "projects", "demo"), { recursive: true });
+    fs.writeFileSync(path.join(root, "projects", "demo", "PROJECT.md"), "---\nname: Demo\n---\n");
+    fs.cpSync(path.resolve("templates"), path.join(root, "templates"), { recursive: true });
+    fs.mkdirSync(path.join(root, "bin"));
+    fs.copyFileSync(path.resolve("bin", "task-new"), path.join(root, "bin", "task-new"));
+    fs.chmodSync(path.join(root, "bin", "task-new"), 0o755);
+    fs.writeFileSync(path.join(root, "bin", "sync.sh"), "#!/bin/sh\necho pushed\n", { mode: 0o755 });
+    const center = { root } as any;
+    const good = { project: "demo", slug: "fix-login", name: "Fix login" };
+
+    assert.throws(() => validate(center, { ...good, project: "nope" }), /No project nope/);
+    assert.throws(() => validate(center, { ...good, name: "  " }), /name/);
+    assert.throws(() => validate(center, { ...good, slug: "a/b" }), /file name/);
+    assert.throws(() => validate(center, { ...good, slug: "-x" }), /file name/);
+    assert.throws(() => validate(center, { ...good, ticket: "a\nb" }), /one line/);
+    assert.doesNotThrow(() => validate(center, good));
+
+    const steps: string[] = [];
+    const r = await createTask(center, { ...good, goal: "Users land on the home page.", ticket: "ENG-1" },
+      (step, st) => steps.push(`${step}:${st}`));
+    assert.deepEqual(r, { id: "demo/fix-login", pushed: true, push_error: null });
+    assert.deepEqual(steps, ["write:running", "write:done", "push:running", "push:done"]);
+    const text = fs.readFileSync(path.join(root, "projects", "demo", "handoffs", "fix-login.md"), "utf8");
+    assert.match(text, /^# Fix login$/m);
+    assert.match(text, /^Users land on the home page\.$/m);
+    assert.match(text, /^ticket: ENG-1$/m);
+    assert.throws(() => validate(center, good), /already exists/);
+
+    fs.writeFileSync(path.join(root, "bin", "sync.sh"), "#!/bin/sh\necho first\necho no network\nexit 1\n", { mode: 0o755 });
+    const failed: string[] = [];
+    const r2 = await createTask(center, { ...good, slug: "second" }, (step, st) => failed.push(`${step}:${st}`));
+    assert.equal(r2.pushed, false);
+    assert.match(r2.push_error ?? "", /no network/);
+    assert.deepEqual(failed, ["write:running", "write:done", "push:running", "push:blocked"]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("taskTitle takes the goal, else a heading that is not the slug, else the slug", async () => {
+  const { taskTitle } = await import("../dashboard/server/scan.ts");
+  const doc = (heading: string, goal: string) => `---\nstatus: active\n---\n\n# ${heading}\n\n## Goal\n\n${goal}\n\n## Next steps\n\nx\n`;
+  assert.equal(taskTitle(doc("Fix login", "Users land on home."), "fix-login"), "Users land on home.");
+  assert.equal(taskTitle(doc("Fix login", "<!-- What this task is trying to achieve. -->"), "fix-login"), "Fix login");
+  assert.equal(taskTitle(doc("fix-login", ""), "fix-login"), "fix-login");
+  assert.equal(taskTitle("---\nstatus: active\n---\nBody\n", "fix-login"), "fix-login");
+});
+
 test("parseContext splits saved messages by speaker and keeps blank lines inside a message", async () => {
   const { parseContext } = await import("../dashboard/server/summarizer.ts");
   const text = "User: Fix the login test.\n\nAgent: Done.\n\nThe fixture changed.\n\nUser: Open a PR?\n\nAgent: Which branch?";
