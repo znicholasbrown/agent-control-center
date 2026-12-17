@@ -72,7 +72,7 @@ unset ACC_CHAT ACC_AGENT ACC_TASK
 DEMO="$(cd "$C/projects/demo" && pwd -P)"
 CD="$C/.state/chat"
 DD="$C/.state/dispatch"
-ATTACH_HELP='When this chat starts work on a task, attach it with `acc chat attach <task>`. Detach a finished one with `acc chat detach <task>`. For new work, create the worktree and handoff with `wt-new <repo> <task>`, then attach the task.'
+ATTACH_HELP='When this chat starts work on a task, attach it with `acc chat attach <task>`. Detach a finished one with `acc chat detach <task>`. For new work, create the task with `task-new <task>`, and its worktree with `wt-new <repo> <task>` when you start to edit code, then attach the task.'
 chat_prompt() {
   printf 'You work in the control-center project demo, in %s.\nAttached tasks:\n' "$C/projects/demo"
   for t in "$@"; do printf -- '- demo/%s: read %s first.\n' "$t" "$C/projects/demo/handoffs/$t.md"; done
@@ -182,6 +182,31 @@ reset
 run chat send "$chat" --agent codex --wait -- five
 check "env: ACC_TASK is set again with one task" '[ "$(jq -r .task "$STUB_LOG")" = demo/t1 ]'
 check "the next Codex note has the detach line" 'grep -qxF -- "- You detached demo/t2." <<<"$(last_user "$cx" note)"'
+
+# --- attaching a paused task makes it active --------------------------------------------------
+for t in p1 p2 p3; do printf -- '---\nstatus: paused\nupdated: 2026-01-01\n---\nBody\n' >"$C/projects/demo/handoffs/$t.md"; done
+printf -- '---\nstatus: done\n---\nBody\n' >"$C/projects/demo/handoffs/d1.md"
+status_of() { sed -n 's/^status: *//p' "$C/projects/demo/handoffs/$1.md"; }
+run chat attach "$chat" p1
+check "attach of a paused task sets it active" '[ $rc = 0 ] && [ "$(status_of p1)" = active ]'
+check "attach of a paused task updates its date" 'grep -qx "updated: $(date +%F)" "$C/projects/demo/handoffs/p1.md"'
+run chat new demo --task p2
+check "chat new with a paused task sets it active" '[ $rc = 0 ] && [ "$(status_of p2)" = active ]'
+run chat rm "$out"
+run chat attach "$chat" d1
+check "attach of a done task leaves its status" '[ $rc = 0 ] && [ "$(status_of d1)" = done ]'
+sum="$(cksum <"$C/projects/demo/handoffs/t1.md")"
+run chat attach "$chat" t3
+check "attach of an active task leaves its handoff unchanged" '[ $rc = 0 ] && [ "$(cksum <"$C/projects/demo/handoffs/t1.md")" = "$sum" ]'
+run chat attach "$chat" p3
+run chat detach "$chat" p3
+printf -- '---\nstatus: paused\n---\nBody\n' >"$C/projects/demo/handoffs/p3.md"
+run chat attach "$chat" p3
+check "re-attach after a detach sets a paused task active again" '[ "$(status_of p3)" = active ]'
+printf -- '---\nstatus: paused\n---\nBody\n' >"$C/projects/demo/handoffs/p3.md"
+run chat attach "$chat" p3
+check "attach of an already attached task changes nothing" '[ $rc = 0 ] && [ "$(status_of p3)" = paused ]'
+for t in p1 d1 t3 p3; do run chat detach "$chat" "$t"; done
 
 # --- rename and ls --------------------------------------------------------------------------
 run chat rename "$chat" "Login work"

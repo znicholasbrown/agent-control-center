@@ -552,8 +552,8 @@ test("codex parser records paths and action on a file change", () => {
 });
 
 const CHAT_TAIL = "When this chat starts work on a task, attach it with `acc chat attach <task>`."
-  + " Detach a finished one with `acc chat detach <task>`. For new work, create the worktree and handoff with"
-  + " `wt-new <repo> <task>`, then attach the task.";
+  + " Detach a finished one with `acc chat detach <task>`. For new work, create the task with `task-new <task>`,"
+  + " and its worktree with `wt-new <repo> <task>` when you start to edit code, then attach the task.";
 
 test("chatPrompt with no tasks", () => {
   assert.equal(chatPrompt({ project: "demo", projectDir: "projects/demo", tasks: [] }), [

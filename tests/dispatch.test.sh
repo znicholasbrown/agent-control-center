@@ -108,7 +108,7 @@ DEMO="$(cd "$C/projects/demo" && pwd -P)"
 prompt_for() {
   printf 'You work in the control-center project demo, in %s.\nAttached tasks:\n- demo/%s: read %s first.\n' \
     "$C/projects/demo" "$1" "$C/projects/demo/handoffs/$1.md"
-  printf '%s\n' 'When this chat starts work on a task, attach it with `acc chat attach <task>`. Detach a finished one with `acc chat detach <task>`. For new work, create the worktree and handoff with `wt-new <repo> <task>`, then attach the task.'
+  printf '%s\n' 'When this chat starts work on a task, attach it with `acc chat attach <task>`. Detach a finished one with `acc chat detach <task>`. For new work, create the task with `task-new <task>`, and its worktree with `wt-new <repo> <task>` when you start to edit code, then attach the task.'
 }
 PROMPT="$(prompt_for t1)"
 DD="$C/.state/dispatch"

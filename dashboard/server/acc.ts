@@ -11,6 +11,7 @@ import {
   attachedTasks, type ChatEvent, type ChatMeta, createChat, deleteChat, listChats, migrateDispatches, pruneChats, readChat,
   updateChat,
 } from "./chat.ts";
+import { setTaskStatus } from "./actions.ts";
 import { statusMain } from "./cli.ts";
 import {
   appendItems, chatDispatches, closeStale, createDispatch, type DispatchMeta, dispatchDir, lockState, pruneDispatches,
@@ -726,6 +727,12 @@ const handoffPath = (root: string, task: string) => {
   return path.join(root, "projects", project, "handoffs", `${slug}.md`);
 };
 
+/** Attaching a paused task to a chat restarts it: set its status to active. Other statuses stay. */
+function reactivate(root: string, task: string): void {
+  const f = handoffPath(root, task);
+  if (parseFrontmatter(fs.readFileSync(f, "utf8")).status === "paused") setTaskStatus(f, "active");
+}
+
 /** Give old task dispatches their chats. Returns the error line, or null. */
 function migrate(root: string): string | null {
   try {
@@ -859,6 +866,7 @@ async function chatMain(args: string[], root: string): Promise<number> {
       updateChat(root, chat.chat_id, (m) => {
         for (const task of tasks) m.events.push({ type: "attach", task, by, at: stamp() });
       });
+      for (const task of tasks) reactivate(root, task);
     }
     await writeOut(`${chat.chat_id}\n`);
     return 0;
@@ -894,10 +902,15 @@ async function chatMain(args: string[], root: string): Promise<number> {
     const isAttached = (m: ChatMeta) => attachedTasks(m).some((t) => t.task === task);
     if (isAttached(chat) === (sub === "attach")) return 0;
     const by = actor();
+    let wrote = false;
     updateChat(root, chat.chat_id, (m) => {
       // Check again under the guard: another command may have done it meanwhile.
-      if (isAttached(m) !== (sub === "attach")) m.events.push({ type: sub, task, by, at: stamp() });
+      if (isAttached(m) !== (sub === "attach")) {
+        m.events.push({ type: sub, task, by, at: stamp() });
+        wrote = true;
+      }
     });
+    if (wrote && sub === "attach") reactivate(root, task);
     return 0;
   }
 
