@@ -4,6 +4,9 @@
 // the chat with the first message and opens it. ?task=<project/task> chooses
 // that task's project and attaches the task. Under the box, the project's
 // active tasks attach with one click.
+// While the box has a draft, the project and attached tasks are kept with
+// it (lib/drafts.ts "new-setup"), so the sidebar's Draft row brings all of
+// it back. A ?task= in the URL wins over the kept ones.
 // When the chat was created but its first message failed, the chat opens
 // anyway with the error under its message box, so you can send again.
 import { computed, ref, watch } from "vue"
@@ -18,12 +21,14 @@ import ProjectIcon from "@/components/app/ProjectIcon.vue"
 import { ApiError, activeTasks, chats, projectName, projects, taskById } from "@/lib/store"
 import { pendingTaskStep } from "@/lib/chat"
 import { newChat, type Attachments } from "@/lib/chats"
+import { drafts, readDraft, writeDraft, type NewChatSetup } from "@/lib/drafts"
 import { chatTo, newChatTask, router } from "@/lib/ui"
 
 const openProjects = computed(() => projects.value.filter((p) => p.status !== "done").sort((a, b) => a.name.localeCompare(b.name)))
 const project = ref<string>("")
 const attached = ref<string[]>([])
-// The project and tasks the URL asks for; else the project of the newest chat, else the first project.
+// The project and tasks the URL asks for; else the ones kept with the draft;
+// else the project of the newest chat, else the first project.
 // A ?task= that the snapshot does not have yet stays pending: it applies once the
 // task arrives, unless you picked another project first.
 const pending = ref<string | null>(null)
@@ -39,6 +44,12 @@ function fromUrl() {
     return
   }
   pending.value = t || null
+  const kept = readDraft("new-setup") as Partial<NewChatSetup> | null
+  if (!t && drafts.value.new && typeof kept?.project === "string" && kept.project) {
+    choose(kept.project)
+    attached.value = Array.isArray(kept.tasks) ? kept.tasks.filter((x) => typeof x === "string" && x.startsWith(`${kept.project}/`)) : []
+    return
+  }
   attached.value = []
   choose(chats.value[0]?.project ?? openProjects.value[0]?.slug ?? "")
 }
@@ -56,6 +67,10 @@ watch(() => projects.value.length + taskById.value.size + chats.value.length, ()
 })
 // Every attached task belongs to the chat's project.
 watch(project, (p) => { attached.value = attached.value.filter((t) => t.startsWith(`${p}/`)) })
+// Keep the project and tasks while the box has a draft; a Start that the server took clears the draft, and so these.
+watch([project, attached, () => !!drafts.value.new], ([p, a, has]) => {
+  writeDraft("new-setup", has && p ? { project: p, tasks: a } satisfies NewChatSetup : null)
+})
 
 const slug = (task: string) => task.split("/").slice(1).join("/") || task
 const suggestions = computed(() => (project.value ? activeTasks(project.value).filter((t) => !attached.value.includes(t.id)) : []))

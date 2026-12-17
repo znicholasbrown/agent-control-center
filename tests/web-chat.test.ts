@@ -5,6 +5,8 @@ import { test } from "node:test";
 import { STALE_ERROR, agentLabel, pendingTaskStep, chatEntries, chatTurns, defaultAgent, findSession, logLoader, logTurns, modelSuggestions, newestDispatch, newestTaskChat, recentChats, relatedSessions, sessionTokens, showTurns, targetSession, taskChat } from "../dashboard/web-src/src/lib/chat.ts";
 import { centerPath, fileKind, locate, openTab, splitMatch } from "../dashboard/web-src/src/lib/files.ts";
 import { renderDoc } from "../dashboard/web-src/src/lib/markdown-view.ts";
+import { renderMarkdown } from "../dashboard/web-src/src/lib/markdown.ts";
+import { parseDiff } from "../dashboard/web-src/src/lib/diff.ts";
 import type { ChatItem } from "../dashboard/web-src/src/lib/types.ts";
 
 const at = "2026-12-14T10:00:00Z";
@@ -390,4 +392,32 @@ test("fileKind and splitMatch", () => {
   assert.deepEqual(splitMatch("ChatPanel.vue", "panel"), ["Chat", "Panel", ".vue"]);
   assert.deepEqual(splitMatch("a.ts", "zz"), ["a.ts", "", ""]);
   assert.deepEqual(splitMatch("a.ts", ""), ["a.ts", "", ""]);
+});
+
+test("a turn's model: the one the harness reported, else the one picked", () => {
+  const log = (items: ChatItem[]) => ({ meta: { dispatch_id: "d", agent: "claude", model: null, created_at: at }, items, running: false, stale: false });
+  const picked: ChatItem = { type: "user", text: "a", at, model: "opus" };
+  const reported: ChatItem = { type: "turn_end", at, ok: true, exit_code: 0, tokens, model: "claude-opus-5-5" };
+  assert.equal(taskChat([log([picked, reported])])[0].model, "claude-opus-5-5");
+  assert.equal(taskChat([log([picked, end(true)])])[0].model, "opus");
+  assert.equal(taskChat([log([user("b"), end(true)])])[0].model, null);
+});
+
+test("markdown links: web links open in a new tab, file links only with fileLinks", () => {
+  const f = (t: string) => renderMarkdown(t, { fileLinks: true }).html;
+  assert.equal(f("see https://x.io/a."), '<p>see <a href="https://x.io/a" target="_blank" rel="noopener noreferrer">https://x.io/a</a>.</p>');
+  assert.match(f("`src/lib/a.ts:3`"), /<a data-file="src\/lib\/a.ts:3" role="button" tabindex="0"><code>src\/lib\/a.ts:3<\/code><\/a>/);
+  assert.match(f("[a](src/a.md)"), /data-file="src\/a.md"/);
+  assert.equal(f("`npm i` `a.ts`"), "<p><code>npm i</code> <code>a.ts</code></p>", "no slash, or spaces: not a path");
+  assert.equal(f("[x](javascript:alert(1))"), "<p>[x](javascript:alert(1))</p>");
+  assert.doesNotMatch(f('[a](x/y.ts" onclick="z)'), /onclick="/);
+  assert.equal(renderMarkdown("`a/b.ts` [l](c/d.md)").html, "<p><code>a/b.ts</code> [l](c/d.md)</p>", "no file links without the option");
+});
+
+test("parseDiff numbers each line in the old and the new file", () => {
+  const rows = parseDiff("diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -2,3 +2,3 @@ fn\n a\n-b\n+c\n d\n\\ No newline at end of file\n");
+  assert.deepEqual(rows.map((r) => [r.kind, r.text, r.old, r.new]), [
+    ["hunk", "@@ -2,3 +2,3 @@ fn", null, null],
+    ["ctx", "a", 2, 2], ["del", "b", 3, null], ["add", "c", null, 3], ["ctx", "d", 4, 4],
+  ]);
 });

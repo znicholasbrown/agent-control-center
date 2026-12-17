@@ -26,7 +26,7 @@ import * as summarizer from "./summarizer.ts";
 import * as newProject from "./new-project.ts";
 import { attachedTasks, readChat } from "./chat.ts";
 import { IMAGE_MAX, imageDir, imageFile, saveImage, saveUpload, uploadFile, withAttachments, type FileRef } from "./chat-images.ts";
-import { chatWorktrees, projectDocs, recentFiles, resolveProjectPath, searchFiles } from "./chat-files.ts";
+import { chatWorktrees, fileDiff, projectDocs, recentFiles, resolveChatPath, resolveProjectPath, searchFiles } from "./chat-files.ts";
 import { harnessModels } from "./models.ts";
 import { chatDispatches, dequeue, dispatchDir, isIsolated, lockState, readItems, readMeta, readQueue } from "./dispatch.ts";
 import { ValueError, asciiJson, isFile, iso, now, pyStr, truthy } from "./util.ts";
@@ -486,7 +486,7 @@ export function makeServer(state: State, token: string,
         .map((v) => ({ meta: v.meta, items: readItems(root, v.id), running: v.running, stale: v.stale, queue: readQueue(root, v.id) }));
       return send(res, 200, { chat, tasks: attachedTasks(chat), sessions });
     }
-    if (p === "/api/chat/files" || p === "/api/chat/search") {
+    if (p === "/api/chat/files" || p === "/api/chat/search" || p === "/api/chat/resolve" || p === "/api/chat/diff") {
       // What a chat can open: files its agents touched, its project docs, its worktrees. Read only.
       const params = new URLSearchParams(query);
       const id = params.get("id") ?? "";
@@ -494,6 +494,16 @@ export function makeServer(state: State, token: string,
       const root = state.center.root;
       const chat = readChat(root, id);
       if (!chat) return send(res, 404, { error: "no such chat" });
+      if (p === "/api/chat/resolve") {
+        // A path an agent wrote in the chat: the file it names, or null (resolveChatPath).
+        return send(res, 200, { path: resolveChatPath(root, chat, params.get("path") ?? "") });
+      }
+      if (p === "/api/chat/diff") {
+        // One file's changes against its repo's last commit: "" for none, null outside git.
+        const rel = params.get("path") ?? "";
+        if (!resolveProjectPath(root, chat.project, rel, false)) return send(res, 400, { error: "not a file in this project" });
+        return send(res, 200, { diff: fileDiff(root, chat.project, rel) });
+      }
       if (p === "/api/chat/search") {
         // in: list one worktree of the chat (its center-relative path).
         const within = params.get("in") ?? undefined;
@@ -658,11 +668,14 @@ export function makeServer(state: State, token: string,
     // Page actions are the user's. The server may have started inside an agent's turn,
     // so drop the variables that make acc record that agent as the actor.
     const { ACC_AGENT: _a, ACC_CHAT: _c, ACC_TASK: _t, ...pageEnv } = process.env;
+    // input goes to the command's stdin. Text the user wrote goes that way, with "-" in
+    // its place in args, never on the command line: some endpoint security tools
+    // kill a node process whose command line holds a long text (acc.ts argText).
     const accCmd = (prefix: string, badCode: number, kind: string, target: string, args: string[],
-      answer: (out: string) => object, onExit1?: object, onError: object = {}) => {
+      answer: (out: string) => object, onExit1?: object, onError: object = {}, input = "") => {
       const bin = path.join(state.center.root, "bin", "acc");
       return new Promise<void>((resolve) => {
-        execFile(bin, [prefix, ...args], { timeout: 15000, encoding: "utf8", env: pageEnv }, (err, stdout, stderr) => {
+        const child = execFile(bin, [prefix, ...args], { timeout: 15000, encoding: "utf8", env: pageEnv }, (err, stdout, stderr) => {
           const line = String(stderr).trim().split("\n").filter(Boolean).pop() ?? "";
           if (err && (err as any).code === 1 && onExit1) {
             // an expected race: the turn ended just before the request
@@ -670,7 +683,9 @@ export function makeServer(state: State, token: string,
             send(res, 200, onExit1);
           } else if (err) {
             const code = (err as any).code;
-            const msg = line || errText(err);
+            const signal = (err as any).signal as string | null;
+            // A killed command prints nothing; say so instead of repeating its command line.
+            const msg = line || (signal ? `acc ${prefix} was stopped by ${signal}` : errText(err));
             state.record(kind, target, false, msg);
             send(res, code === 2 ? badCode : 500, { error: msg, ...onError });
           } else {
@@ -682,10 +697,12 @@ export function makeServer(state: State, token: string,
           }
           resolve();
         });
+        child.stdin?.on("error", () => {});
+        child.stdin?.end(input);
       });
     };
-    const acc = (kind: string, target: string, args: string[], answer: (out: string) => object, onExit1?: object) =>
-      accCmd("dispatch", 409, kind, target, args, answer, onExit1);
+    const acc = (kind: string, target: string, args: string[], answer: (out: string) => object, onExit1?: object, input = "") =>
+      accCmd("dispatch", 409, kind, target, args, answer, onExit1, {}, input);
     const dispatchId = (): string | null => {
       const id = str("id");
       try {
@@ -702,7 +719,7 @@ export function makeServer(state: State, token: string,
       if (!message.trim()) return send(res, 400, { error: "message is required" });
       const model = str("model");
       if (model.startsWith("-")) return send(res, 400, { error: "bad model" });
-      return acc("dispatch-send", id, ["--id", id, ...(model ? ["--model", model] : []), "--", message], () => ({ id }));
+      return acc("dispatch-send", id, ["--id", id, ...(model ? ["--model", model] : []), "--", "-"], () => ({ id }), undefined, message);
     }
     // Chats. Ids and strings that become arguments are checked here; the CLI checks the rest.
     const chatId = (): string | null => {
@@ -762,7 +779,7 @@ export function makeServer(state: State, token: string,
       // page can open it and the user can send again.
       const id = created.id;
       return accCmd("chat", 409, "chat-new", id,
-        ["send", id, "--agent", agent, ...(model ? ["--model", model] : []), "--", full.message], () => ({ id }), undefined, { id });
+        ["send", id, "--agent", agent, ...(model ? ["--model", model] : []), "--", "-"], () => ({ id }), undefined, { id }, full.message);
     }
     if (p === "/api/chat/send") {
       const id = chatId();
@@ -777,7 +794,7 @@ export function makeServer(state: State, token: string,
       const full = messageWithImages(chat.project);
       if ("error" in full) return send(res, 400, { error: full.error });
       return accCmd("chat", 409, "chat-send", id,
-        ["send", id, "--agent", agent, ...(model ? ["--model", model] : []), "--", full.message], () => ({ id }));
+        ["send", id, "--agent", agent, ...(model ? ["--model", model] : []), "--", "-"], () => ({ id }), undefined, {}, full.message);
     }
     if (p === "/api/chat/attach" || p === "/api/chat/detach") {
       const id = chatId();
@@ -792,7 +809,7 @@ export function makeServer(state: State, token: string,
       if (!id) return send(res, 400, { error: "bad chat id" });
       const title = str("title").trim();
       if (!title) return send(res, 400, { error: "title is required" });
-      return accCmd("chat", 400, "chat-rename", id, ["rename", id, "--", title], () => ({ ok: true }));
+      return accCmd("chat", 400, "chat-rename", id, ["rename", id, "--", "-"], () => ({ ok: true }), undefined, {}, title);
     }
     if (p === "/api/chat/delete") {
       const id = chatId();

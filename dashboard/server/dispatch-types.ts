@@ -12,7 +12,7 @@ export type ChatItem =
   | { type: "agent"; text: string; at: string }
   // paths and action: the files a Read or edit tool touched (other tools have neither).
   | { type: "tool"; name: string; summary: string; at: string; paths?: string[]; action?: ToolAction }
-  | { type: "turn_end"; at: string; ok: boolean; exit_code: number | null; tokens: Tokens | null; error?: string }
+  | { type: "turn_end"; at: string; ok: boolean; exit_code: number | null; tokens: Tokens | null; error?: string; model?: string }
   | { type: "stopped"; at: string };
 
 // An item a parser finds in the stream. The caller adds the time.
@@ -20,4 +20,5 @@ export type ParsedItem =
   | { type: "agent"; text: string }
   | { type: "tool"; name: string; summary: string; paths?: string[]; action?: ToolAction };
 
-export interface StreamUpdate { items: ParsedItem[]; sessionId?: string; tokens?: Tokens; error?: string }
+/** model: the model the harness reports it runs (Claude says so at the start; Codex does not). */
+export interface StreamUpdate { items: ParsedItem[]; sessionId?: string; tokens?: Tokens; error?: string; model?: string }

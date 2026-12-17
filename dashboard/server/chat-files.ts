@@ -189,3 +189,51 @@ export function searchFiles(root: string, chat: ChatMeta, q: string, within?: st
   }
   return out;
 }
+
+/**
+ * The center-relative path of the file that a path in the chat names, or null.
+ * Agents write absolute paths, or paths relative to a repo or to the project.
+ * A ":<line>" or ":<line>:<col>" end is dropped. A relative path is tried in
+ * each attached worktree first, then in the project folder, then as a
+ * center-relative path. Only files in the chat's project count.
+ */
+export function resolveChatPath(root: string, chat: ChatMeta, p: string): string | null {
+  const bare = p.trim().replace(/:\d+(?::\d+)?$/, "");
+  if (!bare || bare.includes("\0")) return null;
+  const ok = (rel: string) => (resolveProjectPath(root, chat.project, rel, false) ? rel : null);
+  if (path.isAbsolute(bare)) {
+    const rel = projectRel(root, chat.project, bare);
+    return rel ? ok(rel) : null;
+  }
+  const rel = bare.replace(/^\.\//, "");
+  for (const wt of worktreeDirs(root, chat)) {
+    const found = ok(`${wt.rel}/${rel}`);
+    if (found) return found;
+  }
+  return ok(`projects/${chat.project}/${rel}`) ?? ok(rel);
+}
+
+/**
+ * The file's changes against its repo's last commit, as a unified diff; an
+ * untracked file shows as all added. "" when the file has no changes, null
+ * when it is not in a git checkout.
+ */
+export function fileDiff(root: string, project: string, rel: string): string | null {
+  const real = resolveProjectPath(root, project, rel, false);
+  if (!real) return null;
+  const dir = path.dirname(real);
+  const top = git(dir, ["rev-parse", "--show-toplevel"])?.trim();
+  if (!top) return null;
+  const inRepo = path.relative(fs.realpathSync.native(top), real).split(path.sep).join("/");
+  const tracked = git(top, ["ls-files", "--error-unmatch", "--", inRepo]) !== null;
+  if (tracked) return git(top, ["diff", "HEAD", "--no-color", "--no-ext-diff", "--", inRepo]);
+  if (git(top, ["check-ignore", "-q", "--", inRepo]) !== null) return "";
+  // git diff --no-index exits 1 when the files differ, so read its output from the error.
+  try {
+    execFileSync("git", ["diff", "--no-index", "--no-color", "--no-ext-diff", "--", "/dev/null", inRepo],
+      { cwd: top, encoding: "utf8", timeout: GIT_TIMEOUT_MS, maxBuffer: 64 << 20, stdio: ["ignore", "pipe", "ignore"] });
+    return "";
+  } catch (e: any) {
+    return typeof e?.stdout === "string" && e.status === 1 ? e.stdout : null;
+  }
+}

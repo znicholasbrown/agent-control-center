@@ -71,6 +71,8 @@ function parseClaude(line: string): StreamUpdate {
   if (ev.type === "system" && ev.subtype === "init") {
     const id = str(ev.session_id);
     if (id) out.sessionId = id;
+    const model = str(ev.model);
+    if (model) out.model = model;
   } else if (ev.type === "assistant" && isObj(ev.message) && Array.isArray(ev.message.content)) {
     for (const block of ev.message.content) {
       if (!isObj(block)) continue;

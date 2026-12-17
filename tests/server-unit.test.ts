@@ -18,7 +18,7 @@ import {
   attachedTasks, chatDir, createChat, listChats, migrateDispatches, readChat, updateChat,
 } from "../dashboard/server/chat.ts";
 import {
-  chatWorktrees, projectDocs, recentFiles, resolveProjectPath, searchFiles,
+  chatWorktrees, fileDiff, projectDocs, recentFiles, resolveChatPath, resolveProjectPath, searchFiles,
 } from "../dashboard/server/chat-files.ts";
 import { chatPrompt, HARNESSES } from "../dashboard/server/harness.ts";
 import { Center } from "../dashboard/server/scan.ts";
@@ -1354,6 +1354,46 @@ test("searchFiles within a worktree lists only its files, whatever the docs and 
   assert.deepEqual(searchFiles(root, chat, "", "projects/demo/code/r/t3").sort(), ["projects/demo/code/r/t3/b.md", "projects/demo/code/r/t3/lib/a.ts"]);
   assert.deepEqual(searchFiles(root, chat, "LIB", "projects/demo/code/r/t3"), ["projects/demo/code/r/t3/lib/a.ts"]);
   assert.deepEqual(searchFiles(root, chat, "", "projects/demo/code/r/nope"), []);
+});
+
+test("resolveChatPath finds the project file a path in the chat names", () => {
+  const { root, wt } = filesCenter();
+  const chat = updateChat(root, createChat(root, "demo", "c").chat_id, (m) => {
+    m.events.push({ type: "attach", task: "demo/t1", by: "user", at: "1" });
+  });
+  const r = (p: string) => resolveChatPath(root, chat, p);
+  assert.equal(r("src/Widget.vue"), "projects/demo/code/r/t1/src/Widget.vue", "relative to an attached worktree");
+  assert.equal(r("./README.md:12:3"), "projects/demo/code/r/t1/README.md", "a line and column end is dropped");
+  assert.equal(r(path.join(wt, "src/Widget.vue")), "projects/demo/code/r/t1/src/Widget.vue", "absolute");
+  assert.equal(r("handoffs/t1.md"), "projects/demo/handoffs/t1.md", "relative to the project");
+  assert.equal(r("projects/demo/PROJECT.md"), "projects/demo/PROJECT.md", "relative to the center");
+  assert.equal(r("src/Nope.vue"), null);
+  assert.equal(r("../other/secret.md"), null);
+  assert.equal(r(path.join(root, "projects/other/secret.md")), null, "another project's file");
+  assert.equal(r("notes/link.md"), null, "a symlink out of the project");
+});
+
+test("fileDiff shows a file's changes against the last commit", () => {
+  const { root, wt } = filesCenter();
+  const git = (...a: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: wt, encoding: "utf8" });
+  fs.writeFileSync(path.join(wt, "README.md"), "x\n");
+  git("add", ".");
+  git("commit", "-qm", "base");
+  assert.equal(fileDiff(root, "demo", "projects/demo/code/r/t1/README.md"), "", "no changes");
+  fs.writeFileSync(path.join(wt, "README.md"), "changed\n");
+  const d = fileDiff(root, "demo", "projects/demo/code/r/t1/README.md") ?? "";
+  assert.match(d, /^-x$/m);
+  assert.match(d, /^\+changed$/m);
+  fs.writeFileSync(path.join(wt, "src/New.ts"), "a\nb\n");
+  assert.match(fileDiff(root, "demo", "projects/demo/code/r/t1/src/New.ts") ?? "", /^@@ -0,0 \+1,2 @@\n\+a\n\+b$/m, "untracked: all added");
+  assert.equal(fileDiff(root, "demo", "projects/demo/notes/new.md"), null, "not in git");
+  assert.equal(fileDiff(root, "demo", "projects/other/secret.md"), null, "outside the project");
+});
+
+test("claude parser reports the model of the turn", () => {
+  const h = HARNESSES.claude;
+  assert.equal(h.parseLine(fixtureLines("claude-turn.jsonl")[0]).model, "claude-opus-5-5");
+  assert.equal(HARNESSES.codex.parseLine(fixtureLines("codex-turn.jsonl")[0]).model, undefined);
 });
 
 test("harness models come from the catalogs the harnesses keep on disk", async () => {

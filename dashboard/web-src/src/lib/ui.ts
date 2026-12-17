@@ -171,6 +171,7 @@ export const chatTo = (id: string) => withQuery(pageOnly, `/chats/${encodeURICom
 export const newChatTo = (task?: string) => withQuery({ ...pageOnly, task: task ?? null }, "/chats/new")
 /** The chat the chat page shows. */
 export const pageChatId = computed(() => (route.value.name === "chat" ? String(route.value.params.id) : null))
+export const onNewChat = computed(() => route.value.name === "chat-new")
 /** The task the New chat screen attaches first (?task=). */
 export const newChatTask = computed(() => (route.value.name === "chat-new" ? param("task") : null))
 

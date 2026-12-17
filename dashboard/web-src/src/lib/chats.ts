@@ -93,3 +93,13 @@ export const readFile = (chat: string, path: string) =>
 export async function saveFile(chat: string, path: string, text: string, mtime: number): Promise<number> {
   return (await post<{ mtime: number }>("/api/file/save", { chat, path, text, mtime })).mtime
 }
+
+/** The center-relative path of the file that a path in the chat names, or null (server resolveChatPath). */
+export async function resolveChatPath(chat: string, path: string): Promise<string | null> {
+  return (await getJSON<{ path: string | null }>(`/api/chat/resolve?id=${encodeURIComponent(chat)}&path=${encodeURIComponent(path)}`)).path
+}
+
+/** The file's changes against its repo's last commit: "" for none, null when it is not in a git checkout. */
+export async function fileDiff(chat: string, path: string): Promise<string | null> {
+  return (await getJSON<{ diff: string | null }>(`/api/chat/diff?id=${encodeURIComponent(chat)}&path=${encodeURIComponent(path)}`)).diff
+}

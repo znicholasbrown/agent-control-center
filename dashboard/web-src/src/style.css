@@ -268,6 +268,9 @@
   .prose-handoff pre { background: var(--muted); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 0.5rem 0.75rem; overflow-x: auto; }
   .prose-handoff pre code { background: none; padding: 0; }
   .prose-handoff a { text-decoration: underline; text-underline-offset: 3px; }
+  .prose-handoff a[data-file] { cursor: pointer; text-decoration-style: dotted; border-radius: 0.25rem; outline: none; }
+  .prose-handoff a[data-file]:hover { text-decoration-style: solid; }
+  .prose-handoff a[data-file]:focus-visible { box-shadow: 0 0 0 2px var(--ring); }
 }
 
 /* A Markdown file in the chat panel's file view (lib/markdown-view.ts). */

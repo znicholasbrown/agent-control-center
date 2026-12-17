@@ -5,7 +5,7 @@ import type { ChatEvent, ChatItem, Tokens } from "./types"
 
 export const STALE_ERROR = "The turn stopped without finishing"
 
-export interface TurnEnd { ok: boolean; error: string | null; tokens: Tokens | null }
+export interface TurnEnd { ok: boolean; error: string | null; tokens: Tokens | null; /** The model the harness reported it ran. */ model?: string }
 /** One part of a turn's work, in the order the agent did it: a text it wrote, or a tool it ran. */
 export type WorkItem = { kind: "text"; text: string } | { kind: "tool"; name: string; summary: string }
 
@@ -43,7 +43,7 @@ function grouped(items: ChatItem[], stale: boolean): { turn: ChatTurn; first: Ch
       if (i.action === "edit") for (const p of i.paths ?? []) if (!t.edits.includes(p)) t.edits.push(p)
     }
     else if (i.type === "stopped") current(i).end = "stopped"
-    else current(i).end = { ok: i.ok, error: i.error ?? null, tokens: i.tokens }
+    else current(i).end = { ok: i.ok, error: i.error ?? null, tokens: i.tokens, ...(i.model ? { model: i.model } : {}) }
   }
   const last = out[out.length - 1]?.turn
   if (stale && last && last.end === null) last.end = { ok: false, error: STALE_ERROR, tokens: null }
@@ -136,7 +136,7 @@ export interface TaskTurn extends ChatTurn {
   dispatchId: string
   /** The session's working folder: tool paths are relative to it. */
   cwd: string
-  /** The model the turn ran with; null: the harness default. */
+  /** The model the turn ran with: the one the harness reported at the end, else the one picked; null: the harness default, not known yet. */
   model: string | null
   /** The notes about other sessions that went to the agent; null: none. */
   note: string | null
@@ -157,7 +157,7 @@ export function taskChat(sessions: SessionLog[]): TaskTurn[] {
       const user = first.type === "user" ? first : null
       all.push({
         turn: {
-          ...turn, harness: s.meta.agent, dispatchId: s.meta.dispatch_id, cwd: s.meta.cwd ?? "", model: user?.model ?? null, note: user?.note ?? null,
+          ...turn, harness: s.meta.agent, dispatchId: s.meta.dispatch_id, cwd: s.meta.cwd ?? "", model: (turn.end && turn.end !== "stopped" ? turn.end.model : undefined) ?? user?.model ?? null, note: user?.note ?? null,
           key: `${s.meta.dispatch_id}:${n}`, at: first.at,
         },
         at: first.at,

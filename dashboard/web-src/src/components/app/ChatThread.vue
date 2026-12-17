@@ -1,25 +1,28 @@
 <script setup lang="ts">
-// A chat's conversation: a note on how it runs, then each turn (your message
-// with the harness it went to and its notes about other sessions folded, the
+// A chat's conversation: each turn (your message with a sent mark, the logo
+// of the harness it went to, the model, and its notes about other sessions folded, the
 // agent's work folded (its texts and tool calls before the reply, in order;
 // while the turn runs, the latest tool call shows under the fold), the reply
-// with its harness in full, and an error line for a failed turn), with a line for each task that you or an agent attached or
+// with its harness logo and model, and an error line for a failed turn), with a line for each task that you or an agent attached or
 // detached, all in time order. Under it, a working line for each session
 // that runs a turn (Stop is the message box's button). A message's attached
 // files show as chips: a project file opens in the panel, an upload downloads. Under a turn that edited files, a chip for each
 // file in the project; a click asks the page to open it (open-file). `show`
 // filters the turns by harness ("all", or one harness); attach lines always show.
 // A message's pasted images show as thumbnails under it; a click opens one.
+// Links in agent text: a web link opens in a new tab; a file link (lib/markdown.ts
+// fileLinks) asks the server which project file it names, then opens it (open-file).
 import { computed, ref, watch } from "vue"
-import { Bot, ChevronDown, ChevronRight, CircleX, FileText, Info, Link2, Square, Unlink } from "@lucide/vue"
+import { ChevronDown, ChevronRight, CircleX, FileText, Link2, SendHorizontal, Square, Unlink } from "@lucide/vue"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import IconTip from "./IconTip.vue"
+import HarnessMark from "./HarnessMark.vue"
 import WorkingRing from "./WorkingRing.vue"
 import { plural } from "@/lib/format"
 import { elapsed, useSecondClock } from "@/lib/clock"
 import { renderMarkdown } from "@/lib/markdown"
-import { agentLabel, chatEntries, projectPathOf, splitAttachments, splitWork, type SentFile, type SessionLog, type WorkItem } from "@/lib/chat"
-import { imageUrl, uploadUrl } from "@/lib/chats"
+import { agentLabel, chatEntries, modelLabel, type ModelChoice, projectPathOf, splitAttachments, splitWork, type SentFile, type SessionLog, type WorkItem } from "@/lib/chat"
+import { fetchModels, imageUrl, resolveChatPath, uploadUrl } from "@/lib/chats"
 import FileIcon from "./files/FileIcon.vue"
 import { centerPath, fileName } from "@/lib/files"
 import type { ChatEvent } from "@/lib/types"
@@ -40,14 +43,12 @@ const clock = useSecondClock()
 // key: stable while the chat grows (a turn's key and its part of the turn),
 // so an open fold stays on its entry when a running turn above it gains items.
 type Entry = { key: string } & (
-  | { kind: "msg"; who: "user" | "agent"; text: string; harness: string; note?: string | null; images?: { n: number; name: string }[]; files?: SentFile[] }
+  | { kind: "msg"; who: "user" | "agent"; text: string; harness: string; model: string | null; note?: string | null; images?: { n: number; name: string }[]; files?: SentFile[] }
   | { kind: "event"; event: ChatEvent }
   | { kind: "work"; items: WorkItem[]; running: boolean }
   | { kind: "files"; paths: string[] }
   | { kind: "failed"; error: string | null; harness: string }
   | { kind: "stopped" })
-const NOTE = "This chat runs without a terminal. Each message you send starts one turn."
-const NOTE_TIP = "The agent runs in auto mode. If auto mode refuses an action, the agent ends its turn and asks you here. Your reply continues the session."
 const entries = computed<Entry[]>(() => {
   const out: Entry[] = []
   for (const e of chatEntries(props.sessions, props.events)) {
@@ -61,12 +62,12 @@ const entries = computed<Entry[]>(() => {
     if (t.user) {
       // Attachments show as thumbnails and file chips, not as the file lines the agent got.
       const u = splitAttachments(t.user)
-      out.push({ key: `${t.key}:user`, kind: "msg", who: "user", text: u.text, harness: t.harness, note: t.note, images: u.images, files: u.files })
+      out.push({ key: `${t.key}:user`, kind: "msg", who: "user", text: u.text, harness: t.harness, model: t.model, note: t.note, images: u.images, files: u.files })
     }
     // The reply (the last text) stays open; the texts and tools before it fold.
     const { work, reply } = splitWork(t.work)
     if (work.length) out.push({ key: `${t.key}:steps`, kind: "work", items: work, running: t.end === null })
-    if (reply !== null) out.push({ key: `${t.key}:agent`, kind: "msg", who: "agent", text: reply, harness: t.harness })
+    if (reply !== null) out.push({ key: `${t.key}:agent`, kind: "msg", who: "agent", text: reply, harness: t.harness, model: t.model })
     const paths = [...new Set(t.edits.flatMap((p) => centerPath(p, t.cwd, props.project) ?? []))]
     if (paths.length) out.push({ key: `${t.key}:files`, kind: "files", paths })
     if (t.end === "stopped") out.push({ key: `${t.key}:end`, kind: "stopped" })
@@ -81,7 +82,28 @@ const open = ref(new Set<string>())
 const notesOpen = ref(new Set<string>())
 watch(() => props.chatId, () => { open.value = new Set(); notesOpen.value = new Set() })
 const flipped = (set: Set<string>, k: string) => { const n = new Set(set); if (n.has(k)) n.delete(k); else n.add(k); return n }
-const html = (t: string) => renderMarkdown(t).html
+const html = (t: string) => renderMarkdown(t, { fileLinks: true }).html
+
+// The model's name from the harness catalogs, else its id.
+const catalogs = ref<Record<string, ModelChoice[]>>({})
+void fetchModels().then((m) => { catalogs.value = m })
+const modelName = (harness: string, model: string | null) => (model ? modelLabel(catalogs.value[harness] ?? [], model) : null)
+
+// File links in rendered text (data-file): resolve the path, then open the file.
+async function onLinkActivate(e: Event) {
+  const a = (e.target as HTMLElement).closest<HTMLElement>("[data-file]")
+  if (!a) return
+  if (e instanceof KeyboardEvent && e.key !== "Enter" && e.key !== " ") return
+  e.preventDefault()
+  const p = a.dataset.file ?? ""
+  try {
+    const found = await resolveChatPath(props.chatId, p)
+    if (found) emit("open-file", found)
+    else emit("error", `No file ${p} in this project`)
+  } catch (err) {
+    emit("error", (err as Error).message)
+  }
+}
 // The fold's label: what the agent did before its reply.
 function workLabel(items: WorkItem[]): string {
   const tools = items.filter((w) => w.kind === "tool").length
@@ -102,12 +124,8 @@ const running = computed(() => props.sessions
 </script>
 
 <template>
-  <div class="flex flex-col gap-3">
+  <div class="flex flex-col gap-3" @click="onLinkActivate" @keydown="onLinkActivate">
     <ol class="flex flex-col gap-3">
-      <li class="flex items-start gap-2 rounded-lg border border-dashed px-3.5 py-2.5 text-sm text-muted-foreground">
-        <IconTip :icon="Info" :label="NOTE_TIP" icon-class="size-4" class="mt-0.5 shrink-0" />
-        <span>{{ NOTE }}</span>
-      </li>
       <template v-for="m in entries" :key="m.key">
         <li v-if="m.kind === 'event'" class="flex items-center justify-center gap-1.5 py-1 text-xs text-muted-foreground">
           <component :is="m.event.type === 'attach' ? Link2 : Unlink" class="size-3.5 shrink-0" aria-hidden="true" />
@@ -151,9 +169,14 @@ const running = computed(() => props.sessions
           <Square class="size-3.5" aria-hidden="true" />You stopped this turn
         </li>
         <li v-else class="flex gap-2.5" :class="m.who === 'user' && 'justify-end'">
-          <IconTip v-if="m.who === 'agent'" :icon="Bot" label="Agent" icon-class="size-4" class="mt-2 shrink-0 self-start text-muted-foreground" />
+          <HarnessMark v-if="m.who === 'agent'" :agent="m.harness" class="mt-0.5 self-start" />
           <div class="min-w-0" :class="m.who === 'user' ? 'max-w-[85%] rounded-2xl rounded-br-md bg-muted px-3.5 py-2.5' : 'flex-1'">
-            <p class="mb-1 text-xs font-medium text-muted-foreground" :class="m.who === 'agent' && 'mt-1.5'">{{ m.who === "user" ? `To ${agentLabel(m.harness)}` : agentLabel(m.harness) }}</p>
+            <p v-if="m.who === 'user'" class="mb-1 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+              <IconTip :icon="SendHorizontal" :label="`Sent to ${agentLabel(m.harness)}`" icon-class="size-3" class="opacity-70" />
+              <HarnessMark :agent="m.harness" icon-class="size-3" class="opacity-80" />
+              <span v-if="modelName(m.harness, m.model)" class="truncate">{{ modelName(m.harness, m.model) }}</span>
+            </p>
+            <p v-else-if="modelName(m.harness, m.model)" class="mb-1 text-[11px] text-muted-foreground">{{ modelName(m.harness, m.model) }}</p>
             <div v-if="m.who === 'agent'" class="prose-handoff text-sm [overflow-wrap:anywhere]" v-html="html(m.text)" />
             <p v-else class="text-sm leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">{{ m.text }}</p>
             <ul v-if="m.images?.length" class="mt-2 flex flex-wrap gap-2" aria-label="Pasted images">
@@ -195,8 +218,8 @@ const running = computed(() => props.sessions
       <span aria-live="polite" class="flex items-center gap-3">
         <span class="sr-only">{{ agentLabel(r.harness) }}: Working</span>
         <span class="font-medium text-state-active-foreground" aria-hidden="true">Working</span>
-        <span class="text-xs font-medium text-muted-foreground" aria-hidden="true">{{ agentLabel(r.harness) }}</span>
       </span>
+      <HarnessMark :agent="r.harness" icon-class="size-3.5" />
       <span v-if="r.since" class="tabular-nums text-muted-foreground" aria-hidden="true">{{ elapsed(r.since, clock) }}</span>
     </div>
   </div>

@@ -36,6 +36,7 @@ import FileSearch from "./files/FileSearch.vue"
 import ModelPicker from "./ModelPicker.vue"
 import { AGENTS, agentLabel, attachmentRefs, defaultAgent, dropRef, insertRef, modelSuggestions, projectPathOf, refSpans, splitAttachments, taskChat, type SessionLog } from "@/lib/chat"
 import { imageUrl, uploadAttachment, type Attachments } from "@/lib/chats"
+import { readDraft, writeDraft } from "@/lib/drafts"
 import { fileName, folderOf, locate } from "@/lib/files"
 
 const props = withDefaults(defineProps<{
@@ -90,17 +91,11 @@ const hasText = computed(() => !!text.value.trim())
 const canSend = computed(() => !props.disabled && !sending.value && !uploading.value && hasText.value)
 const canStop = computed(() => busy.value && !!props.stop && !hasText.value)
 
-// The draft in localStorage. Attachments go in once they are stored.
+// The draft in localStorage (lib/drafts.ts). Attachments go in once they are stored.
 type Kept = Pick<Attachment, "n" | "kind" | "label" | "name" | "path" | "size">
 interface Draft { text: string; attachments?: Kept[]; images?: { n: number; name: string }[]; agent: string | null; model: string }
-const DRAFT = `acc.draft.${props.draftKey}`
 function loadDraft() {
-  let d: Partial<Draft> | null = null
-  try {
-    d = JSON.parse(localStorage.getItem(DRAFT) ?? "null")
-  } catch {
-    d = null
-  }
+  const d = readDraft(props.draftKey) as Partial<Draft> | null
   if (!d || typeof d.text !== "string") return
   text.value = d.text
   picked.value = typeof d.agent === "string" ? d.agent : null
@@ -116,9 +111,9 @@ function loadDraft() {
 loadDraft()
 watch([text, attachments, picked, model], () => {
   const kept: Kept[] = attachments.value.filter(ready).map(({ n, kind, label, name, path, size }) => ({ n, kind, label, name, path, size }))
-  if (!text.value && !kept.length) return localStorage.removeItem(DRAFT)
+  if (!text.value && !kept.length) return writeDraft(props.draftKey, null)
   const d: Draft = { text: text.value, attachments: kept, agent: picked.value, model: model.value }
-  localStorage.setItem(DRAFT, JSON.stringify(d))
+  writeDraft(props.draftKey, d)
 }, { deep: true })
 
 /**

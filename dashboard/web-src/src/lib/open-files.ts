@@ -6,7 +6,7 @@
 // width is one value for every chat, kept in localStorage.
 import { computed, reactive, watch } from "vue"
 import { useLocalStorage } from "@vueuse/core"
-import { readFile, saveFile } from "./chats"
+import { fileDiff, readFile, saveFile } from "./chats"
 import { openTab } from "./files"
 import { ApiError } from "./store"
 
@@ -16,7 +16,9 @@ export interface OpenFile {
   base: string | null
   draft: string
   mtime: number
-  mode: "preview" | "edit"
+  mode: "preview" | "diff" | "edit"
+  /** The file's changes against its repo's last commit: "" for none, null outside git, undefined until read. */
+  diff: string | null | undefined
   loading: boolean
   loadError: string | null
   saving: boolean
@@ -62,7 +64,7 @@ export function openFile(chat: string, path: string) {
   const tabs = openTab(p.files.map((f) => f.path), path, edited)
   const known = new Map(p.files.map((f) => [f.path, f]))
   p.files = tabs.map((t) => known.get(t) ?? {
-    path: t, base: null, draft: "", mtime: 0, mode: "preview",
+    path: t, base: null, draft: "", mtime: 0, mode: "preview", diff: undefined,
     loading: false, loadError: null, saving: false, saveError: null, conflict: false,
   })
   p.active = path
@@ -96,6 +98,19 @@ export async function loadFile(chat: string, path: string) {
   } finally {
     f.loading = false
   }
+  void loadDiff(chat, path)
+}
+
+/** Reads the file's git diff. A failed read shows no Diff tab. */
+export async function loadDiff(chat: string, path: string) {
+  const f = panelFiles(chat).files.find((x) => x.path === path)
+  if (!f) return
+  try {
+    f.diff = await fileDiff(chat, path)
+  } catch {
+    f.diff = null
+  }
+  if (f.mode === "diff" && !f.diff) f.mode = "preview"
 }
 
 export async function saveOpenFile(chat: string, path: string) {
@@ -108,6 +123,7 @@ export async function saveOpenFile(chat: string, path: string) {
     f.base = text
     f.saveError = null
     f.conflict = false
+    void loadDiff(chat, path)
   } catch (e) {
     f.saveError = (e as Error).message
     f.conflict = e instanceof ApiError && e.status === 409

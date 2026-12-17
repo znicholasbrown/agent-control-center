@@ -137,6 +137,10 @@ printf '{"dispatch_id":"%s","agent":"claude","model":null,"task":"p/u","cwd":"/x
 touch "$C/.state/dispatch/$DID3/isolated"
 cat >"$C/bin/acc" <<'STUB'
 #!/usr/bin/env bash
+# A last argument "-" means the text comes on stdin: log the text in its place,
+# and the raw last argument in acc.raw, so a test can see the text was not an argument.
+printf '%s\n' "${!#}" >>"$(dirname "$0")/../acc.raw"
+if [ "${!#}" = "-" ]; then text="$(cat)"; set -- "${@:1:$(($# - 1))}" "$text"; fi
 printf '%s\n' "$*" >>"$(dirname "$0")/../acc.args"
 C="$(cd "$(dirname "$0")/.." && pwd)"
 CID=dddddddd-0000-0000-0000-000000000001
@@ -236,6 +240,12 @@ check "state: the session names its chat" "$(curl -s "http://127.0.0.1:$PORT/api
 code="$(post "$TOKEN" /api/chat/send '{"id":"'"$CID"'","agent":"codex","message":"more"}')"
 check "chat send passes the options" "$code" 200
 check "chat send args"             "$(tail -1 "$C/acc.args")" "chat send $CID --agent codex -- more"
+# A long text with slashes and quotes goes on stdin whole, never as an argument (acc.ts argText).
+long="$(printf 'show/hide "q" %.0s' $(seq 1 150))"
+code="$(post "$TOKEN" /api/chat/send "$(jq -nc --arg id "$CID" --arg m "$long" '{id: $id, agent: "claude", message: $m}')")"
+check "chat send: long text answers 200" "$code" 200
+check "chat send: long text arrives whole" "$(tail -1 "$C/acc.args")" "chat send $CID --agent claude -- $long"
+check "chat send: the text is not an argument" "$(tail -1 "$C/acc.raw")" "-"
 check "chat send: bad id is 400"   "$(post "$TOKEN" /api/chat/send '{"id":"nope","agent":"claude","message":"x"}')" 400
 code="$(post "$TOKEN" /api/chat/attach '{"id":"'"$CID"'","task":"p/t"}')"
 check "chat attach answers 200" "$code" 200

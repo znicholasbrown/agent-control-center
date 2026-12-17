@@ -1,9 +1,12 @@
 <script setup lang="ts">
 // One open file in the chat panel: a header with where it is (FileCrumbs),
-// the Preview and Edit switch, Save in Edit mode, and Close; under it the file. Preview shows a
+// the Preview, Diff, and Edit switch, Save in Edit mode, and Close; under it the file. Preview shows a
 // Markdown file rendered (its frontmatter as a row of tags) and any other
-// file as plain text; it shows your unsaved edits. Edit loads CodeMirror on
-// first use (its own chunk), so the page does not grow. Save, or Cmd+S,
+// file in a read-only CodeMirror with syntax colors; it shows your unsaved
+// edits. Diff (only for a file with changes in git) shows its changes against
+// the repo's last commit (DiffView). CodeMirror loads on first use (its own
+// chunk), and each language's parser loads when a file needs it
+// (@codemirror/language-data), so the page does not grow. Save, or Cmd+S,
 // sends the mtime the file was read with: a file that changed on disk since
 // then is refused, and Reload reads it again; with unsaved edits, Reload
 // asks first, because it drops them.
@@ -13,6 +16,7 @@ import { RotateCw, Save, X } from "@lucide/vue"
 import { Button } from "@/components/ui/button"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import DiffView from "./files/DiffView.vue"
 import FileCrumbs from "./files/FileCrumbs.vue"
 import { renderDoc } from "@/lib/markdown-view"
 import { isEdited, loadFile, saveOpenFile, type OpenFile } from "@/lib/open-files"
@@ -41,28 +45,34 @@ function onKey(e: KeyboardEvent) {
   }
 }
 
-// CodeMirror: mounted while Edit shows a read file, destroyed otherwise.
+// CodeMirror: mounted while Edit shows a read file, or Preview shows a file
+// that is not Markdown (read only); destroyed otherwise.
 const host = ref<HTMLElement | null>(null)
 const view = shallowRef<EditorView | null>(null)
 const editorError = ref<string | null>(null)
+const usesEditor = computed(() => props.file.mode === "edit" || (props.file.mode === "preview" && !markdown.value))
 let mounting = 0
-async function mountEditor() {
+async function mountEditor(editable: boolean) {
   const seq = ++mounting
   try {
-    const [{ EditorView: View, basicSetup }, { markdown: md }, { editorHighlight }] = await Promise.all([
-      import("codemirror"), import("@codemirror/lang-markdown"), import("@/lib/editor-style"),
+    const [{ EditorView: View, basicSetup }, { EditorState }, { lineNumbers, highlightSpecialChars }, { LanguageDescription }, { languages }, { editorHighlight }] = await Promise.all([
+      import("codemirror"), import("@codemirror/state"), import("@codemirror/view"), import("@codemirror/language"),
+      import("@codemirror/language-data"), import("@/lib/editor-style"),
     ])
+    const lang = await LanguageDescription.matchFilename(languages, fileName(props.file.path))?.load().catch(() => null)
     if (seq !== mounting || !host.value) return
     const f = props.file
     view.value = new View({
       parent: host.value,
       doc: f.draft,
       extensions: [
-        basicSetup,
+        // Read only: line numbers and colors, no editing aids.
+        ...(editable ? [basicSetup] : [lineNumbers(), highlightSpecialChars(), EditorState.readOnly.of(true), View.editable.of(false)]),
         // basicSetup's default style is only a fallback: this one replaces it.
         editorHighlight,
-        View.lineWrapping,
-        ...(markdown.value ? [md()] : []),
+        // Prose wraps; code keeps its lines and scrolls sideways.
+        ...(markdown.value ? [View.lineWrapping] : []),
+        ...(lang ? [lang] : []),
         View.updateListener.of((u) => { if (u.docChanged) f.draft = u.state.doc.toString() }),
         View.theme({
           "&": { height: "100%", fontSize: "12px", backgroundColor: "var(--background)", color: "var(--foreground)" },
@@ -70,7 +80,7 @@ async function mountEditor() {
           ".cm-scroller": { fontFamily: "var(--font-mono)" },
           ".cm-content": { caretColor: "var(--foreground)" },
           ".cm-gutters": { backgroundColor: "var(--muted)", color: "var(--muted-foreground)", borderRight: "1px solid var(--border)" },
-          ".cm-activeLine, .cm-activeLineGutter": { backgroundColor: "color-mix(in oklab, var(--muted) 60%, transparent)" },
+          ".cm-activeLine, .cm-activeLineGutter": { backgroundColor: editable ? "color-mix(in oklab, var(--muted) 60%, transparent)" : "transparent" },
         }),
       ],
     })
@@ -84,8 +94,10 @@ function destroyEditor() {
   view.value?.destroy()
   view.value = null
 }
-watch(() => [props.file.mode, props.file.base !== null, host.value] as const, ([mode, loaded, el]) => {
-  if (mode === "edit" && loaded && el) { if (!view.value) void mountEditor() } else destroyEditor()
+watch(() => [props.file.mode, usesEditor.value, props.file.base !== null, host.value] as const, ([mode, uses, loaded, el], old) => {
+  // A switch between Preview and Edit makes a new editor: one is read only.
+  if (old && old[0] !== mode) destroyEditor()
+  if (uses && loaded && el) { if (!view.value) void mountEditor(mode === "edit") } else destroyEditor()
 }, { immediate: true, flush: "post" })
 // Reload replaces the text: put it in the editor too.
 watch(() => props.file.draft, (t) => {
@@ -102,6 +114,7 @@ onBeforeUnmount(destroyEditor)
       <Tabs v-model="file.mode" class="shrink-0">
         <TabsList class="h-7">
           <TabsTrigger value="preview" class="px-2 text-xs">Preview</TabsTrigger>
+          <TabsTrigger v-if="file.diff" value="diff" class="px-2 text-xs">Diff</TabsTrigger>
           <TabsTrigger value="edit" class="px-2 text-xs">Edit</TabsTrigger>
         </TabsList>
       </Tabs>
@@ -122,7 +135,10 @@ onBeforeUnmount(destroyEditor)
       <p class="text-destructive">Could not open this file: {{ file.loadError }}</p>
       <Button size="sm" variant="outline" @click="reload"><RotateCw />Try again</Button>
     </div>
-    <div v-else-if="file.mode === 'edit'" ref="host" class="min-h-0 flex-1 overflow-hidden" />
+    <div v-else-if="usesEditor" ref="host" class="min-h-0 flex-1 overflow-hidden" />
+    <div v-else-if="file.mode === 'diff' && file.diff" class="min-h-0 flex-1 overflow-y-auto">
+      <DiffView :diff="file.diff" />
+    </div>
     <div v-else class="min-h-0 flex-1 overflow-y-auto">
       <template v-if="doc">
         <ul v-if="tags.length" aria-label="Frontmatter" class="flex flex-wrap gap-1.5 px-4 pt-4">
