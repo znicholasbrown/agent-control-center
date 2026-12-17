@@ -13,7 +13,7 @@ agent-control-center/
 ├── skills/              ← lifecycle skills (/start-project, /resume-project, /finish-project), /add-icons
 ├── memory/              ← global memory (committed, syncs via git)
 ├── templates/           ← PROJECT.md, handoff, and notes templates
-├── bin/                 ← acc (one entry point), wt-new, wt-ls, wt-prune, status, dashboard, icons, guard-path.sh, sync.sh, bootstrap.sh
+├── bin/                 ← acc (one entry point), task-new, wt-new, wt-ls, wt-prune, status, dashboard, icons, guard-path.sh, sync.sh, bootstrap.sh
 ├── dashboard/           ← status scanner and the local status page (bin/status, bin/dashboard)
 ├── icons/               ← custom project icons copied from repos (bin/icons sync; optional)
 └── projects/            ← one directory per project
@@ -54,6 +54,9 @@ Cross-project mistakes waste time and tokens. Follow these rules:
   It creates `code/<repo>/<task-slug>`, copies untracked env files, and
   creates the task handoff if missing — then binds it to the worktree.
   A handoff without a `worktree:` frontmatter key is unbound.
+- To create a task before any code work, use `bin/task-new <task-slug>`.
+  It writes the handoff and creates no worktree. People
+  create tasks the same way from the status page (New task).
 - Reuse the task's existing worktree for follow-up work on the same
   branch or PR.
 - One session may work across all of its project's worktrees; you do not

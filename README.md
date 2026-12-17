@@ -144,6 +144,13 @@ links them into `~/.claude/skills` for Claude Code and writes command
 files for opencode. When `~/.codex` exists, it also links them into
 `~/.agents/skills`, where Codex reads personal skills.
 
+To create a task without a worktree, for example to plan it first, write
+its handoff (the status page's New task button does the same):
+
+```sh
+bin/task-new <task-slug> [--project <slug>] [--title <text>] [--goal <text>] [--ticket <ref>]
+```
+
 To start work on a repository, create a worktree for the task:
 
 ```sh
@@ -163,6 +170,7 @@ bin/wt-new <repo> <task-slug>
 | `acc chat new <project> [--task <task>]... [--title <title>]` | Starts a chat in the project and prints its id. `acc chat send <chat> --agent claude\|codex [--model <model>] [--wait] -- <message>` sends a message to that harness's session in the chat; while that session runs a turn, the message is queued (the command prints `queued <id>`) and runs as its next turn. `acc chat attach [<chat>] <task>` and `acc chat detach [<chat>] <task>` attach or detach a task; in a chat turn, the chat id is optional. `acc chat rename <chat> <title>` renames it. `acc chat ls [<project>] [--json]` lists chats. |
 | `acc sessions [--json] [--all]` | Lists agent sessions that have not ended, with the command that resumes each one. `--all` includes ended sessions. |
 | `acc dashboard` | Starts, stops, or inspects the status page. |
+| `acc task new <task> [--project <slug>] [--title <text>] [--goal <text>] [--ticket <ref>]` | Creates a task's handoff without a worktree (same as `bin/task-new`). |
 | `acc wt new\|ls\|prune` | Creates, lists, or prunes worktrees. |
 | `acc sync pull\|push` | Pulls or pushes the control-center documents. |
 | `acc link` | Wires this center into the agent CLIs. |
