@@ -69,11 +69,14 @@ export function locate(path: string, project: string): FilePlace {
   return m ? { repo: m[1], worktree: m[2], rel: m[3] } : { repo: null, worktree: null, rel }
 }
 
-/** The kind of file, for its icon. */
+/** The images the browser draws; the panel shows them as images (server chat-files.ts imageType). */
+const IMAGE_EXTS = ["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico", "svg"]
+
+/** The kind of file, for its icon and how the panel shows it. */
 export function fileKind(p: string): "doc" | "image" | "code" | "other" {
   const ext = p.slice(p.lastIndexOf(".") + 1).toLowerCase()
   if (["md", "markdown", "txt"].includes(ext)) return "doc"
-  if (["png", "jpg", "jpeg", "gif", "webp", "svg"].includes(ext)) return "image"
+  if (IMAGE_EXTS.includes(ext)) return "image"
   if (["ts", "tsx", "js", "mjs", "cjs", "vue", "py", "rs", "go", "sh", "css", "html", "json", "yaml", "yml", "toml", "sql"].includes(ext)) return "code"
   return "other"
 }

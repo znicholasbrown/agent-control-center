@@ -144,7 +144,11 @@ export async function post<T = { ok: boolean; message?: string }>(path: string, 
 export async function getJSON<T = CheckResult>(url: string): Promise<T> {
   const r = await fetch(url, { cache: "no-store" })
   const j = await r.json().catch(() => ({}))
-  if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`)
+  if (!r.ok) {
+    const e = new ApiError(j.error || `HTTP ${r.status}`)
+    e.status = r.status
+    throw e
+  }
   return j as T
 }
 

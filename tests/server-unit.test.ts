@@ -18,7 +18,7 @@ import {
   attachedTasks, chatDir, createChat, listChats, migrateDispatches, readChat, updateChat,
 } from "../dashboard/server/chat.ts";
 import {
-  chatWorktrees, projectDocs, recentFiles, resolveProjectPath, searchFiles,
+  chatWorktrees, decodeText, fileDiff, imageType, listDir, projectDocs, recentFiles, resolveChatPath, resolveProjectPath, searchFiles,
 } from "../dashboard/server/chat-files.ts";
 import { chatPrompt, HARNESSES } from "../dashboard/server/harness.ts";
 import { Center } from "../dashboard/server/scan.ts";
@@ -1219,7 +1219,8 @@ test("a scan of a sandbox lists a chat with its agents, tasks, and state", () =>
     updateChat(root, chat.chat_id, (m) => {
       m.events.push({ type: "attach", task: "p/t", by: "user", at: "2026-12-15T09:00:00Z" });
     });
-    createChat(root, "p", "Empty");
+    const empty0 = createChat(root, "p", "Empty");
+    updateChat(root, empty0.chat_id, (m) => { m.archived_at = "2026-12-15T12:00:00Z"; });
     createDispatch(root, { ...metaFor(ID_A), chat_id: chat.chat_id, agent: "claude", created_at: "2026-12-15T10:00:00Z" });
     createDispatch(root, { ...metaFor(ID_B), chat_id: chat.chat_id, agent: "codex", created_at: "2026-12-15T11:00:00Z" });
     appendItems(root, ID_A, [{ type: "user", text: "a", at: "2026-12-15T10:00:01Z" },
@@ -1238,6 +1239,8 @@ test("a scan of a sandbox lists a chat with its agents, tasks, and state", () =>
     const empty = chats.find((c) => c.id !== chat.chat_id)!;
     assert.equal(empty.state, "waiting");
     assert.equal(empty.last_at, empty.created_at);
+    assert.equal(empty.archived, true);
+    assert.equal(two.archived, false);
     assert.ok(chats[0].last_at >= chats[1].last_at); // the newest activity first
   });
 });
@@ -1354,6 +1357,92 @@ test("searchFiles within a worktree lists only its files, whatever the docs and 
   assert.deepEqual(searchFiles(root, chat, "", "projects/demo/code/r/t3").sort(), ["projects/demo/code/r/t3/b.md", "projects/demo/code/r/t3/lib/a.ts"]);
   assert.deepEqual(searchFiles(root, chat, "LIB", "projects/demo/code/r/t3"), ["projects/demo/code/r/t3/lib/a.ts"]);
   assert.deepEqual(searchFiles(root, chat, "", "projects/demo/code/r/nope"), []);
+});
+
+test("listDir lists one folder of a chat's worktree, folders first", () => {
+  const { root, wt } = filesCenter();
+  const chat = updateChat(root, createChat(root, "demo", "c").chat_id, (m) => {
+    m.events.push({ type: "attach", task: "demo/t1", by: "user", at: "1" });
+  });
+  fs.writeFileSync(path.join(wt, ".gitignore"), "dist/\n");
+  fs.mkdirSync(path.join(wt, "dist"));
+  fs.writeFileSync(path.join(wt, "dist/out.js"), "x");
+  fs.writeFileSync(path.join(wt, "src/new.ts"), "x");
+  const ls = (dir: string, within = "projects/demo/code/r/t1") => listDir(root, chat, within, dir);
+  assert.deepEqual(ls(""), [{ name: "src", dir: true }, { name: ".gitignore", dir: false }, { name: "README.md", dir: false }], "ignored folders are left out");
+  assert.deepEqual(ls("src"), [{ name: "new.ts", dir: false }, { name: "Widget.vue", dir: false }], "new files too");
+  fs.rmSync(path.join(wt, "src/Widget.vue"));
+  assert.deepEqual(ls("src"), [{ name: "new.ts", dir: false }], "a deleted tracked file is left out");
+  assert.equal(ls("../t1"), null);
+  assert.equal(ls("/etc"), null);
+  assert.equal(ls("", "projects/demo/code/r/main"), null, "not a worktree of the chat");
+});
+test("resolveChatPath finds the project file a path in the chat names", () => {
+  const { root, wt } = filesCenter();
+  const chat = updateChat(root, createChat(root, "demo", "c").chat_id, (m) => {
+    m.events.push({ type: "attach", task: "demo/t1", by: "user", at: "1" });
+  });
+  const r = (p: string) => resolveChatPath(root, chat, p);
+  assert.equal(r("src/Widget.vue"), "projects/demo/code/r/t1/src/Widget.vue", "relative to an attached worktree");
+  assert.equal(r("./README.md:12:3"), "projects/demo/code/r/t1/README.md", "a line and column end is dropped");
+  assert.equal(r(path.join(wt, "src/Widget.vue")), "projects/demo/code/r/t1/src/Widget.vue", "absolute");
+  assert.equal(r("handoffs/t1.md"), "projects/demo/handoffs/t1.md", "relative to the project");
+  assert.equal(r("projects/demo/PROJECT.md"), "projects/demo/PROJECT.md", "relative to the center");
+  assert.equal(r("src/Nope.vue"), null);
+  assert.equal(r("../other/secret.md"), null);
+  assert.equal(r(path.join(root, "projects/other/secret.md")), null, "another project's file");
+  assert.equal(r("notes/link.md"), null, "a symlink out of the project");
+});
+
+test("fileDiff shows a file's changes against the last commit", () => {
+  const { root, wt } = filesCenter();
+  const git = (...a: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: wt, encoding: "utf8" });
+  fs.writeFileSync(path.join(wt, "README.md"), "x\n");
+  git("add", ".");
+  git("commit", "-qm", "base");
+  assert.equal(fileDiff(root, "demo", "projects/demo/code/r/t1/README.md"), "", "no changes");
+  fs.writeFileSync(path.join(wt, "README.md"), "changed\n");
+  const d = fileDiff(root, "demo", "projects/demo/code/r/t1/README.md") ?? "";
+  assert.match(d, /^-x$/m);
+  assert.match(d, /^\+changed$/m);
+  fs.writeFileSync(path.join(wt, "src/New.ts"), "a\nb\n");
+  assert.match(fileDiff(root, "demo", "projects/demo/code/r/t1/src/New.ts") ?? "", /^@@ -0,0 \+1,2 @@\n\+a\n\+b$/m, "untracked: all added");
+  assert.equal(fileDiff(root, "demo", "projects/demo/notes/new.md"), null, "not in git");
+  assert.equal(fileDiff(root, "demo", "projects/other/secret.md"), null, "outside the project");
+});
+
+test("joinQueued numbers each message's attachments after the ones before and lists every line at the end", async () => {
+  const { joinQueued } = await import("../dashboard/server/dispatch.ts");
+  assert.equal(joinQueued(["plain"]), "plain");
+  assert.equal(joinQueued(["a", "b"]), "a\n\nb");
+  assert.equal(
+    joinQueued([
+      "see [Image #1] and [File #2]\n\n[Image #1]: /i/1.png\n[File #2]: /f/a.md",
+      "no files",
+      "then [Image #1]\n\n[Image #1]: /i/2.png",
+    ]),
+    "see [Image #1] and [File #2]\n\nno files\n\nthen [Image #3]\n\n[Image #1]: /i/1.png\n[File #2]: /f/a.md\n[Image #3]: /i/2.png",
+  );
+});
+
+test("decodeText reads UTF-8, UTF-16 with a BOM, and Windows-1252, and refuses binary", () => {
+  const d = (bytes: number[]) => decodeText(Uint8Array.from(bytes));
+  assert.deepEqual(d([0x68, 0x69]), { text: "hi", encoding: "utf-8" });
+  assert.deepEqual(d([0xef, 0xbb, 0xbf, 0x68]), { text: "h", encoding: "utf-8-bom" });
+  assert.deepEqual(d([0xff, 0xfe, 0x68, 0x00]), { text: "h", encoding: "utf-16le" });
+  assert.deepEqual(d([0xfe, 0xff, 0x00, 0x68]), { text: "h", encoding: "utf-16be" });
+  assert.deepEqual(d([0x63, 0x61, 0x66, 0xe9, 0x80]), { text: "café€", encoding: "windows-1252" });
+  assert.equal(d([0x89, 0x50, 0x00, 0x01]), null, "a NUL byte");
+  assert.equal(d([0x89, 1, 2, 3, 4, 5, 6, 0x50]), null, "mostly control bytes");
+  assert.equal(imageType("a/B.PNG"), "image/png");
+  assert.equal(imageType("x.svg"), "image/svg+xml");
+  assert.equal(imageType("x.pdf"), null);
+});
+
+test("claude parser reports the model of the turn", () => {
+  const h = HARNESSES.claude;
+  assert.equal(h.parseLine(fixtureLines("claude-turn.jsonl")[0]).model, "claude-opus-5-5");
+  assert.equal(HARNESSES.codex.parseLine(fixtureLines("codex-turn.jsonl")[0]).model, undefined);
 });
 
 test("harness models come from the catalogs the harnesses keep on disk", async () => {

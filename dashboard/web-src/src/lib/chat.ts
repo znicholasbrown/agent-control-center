@@ -5,7 +5,7 @@ import type { ChatEvent, ChatItem, Tokens } from "./types"
 
 export const STALE_ERROR = "The turn stopped without finishing"
 
-export interface TurnEnd { ok: boolean; error: string | null; tokens: Tokens | null }
+export interface TurnEnd { ok: boolean; error: string | null; tokens: Tokens | null; /** The model the harness reported it ran. */ model?: string }
 /** One part of a turn's work, in the order the agent did it: a text it wrote, or a tool it ran. */
 export type WorkItem = { kind: "text"; text: string } | { kind: "tool"; name: string; summary: string }
 
@@ -43,7 +43,7 @@ function grouped(items: ChatItem[], stale: boolean): { turn: ChatTurn; first: Ch
       if (i.action === "edit") for (const p of i.paths ?? []) if (!t.edits.includes(p)) t.edits.push(p)
     }
     else if (i.type === "stopped") current(i).end = "stopped"
-    else current(i).end = { ok: i.ok, error: i.error ?? null, tokens: i.tokens }
+    else current(i).end = { ok: i.ok, error: i.error ?? null, tokens: i.tokens, ...(i.model ? { model: i.model } : {}) }
   }
   const last = out[out.length - 1]?.turn
   if (stale && last && last.end === null) last.end = { ok: false, error: STALE_ERROR, tokens: null }
@@ -116,7 +116,7 @@ export function logLoader<L>(fetchLog: (id: string) => Promise<L>, set: (log: L 
 
 /** One dispatch's log, as GET /api/chat?id= lists it. */
 export interface SessionLog {
-  meta: { dispatch_id: string; agent: string; model: string | null; created_at: string; isolated?: boolean; cwd?: string }
+  meta: { dispatch_id: string; agent: string; model: string | null; created_at: string; isolated?: boolean; cwd?: string; turn_model?: { at: string; model: string } }
   items: ChatItem[]
   running: boolean
   stale: boolean
@@ -136,7 +136,7 @@ export interface TaskTurn extends ChatTurn {
   dispatchId: string
   /** The session's working folder: tool paths are relative to it. */
   cwd: string
-  /** The model the turn ran with; null: the harness default. */
+  /** The model the turn ran with: the one the harness reported at the end, else the one picked; null: the harness default, not known yet. */
   model: string | null
   /** The notes about other sessions that went to the agent; null: none. */
   note: string | null
@@ -150,6 +150,17 @@ export interface TaskTurn extends ChatTurn {
  * Every session's turns in the time order of their user messages. Each
  * session fails its own open last turn when it runs no turn now.
  */
+/**
+ * The model a turn ran with: the one the harness reported (turn_end, or while
+ * the turn runs, meta.turn_model of the session's newest turn), else the one
+ * the message asked for. Null: not known yet, the harness default.
+ */
+function turnModel(s: SessionLog, turn: ChatTurn, first: ChatItem): string | null {
+  const ended = turn.end && turn.end !== "stopped" ? turn.end.model : undefined
+  const live = s.meta.turn_model?.at === first.at ? s.meta.turn_model.model : undefined
+  return ended ?? live ?? (first.type === "user" ? first.model : null) ?? null
+}
+
 export function taskChat(sessions: SessionLog[]): TaskTurn[] {
   const all: { turn: TaskTurn; at: string }[] = []
   for (const s of sessions) {
@@ -157,7 +168,7 @@ export function taskChat(sessions: SessionLog[]): TaskTurn[] {
       const user = first.type === "user" ? first : null
       all.push({
         turn: {
-          ...turn, harness: s.meta.agent, dispatchId: s.meta.dispatch_id, cwd: s.meta.cwd ?? "", model: user?.model ?? null, note: user?.note ?? null,
+          ...turn, harness: s.meta.agent, dispatchId: s.meta.dispatch_id, cwd: s.meta.cwd ?? "", model: turnModel(s, turn, first), note: user?.note ?? null,
           key: `${s.meta.dispatch_id}:${n}`, at: first.at,
         },
         at: first.at,
@@ -182,9 +193,25 @@ export function targetSession(sessions: SessionLog[], agent: string): string | n
   return best?.dispatch_id ?? null
 }
 
-/** The harness of the last turn, else claude. */
-export function defaultAgent(turns: { harness: string }[]): string {
-  return turns[turns.length - 1]?.harness ?? "claude"
+/**
+ * The harness and model of the chat's last sent message: a turn's user item,
+ * a queued message, or a session whose first turn has not started. The model
+ * is "" for the harness default. With no message: claude and its default.
+ */
+export function lastSent(sessions: SessionLog[]): { agent: string; model: string } {
+  let last = { agent: "claude", model: "", at: -Infinity }
+  const see = (agent: string, model: string | null | undefined, stamp: string) => {
+    const at = Date.parse(stamp)
+    if (at >= last.at) last = { agent, model: model ?? "", at }
+  }
+  for (const s of sessions) {
+    let users = 0
+    for (const i of s.items) if (i.type === "user") { users++; see(s.meta.agent, i.model, i.at) }
+    for (const q of s.queue ?? []) see(s.meta.agent, q.model, q.at)
+    // A session whose first turn has not started yet has no user item.
+    if (!users) see(s.meta.agent, s.meta.model, s.meta.created_at)
+  }
+  return { agent: last.agent, model: last.model }
 }
 
 /** The distinct models used with that harness on the task, newest first. */
@@ -235,13 +262,14 @@ export function chatEntries(sessions: SessionLog[], events: ChatEvent[]): ChatEn
 }
 
 /**
- * The chats the sidebar lists (newest first, as the snapshot orders them):
- * every title that contains the query (case ignored), or without a query the
- * first n.
+ * The chats the sidebar lists (newest first, as the snapshot orders them),
+ * never an archived one: every title that contains the query (case ignored),
+ * or without a query the first n, plus any later one that works or needs you.
  */
-export function recentChats<C extends { title: string }>(chats: C[], q: string, n = 10): C[] {
+export function recentChats<C extends { title: string; state: string; archived: boolean }>(chats: C[], q: string, n = 10): C[] {
   const want = q.trim().toLowerCase()
-  return want ? chats.filter((c) => c.title.toLowerCase().includes(want)) : chats.slice(0, n)
+  const live = chats.filter((c) => !c.archived)
+  return want ? live.filter((c) => c.title.toLowerCase().includes(want)) : live.filter((c, i) => i < n || c.state !== "waiting")
 }
 
 /**
@@ -331,20 +359,20 @@ export interface SentFile { n: number; path: string; upload: string | null }
  * "[File #n]: <path>" line each).
  */
 export function splitAttachments(text: string): { text: string; images: { n: number; name: string }[]; files: SentFile[] } {
-  const lines = text.split("\n")
   const images: { n: number; name: string }[] = []
   const files: SentFile[] = []
-  while (lines.length) {
-    const last = lines[lines.length - 1]
-    const m = IMAGE_LINE.exec(last)
-    const f = m ? null : FILE_LINE.exec(last)
-    if (m) images.unshift({ n: Number(m[1]), name: m[3] })
-    else if (f) files.unshift({ n: Number(f[1]), path: f[2], upload: UPLOAD.exec(f[2])?.[1] ?? null })
-    else break
-    lines.pop()
-  }
+  // Attachment lines go at the end of a message. Messages that ran together as
+  // one turn before the runner gathered their lines (2026-12-17) have them
+  // after each part, so a line counts wherever it is.
+  const kept = text.split("\n").filter((line) => {
+    const m = IMAGE_LINE.exec(line)
+    const f = m ? null : FILE_LINE.exec(line)
+    if (m) images.push({ n: Number(m[1]), name: m[3] })
+    else if (f) files.push({ n: Number(f[1]), path: f[2], upload: UPLOAD.exec(f[2])?.[1] ?? null })
+    return !m && !f
+  })
   if (!images.length && !files.length) return { text, images, files }
-  return { text: lines.join("\n").replace(/\s+$/, ""), images, files }
+  return { text: kept.join("\n").replace(/\n{3,}/g, "\n\n").replace(/\s+$/, ""), images, files }
 }
 
 /** A file on this machine as a center-relative project path (projects/<project>/...), or null when it is not in the project. */

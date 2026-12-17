@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // One chat (/chats/<id>): a header (the title, which you click to rename; the
 // project; the Show filter by harness; the panel toggle; More actions with
-// Rename and Delete chat), the conversation
+// Rename, Archive chat, and Delete chat), the conversation
 // in a centered column, the message box under it, and the panel on the
 // right. The page fills the window: the conversation scrolls, the box stays.
 // The chat is fetched from /api/chat and fetched again when the snapshot
@@ -28,6 +28,7 @@ import { AGENTS, agentLabel, logLoader, splitAttachments } from "@/lib/chat"
 import { stopTurn, unqueue } from "@/lib/dispatch"
 import { deleteChat, fetchChat, renameChat, sendChat, type Attachments } from "@/lib/chats"
 import { ACTION_ICON } from "@/lib/icons"
+import { setChatArchived } from "@/lib/actions"
 import { openFile } from "@/lib/open-files"
 import { chats, projectName, projects, sessions } from "@/lib/store"
 import { confirm, newChatTo, pageChatId, projectTo, router } from "@/lib/ui"
@@ -80,8 +81,8 @@ const harnesses = computed(() => {
 watch(id, () => { show.value = "all" })
 watch(harnesses, (h) => { if (show.value !== "all" && !h.includes(show.value)) show.value = "all" })
 
-// The panel. At 1024px and up it is a column, open or closed as you left it
-// (kept across visits). Below, it is a sheet over the page: it starts closed
+// The panel. At 1024px and up its icon rail always shows, and its content
+// column is open or closed as you left it (kept across visits). Below, it is a sheet over the page: it starts closed
 // on every load and does not change the kept choice.
 const PANEL_KEY = "acc.chatPanelOpen"
 const wide = useMediaQuery("(min-width: 1024px)")
@@ -133,6 +134,9 @@ function onMenuClosed(e: Event) {
   e.preventDefault()
   titleInput.value?.select()
 }
+
+// Archive hides the chat from the sidebar; the Chats page lists it, and a message brings it back.
+const archiveChat = () => { if (summary.value) void setChatArchived(summary.value, !summary.value.archived) }
 
 // Delete asks first. A refusal (a turn runs in the chat) shows under the message box.
 async function removeChat() {
@@ -234,7 +238,7 @@ watch(log, async (l, old) => {
 </script>
 
 <template>
-  <div class="flex h-svh min-h-0 flex-col">
+  <div class="chat-page flex h-svh min-h-0 flex-col">
     <header class="flex shrink-0 items-center gap-3 border-b px-5 py-3 md:px-6">
       <SidebarTrigger class="-ml-1" />
       <input v-if="editing" ref="titleInput" v-model="draft" aria-label="Chat title"
@@ -280,6 +284,9 @@ watch(log, async (l, old) => {
         </Tooltip>
         <DropdownMenuContent align="end" class="min-w-44 p-1.5" @close-auto-focus="onMenuClosed">
           <DropdownMenuItem class="px-2.5 py-2" @select="startRename"><component :is="ACTION_ICON.rename" aria-hidden="true" />Rename</DropdownMenuItem>
+          <DropdownMenuItem v-if="summary" class="px-2.5 py-2" @select="archiveChat">
+            <component :is="summary.archived ? ACTION_ICON.unarchive : ACTION_ICON.archive" aria-hidden="true" />{{ summary.archived ? "Unarchive chat" : "Archive chat" }}
+          </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem variant="destructive" class="px-2.5 py-2" @select="removeChat"><component :is="ACTION_ICON.remove" aria-hidden="true" />Delete chat</DropdownMenuItem>
         </DropdownMenuContent>
@@ -290,7 +297,8 @@ watch(log, async (l, old) => {
         <div v-if="dropping" class="pointer-events-none absolute inset-3 z-20 flex items-center justify-center rounded-xl border-2 border-dashed border-ring bg-background/80">
           <span class="flex items-center gap-2 text-sm font-medium"><Paperclip class="size-4" aria-hidden="true" />Attach files</span>
         </div>
-        <div ref="scroller" class="min-h-0 flex-1 overflow-y-auto" @scroll.passive="onScroll">
+        <!-- relative: absolute children (sr-only labels) then scroll with the conversation, instead of making the page taller. -->
+        <div ref="scroller" class="relative min-h-0 flex-1 overflow-y-auto" @scroll.passive="onScroll">
           <div class="mx-auto w-full max-w-[780px] px-5 py-6">
             <p v-if="loadError && !log && !deleting" class="text-sm text-destructive" role="alert">Could not load this chat: {{ loadError }}</p>
             <p v-else-if="!log" class="text-sm text-muted-foreground">Loading…</p>
@@ -318,7 +326,7 @@ watch(log, async (l, old) => {
             :send="send" :stop="stop" :disabled="!log" />
         </div>
       </div>
-      <ChatPanel v-if="wide && panelOpen && log" :log="log" @changed="reload" @error="onError" />
+      <ChatPanel v-if="wide && log" v-model:open="columnOpen" :log="log" @changed="reload" @error="onError" />
     </div>
     <Sheet v-if="!wide" v-model:open="sheetOpen">
       <SheetContent side="right" class="gap-0 p-0 data-[side=right]:w-[min(480px,calc(100vw-3rem))] data-[side=right]:sm:max-w-none">

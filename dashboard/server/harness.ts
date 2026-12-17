@@ -1,6 +1,7 @@
 // Agent harnesses that `acc run` and `acc dispatch` can start, and the prompt
 // `acc run` gives them.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type { ParsedItem, StreamUpdate, ToolAction } from "./dispatch-types.ts";
 
@@ -15,6 +16,9 @@ export interface Harness {
   nextTurn(sessionId: string, message: string, model: string | null): string[];
   // Reads one output line of a headless turn. Never throws.
   parseLine(line: string): StreamUpdate;
+  // The model of the session's turn that started at `since` (ms) or later, for a
+  // harness whose stream does not name it. Null while it is not known. Never throws.
+  turnModel?(sessionId: string, since: number): string | null;
 }
 
 const SUMMARY_MAX = 120;
@@ -71,6 +75,8 @@ function parseClaude(line: string): StreamUpdate {
   if (ev.type === "system" && ev.subtype === "init") {
     const id = str(ev.session_id);
     if (id) out.sessionId = id;
+    const model = str(ev.model);
+    if (model) out.model = model;
   } else if (ev.type === "assistant" && isObj(ev.message) && Array.isArray(ev.message.content)) {
     for (const block of ev.message.content) {
       if (!isObj(block)) continue;
@@ -153,6 +159,50 @@ function parseCodex(line: string): StreamUpdate {
   return out;
 }
 
+/** Codex's session file: <home>/sessions/<y>/<m>/<d>/rollout-<time>-<session id>.jsonl, newest day first. */
+function codexSessionFile(home: string, sessionId: string): string | null {
+  const desc = (d: string) => {
+    try {
+      return fs.readdirSync(d).sort().reverse();
+    } catch {
+      return [];
+    }
+  };
+  const dir = path.join(home, "sessions");
+  const tail = `-${sessionId}.jsonl`;
+  for (const y of desc(dir)) {
+    for (const m of desc(path.join(dir, y))) {
+      for (const d of desc(path.join(dir, y, m))) {
+        const f = desc(path.join(dir, y, m, d)).find((n) => n.startsWith("rollout-") && n.endsWith(tail));
+        if (f) return path.join(dir, y, m, d, f);
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * The model of a Codex turn that started at `since` (ms) or later. Codex's
+ * JSON stream does not name the model, but its session file has a
+ * turn_context line, with the model, at the start of each turn.
+ */
+export function codexTurnModel(home: string, sessionId: string, since: number): string | null {
+  try {
+    const f = codexSessionFile(home, sessionId);
+    if (!f) return null;
+    const lines = fs.readFileSync(f, "utf8").split("\n");
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (!lines[i].includes('"turn_context"')) continue;
+      const ev = JSON.parse(lines[i]);
+      if (ev?.type !== "turn_context") continue;
+      // The newest turn started before this one: this turn has no context line yet.
+      if (!(Date.parse(ev.timestamp) >= since)) return null;
+      return str(ev.payload?.model) || null;
+    }
+  } catch { /* no file yet, or a line cut in the middle of a write */ }
+  return null;
+}
+
 export const HARNESSES: Record<string, Harness> = {
   claude: {
     name: "claude",
@@ -180,6 +230,8 @@ export const HARNESSES: Record<string, Harness> = {
       "resume", sessionId, "--", message,
     ],
     parseLine: parseCodex,
+    turnModel: (sessionId, since) =>
+      codexTurnModel(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), sessionId, since),
   },
 };
 

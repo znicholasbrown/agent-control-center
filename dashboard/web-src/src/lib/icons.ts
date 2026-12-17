@@ -1,7 +1,7 @@
 // One icon per task status and per action, used by every menu, tab, button,
 // and status control, so a status looks the same wherever it appears.
 import type { Component } from "vue"
-import { Activity, Archive, MessageSquareText, Settings, Bell, Bot, Broom, CircleCheck, CirclePause, CircleQuestionMark, Copy, FilePen, House, FolderGit2, Keyboard, Monitor, Moon, RefreshCw, Sun, FolderKanban, FolderPlus, Folders, ListTodo, MessageSquare, MessageSquarePlus, PanelRight, Pencil, Tag, Trash2 } from "@lucide/vue"
+import { Activity, Archive, ArchiveRestore, MessageSquareText, MessagesSquare, Settings, Bell, Bot, Broom, CircleCheck, CirclePause, CircleQuestionMark, Copy, FilePen, House, FolderGit2, Keyboard, Monitor, Moon, RefreshCw, Sun, FolderKanban, FolderPlus, Folders, ListTodo, MessageSquare, MessageSquarePlus, PanelRight, Pencil, Tag, Trash2 } from "@lucide/vue"
 import CircleCheckSolid from "@/components/icons/CircleCheckSolid.vue"
 import TriangleAlertSolid from "@/components/icons/TriangleAlertSolid.vue"
 
@@ -36,12 +36,13 @@ export const WAITING_ICON = Bell
 export const ACTION_ICON = {
   details: PanelRight, task: ListTodo, worktree: FolderGit2, project: FolderKanban, copy: Copy, remove: Trash2,
   refresh: RefreshCw, shortcuts: Keyboard, newProject: FolderPlus, newChat: MessageSquarePlus, chat: MessageSquare, rename: Pencil,
+  archive: Archive, unarchive: ArchiveRestore,
 } satisfies Record<string, Component>
 
 /** Each page's icon: the sidebar and the page title both use it. */
 export const VIEW_ICON: Record<string, Component> = {
   home: House, attention: TriangleAlertSolid, tasks: ListTodo, worktrees: FolderGit2, releases: Tag, sessions: Bot, projects: Folders, settings: Settings,
-  chat: MessageSquare, "chat-new": MessageSquarePlus,
+  chats: MessagesSquare, chat: MessageSquare, "chat-new": MessageSquarePlus,
 }
 /** Sections of the Settings page. */
 export const SETTINGS_ICON = { summaries: MessageSquareText }

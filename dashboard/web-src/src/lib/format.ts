@@ -9,6 +9,13 @@ export const BUCKET: Record<Bucket, { label: string; mark: string; text: string 
   archived: { label: "Finished", mark: "bg-state-finished", text: "text-muted-foreground" },
 }
 
+/** A chat's state: the dot the sidebar and the Chats page show, and its words. */
+export const CHAT_STATE: Record<string, { mark: string; label: string }> = {
+  working: { mark: "bg-session-working", label: "Working" },
+  "needs-you": { mark: "bg-session-permission", label: "Needs you" },
+  waiting: { mark: "bg-session-idle", label: "Waiting for your message" },
+}
+
 export const SESSION: Record<SessionState, { label: string; mark: string }> = {
   "needs-you": { label: "Needs permission", mark: "bg-session-permission" },
   waiting: { label: "Waiting on you", mark: "bg-session-waiting" },

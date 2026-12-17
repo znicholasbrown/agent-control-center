@@ -4,7 +4,7 @@
 // dispatch (lib/dispatch.ts).
 import { getJSON, post } from "./store"
 import type { ModelChoice } from "./chat"
-import type { ChatFiles, ChatLog, FileText } from "./types"
+import type { ChatFiles, ChatLog, DirEntry, FileText } from "./types"
 
 export const fetchChat = (id: string) => getJSON<ChatLog>(`/api/chat?id=${encodeURIComponent(id)}`)
 
@@ -86,10 +86,29 @@ export async function searchChatFiles(id: string, q: string, within?: string): P
   return (await getJSON<{ paths: string[] }>(`/api/chat/search?id=${encodeURIComponent(id)}&q=${encodeURIComponent(q)}${inPart}`)).paths
 }
 
+/** One folder of a chat's worktree (`within`, its center-relative path); dir "" is its top. */
+export async function listChatDir(id: string, within: string, dir: string): Promise<DirEntry[]> {
+  return (await getJSON<{ entries: DirEntry[] }>(
+    `/api/chat/dir?id=${encodeURIComponent(id)}&in=${encodeURIComponent(within)}&dir=${encodeURIComponent(dir)}`)).entries
+}
+
+/** The URL of a project file's bytes: an image shows; any other file downloads (server /api/file/raw). */
+export const rawFileUrl = (chat: string, path: string) => `/api/file/raw?chat=${encodeURIComponent(chat)}&path=${encodeURIComponent(path)}`
+
 export const readFile = (chat: string, path: string) =>
   getJSON<FileText>(`/api/file?chat=${encodeURIComponent(chat)}&path=${encodeURIComponent(path)}`)
 
 /** Returns the new mtime. A file that changed since `mtime` is refused with status 409. */
 export async function saveFile(chat: string, path: string, text: string, mtime: number): Promise<number> {
   return (await post<{ mtime: number }>("/api/file/save", { chat, path, text, mtime })).mtime
+}
+
+/** The center-relative path of the file that a path in the chat names, or null (server resolveChatPath). */
+export async function resolveChatPath(chat: string, path: string): Promise<string | null> {
+  return (await getJSON<{ path: string | null }>(`/api/chat/resolve?id=${encodeURIComponent(chat)}&path=${encodeURIComponent(path)}`)).path
+}
+
+/** The file's changes against its repo's last commit: "" for none, null when it is not in a git checkout. */
+export async function fileDiff(chat: string, path: string): Promise<string | null> {
+  return (await getJSON<{ diff: string | null }>(`/api/chat/diff?id=${encodeURIComponent(chat)}&path=${encodeURIComponent(path)}`)).diff
 }

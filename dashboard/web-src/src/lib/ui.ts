@@ -6,8 +6,8 @@ import { parse, setProject } from "./query"
 
 const Empty = defineComponent({ render: () => null })
 
-export type View = "home" | "tasks" | "worktrees" | "releases" | "sessions" | "projects" | "project" | "task" | "settings" | "chat" | "chat-new"
-export const VIEWS: View[] = ["home", "tasks", "worktrees", "releases", "sessions", "projects", "settings"]
+export type View = "home" | "tasks" | "worktrees" | "releases" | "sessions" | "projects" | "project" | "task" | "settings" | "chats" | "chat" | "chat-new"
+export const VIEWS: View[] = ["home", "tasks", "worktrees", "releases", "sessions", "chats", "projects", "settings"]
 export const VIEW_TITLE: Record<View, string> = {
   project: "Project",
   home: "Home",
@@ -18,6 +18,7 @@ export const VIEW_TITLE: Record<View, string> = {
   sessions: "Sessions",
   projects: "Projects",
   settings: "Settings",
+  chats: "Chats",
   chat: "Chat",
   "chat-new": "New chat",
 }
@@ -31,6 +32,7 @@ export const TAB_TITLE: Record<TaskTab, string> = { active: "Active", paused: "P
 // link all work:
 //   /<view>  or  /projects/<slug>       the page
 //   /projects/<slug>/tasks/<task>      one task as a full page (the panel's expand button)
+//   /chats                              every chat, archived ones apart
 //   /chats/<id>                         one chat
 //   /chats/new?task=<project/task>      the New chat screen; ?task attaches that task
 //                                       (here ?task is not the task panel)
@@ -171,6 +173,7 @@ export const chatTo = (id: string) => withQuery(pageOnly, `/chats/${encodeURICom
 export const newChatTo = (task?: string) => withQuery({ ...pageOnly, task: task ?? null }, "/chats/new")
 /** The chat the chat page shows. */
 export const pageChatId = computed(() => (route.value.name === "chat" ? String(route.value.params.id) : null))
+export const onNewChat = computed(() => route.value.name === "chat-new")
 /** The task the New chat screen attaches first (?task=). */
 export const newChatTask = computed(() => (route.value.name === "chat-new" ? param("task") : null))
 

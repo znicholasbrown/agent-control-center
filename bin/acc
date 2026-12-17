@@ -5,7 +5,11 @@
 #   Runs the commands in dashboard/server/acc.ts. The scripts in bin/
 #   still work on their own. Needs Node.js 22.18 or newer.
 set -euo pipefail
-CC_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# ACC_CENTER_ROOT runs this checkout's code against another center. The status page
+# sets it so that its own server code and the acc it runs always match.
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+CC_ROOT="${ACC_CENTER_ROOT:-$HERE}"
+unset ACC_CENTER_ROOT
 NODE="$(command -v node || true)"
 [ -n "$NODE" ] || { echo "error: Node.js 22.18 or newer is required (node is not installed)" >&2; exit 1; }
 NODE_V="$("$NODE" -p 'process.versions.node' 2>/dev/null || echo 0.0.0)"
@@ -13,4 +17,4 @@ IFS=. read -r NODE_MAJ NODE_MIN _ <<<"$NODE_V"
 if [ "${NODE_MAJ:-0}" -lt 22 ] || { [ "$NODE_MAJ" -eq 22 ] && [ "${NODE_MIN:-0}" -lt 18 ]; }; then
   echo "error: Node.js 22.18 or newer is required (found $NODE_V at $NODE)" >&2; exit 1
 fi
-exec "$NODE" "$CC_ROOT/dashboard/server/acc.ts" "$CC_ROOT" "$@"
+exec "$NODE" "$HERE/dashboard/server/acc.ts" "$CC_ROOT" "$@"

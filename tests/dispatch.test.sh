@@ -377,6 +377,24 @@ reset
 disp demo/model --agent codex --wait hi
 cmid="$id"
 check "a turn with no model records model null" '[ "$(jq -c "select(.type==\"user\") | has(\"model\"), .model" "$DD/$cmid/turns.jsonl" | paste -sd, -)" = "true,null" ]'
+check "claude: meta.turn_model has the reported model" '[ "$(jq -r .turn_model.model "$DD/$mid/meta.json")" = claude-opus-5-5 ]'
+check "claude: meta.turn_model names the turn by its user item" '[ "$(jq -r .turn_model.at "$DD/$mid/meta.json")" = "$(jq -r "select(.type==\"user\").at" "$DD/$mid/turns.jsonl" | tail -1)" ]'
+check "codex: no session file, no model" '[ "$(jq -r "select(.type==\"turn_end\") | has(\"model\")" "$DD/$cmid/turns.jsonl")" = false ]'
+# Codex names the model only in its session file: a turn_context line at the start of each turn.
+CXS="$H/.codex/sessions/2026/12/17"
+mkdir -p "$CXS"
+printf '{"timestamp":"2099-01-01T00:00:00.000Z","type":"turn_context","payload":{"model":"gpt-test"}}\n' \
+  >"$CXS/rollout-2026-12-17T10-00-00-01a2771f-5993-75b3-ace7-616e0f506fd2.jsonl"
+reset
+disp --id "$cmid" --wait -- again
+check "codex: turn_end has the model of the session file" '[ "$(jq -r "select(.type==\"turn_end\").model" "$DD/$cmid/turns.jsonl" | tail -1)" = gpt-test ]'
+check "codex: meta.turn_model has it" '[ "$(jq -r .turn_model.model "$DD/$cmid/meta.json")" = gpt-test ]'
+printf '{"timestamp":"2000-01-01T00:00:00.000Z","type":"turn_context","payload":{"model":"gpt-old"}}\n' \
+  >"$CXS/rollout-2026-12-17T10-00-00-01a2771f-5993-75b3-ace7-616e0f506fd2.jsonl"
+reset
+disp --id "$cmid" --wait -- more
+check "codex: a context line from before the turn is not this turn's" '[ "$(jq -r "select(.type==\"turn_end\").model // \"none\"" "$DD/$cmid/turns.jsonl" | tail -1)" = none ]'
+rm -rf "$H/.codex/sessions"
 reset
 disp --id "$cmid" --model m2 --wait more
 check "--id --model m2 runs codex with -m m2 before resume" '[ "$(jq -c ".argv[3:7]" "$STUB_LOG")" = "[\"-m\",\"m2\",\"resume\",\"01a2771f-5993-75b3-ace7-616e0f506fd2\"]" ]'

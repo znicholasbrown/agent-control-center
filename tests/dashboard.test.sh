@@ -137,6 +137,10 @@ printf '{"dispatch_id":"%s","agent":"claude","model":null,"task":"p/u","cwd":"/x
 touch "$C/.state/dispatch/$DID3/isolated"
 cat >"$C/bin/acc" <<'STUB'
 #!/usr/bin/env bash
+# A last argument "-" means the text comes on stdin: log the text in its place,
+# and the raw last argument in acc.raw, so a test can see the text was not an argument.
+printf '%s\n' "${!#}" >>"$(dirname "$0")/../acc.raw"
+if [ "${!#}" = "-" ]; then text="$(cat)"; set -- "${@:1:$(($# - 1))}" "$text"; fi
 printf '%s\n' "$*" >>"$(dirname "$0")/../acc.args"
 C="$(cd "$(dirname "$0")/.." && pwd)"
 CID=dddddddd-0000-0000-0000-000000000001
@@ -158,7 +162,7 @@ case "$1 $2" in
     printf '{"type":"user","text":"go","at":"2026-12-15T09:01:01Z"}\n' >"$C/.state/dispatch/$D/turns.jsonl"
     echo "$D"; exit 0 ;;
   "chat attach") [ "$4" = "p/bad" ] && { echo "acc: no such task: p/bad" >&2; exit 2; }; exit 0 ;;
-  "chat detach"|"chat rename") exit 0 ;;
+  "chat detach"|"chat rename"|"chat archive"|"chat unarchive") exit 0 ;;
   "chat rm") [ "$3" = "dddddddd-0000-0000-0000-0000000000bb" ] && { echo "acc: a turn is running in this chat; stop it first" >&2; exit 2; }; exit 0 ;;
 esac
 case " $* " in
@@ -236,6 +240,12 @@ check "state: the session names its chat" "$(curl -s "http://127.0.0.1:$PORT/api
 code="$(post "$TOKEN" /api/chat/send '{"id":"'"$CID"'","agent":"codex","message":"more"}')"
 check "chat send passes the options" "$code" 200
 check "chat send args"             "$(tail -1 "$C/acc.args")" "chat send $CID --agent codex -- more"
+# A long text with slashes and quotes goes on stdin whole, never as an argument (acc.ts argText).
+long="$(printf 'show/hide "q" %.0s' $(seq 1 150))"
+code="$(post "$TOKEN" /api/chat/send "$(jq -nc --arg id "$CID" --arg m "$long" '{id: $id, agent: "claude", message: $m}')")"
+check "chat send: long text answers 200" "$code" 200
+check "chat send: long text arrives whole" "$(tail -1 "$C/acc.args")" "chat send $CID --agent claude -- $long"
+check "chat send: the text is not an argument" "$(tail -1 "$C/acc.raw")" "-"
 check "chat send: bad id is 400"   "$(post "$TOKEN" /api/chat/send '{"id":"nope","agent":"claude","message":"x"}')" 400
 code="$(post "$TOKEN" /api/chat/attach '{"id":"'"$CID"'","task":"p/t"}')"
 check "chat attach answers 200" "$code" 200
@@ -253,6 +263,11 @@ check "chat rename answers 200" "$code" 200
 check "chat rename args"           "$(tail -1 "$C/acc.args")" "chat rename $CID -- -Fix it"
 code="$(post "$TOKEN" /api/chat/rename '{"id":"'"$CID"'","title":" "}')"
 check "chat rename: empty title is 400" "$code" 400
+check "chat archive answers 200"   "$(post "$TOKEN" /api/chat/archive '{"id":"'"$CID"'","archived":true}')" 200
+check "chat archive args"           "$(tail -1 "$C/acc.args")" "chat archive $CID"
+check "chat unarchive answers 200" "$(post "$TOKEN" /api/chat/archive '{"id":"'"$CID"'","archived":false}')" 200
+check "chat unarchive args"         "$(tail -1 "$C/acc.args")" "chat unarchive $CID"
+check "chat archive: no flag is 400" "$(post "$TOKEN" /api/chat/archive '{"id":"'"$CID"'"}')" 400
 code="$(post "$TOKEN" /api/chat/delete '{"id":"dddddddd-0000-0000-0000-0000000000aa"}')"
 check "chat delete answers 200" "$code" 200
 check "chat delete args"           "$(tail -1 "$C/acc.args")" "chat rm dddddddd-0000-0000-0000-0000000000aa"
@@ -281,6 +296,30 @@ check "GET file: a symlink out is 400" "$(get "${FQ}projects/p/notes/link.md")" 
 check "GET file: over 1 MiB is 413" "$(get "${FQ}projects/p/notes/big.md")" 413
 check "GET file: binary is 415"   "$(get "${FQ}projects/p/notes/bin.md")" 415
 check "GET file: bad chat id is 400" "$(get "/api/file?chat=nope&path=projects/p/notes/n.md")" 400
+# Text in another encoding reads, read only; an image and any other file come raw.
+printf 'caf\351\n' >"$C/projects/p/notes/latin.txt"
+printf '\377\376h\000i\000' >"$C/projects/p/notes/u16.txt"
+printf '\211PNG\r\n\032\n' >"$C/projects/p/notes/pic.png"
+printf '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>' >"$C/projects/p/notes/x.svg"
+check "GET file: Latin-1 text reads" "$(get "${FQ}projects/p/notes/latin.txt")" 200
+check "GET file: Latin-1 text and encoding" "$(jq -c '[.text, .encoding]' "$TMP/resp")" '["café\n","windows-1252"]'
+get "${FQ}projects/p/notes/u16.txt" >/dev/null
+check "GET file: UTF-16 with a BOM" "$(jq -c '[.text, .encoding]' "$TMP/resp")" '["hi","utf-16le"]'
+get "${FQ}projects/p/notes/n.md" >/dev/null
+check "GET file: UTF-8 says so" "$(jq -r .encoding "$TMP/resp")" "utf-8"
+rawh() { curl -s -D - -o "$TMP/raw" "http://127.0.0.1:$PORT/api/file/raw?chat=$CID&path=$1" | tr -d '\r'; }
+h="$(rawh projects/p/notes/pic.png)"
+check "GET raw: an image shows inline" "$(grep -i '^content-type:' <<<"$h") | $(grep -ci '^content-disposition: inline' <<<"$h")" "Content-Type: image/png | 1"
+check "GET raw: the bytes" "$(cmp -s "$TMP/raw" "$C/projects/p/notes/pic.png" && echo same)" "same"
+h="$(rawh projects/p/notes/x.svg)"
+check "GET raw: an SVG is sandboxed" "$(grep -i '^content-security-policy:' <<<"$h" | grep -c 'sandbox; default-src')" 1
+h="$(rawh projects/p/notes/bin.md)"
+check "GET raw: other files download" "$(grep -i '^content-type:' <<<"$h") | $(grep -ci '^content-disposition: attachment' <<<"$h")" "Content-Type: application/octet-stream | 1"
+check "GET raw: outside the project is 400" "$(get "/api/file/raw?chat=$CID&path=projects/q/s.md")" 400
+check "GET raw: a symlink out is 400" "$(get "/api/file/raw?chat=$CID&path=projects/p/notes/link.md")" 400
+LM="$(node -e 'console.log(require("fs").statSync(process.argv[1]).mtimeMs)' "$C/projects/p/notes/latin.txt")"
+check "save: a file that is not UTF-8 is 415" "$(post "$TOKEN" /api/file/save "{\"chat\":\"$CID\",\"path\":\"projects/p/notes/latin.txt\",\"text\":\"x\",\"mtime\":$LM}")" 415
+check "save: the file stays as it was" "$(printf 'caf\351\n' | cmp -s - "$C/projects/p/notes/latin.txt" && echo same)" "same"
 check "GET file: unknown chat is 404" "$(get "/api/file?chat=dddddddd-0000-0000-0000-0000000000ff&path=projects/p/notes/n.md")" 404
 check "GET chat files: answers 200" "$(get "/api/chat/files?id=$CID")" 200
 check "GET chat files: docs"      "$(jq -c '[.docs[0], .docs[-1], (.recent | length), (.worktrees | length)]' "$TMP/resp")" '["projects/p/handoffs/t.md","projects/p/PROJECT.md",0,0]'
@@ -326,6 +365,24 @@ for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$PORT/api/state"
 TOKEN="$(curl -s "http://127.0.0.1:$PORT/" | sed -n 's/.*name="cc-token" content="\([^"]*\)".*/\1/p')"
 check "page attach in an agent's env answers 200" "$(post "$TOKEN" /api/chat/attach '{"id":"'"$CID2"'","task":"p/t"}')" 200
 check "page attach is by the user" "$(jq -c '[.events[] | [.type, .task, .by]]' "$C2/.state/chat/$CID2/meta.json")" '[["attach","p/t","user"]]'
+kill "$srv"; wait "$srv" 2>/dev/null
+
+# the server runs the acc of its own checkout against the center it serves. The
+# center's bin/acc can be older code (main, while the server runs a branch) that
+# does not read text from stdin; it must not run. Here it writes a marker.
+C5="$TMP/center5"
+mkdir -p "$C5/bin" "$C5/projects/p/handoffs"
+printf '#!/usr/bin/env bash\ntouch "$(dirname "$0")/../ran-center-acc"\n' >"$C5/bin/acc"; chmod +x "$C5/bin/acc"
+echo "name=sandbox5" >"$C5/.control-center"
+printf -- '---\nslug: p\n---\n' >"$C5/projects/p/PROJECT.md"
+CID5="$(ACC_CENTER_ROOT="$C5" "$C2/bin/acc" chat new p)"
+node "$C2/dashboard/server/main.ts" --root "$C5" --port "$PORT" --no-network >"$TMP/c5.log" 2>&1 &
+srv=$!
+for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$PORT/api/state" && break; sleep 0.2; done
+TOKEN="$(curl -s "http://127.0.0.1:$PORT/" | sed -n 's/.*name="cc-token" content="\([^"]*\)".*/\1/p')"
+check "own acc: rename answers 200" "$(post "$TOKEN" /api/chat/rename '{"id":"'"$CID5"'","title":"Fix the slash / bug"}')" 200
+check "own acc: the title arrives, not a dash" "$(jq -r .title "$C5/.state/chat/$CID5/meta.json")" "Fix the slash / bug"
+check "own acc: the center's acc did not run" "$([ -e "$C5/ran-center-acc" ] && echo ran || echo no)" no
 kill "$srv"; wait "$srv" 2>/dev/null
 
 [ "$fail" = 0 ] && echo "PASS" || { echo "FAIL"; exit 1; }

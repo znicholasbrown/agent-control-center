@@ -1,13 +1,12 @@
 <script setup lang="ts">
 // The chat panel's Context tab: the attached tasks (each with its status and
 // who attached it; Attach task adds one of the project's active tasks, the
-// row menu detaches), the chat's own sessions (state, harness, tokens, and
-// the notes switch), the other live sessions on those tasks or their
+// row menu detaches), the chat's own sessions (state, harness, and tokens
+// as icons with counts), the other live sessions on those tasks or their
 // worktrees, and the tasks' worktrees with their changed files.
 import { computed, ref } from "vue"
 import { RouterLink } from "vue-router"
-import { Info, Unlink } from "@lucide/vue"
-import { Switch } from "@/components/ui/switch"
+import { ArrowDown, ArrowUp, DatabaseZap, Unlink } from "@lucide/vue"
 import AttachTaskButton from "./AttachTaskButton.vue"
 import IconTip from "./IconTip.vue"
 import RowMenu, { type MenuItem } from "./RowMenu.vue"
@@ -17,7 +16,6 @@ import { sessionTitle } from "@/lib/sessions"
 import { sessions, taskById, worktreeById } from "@/lib/store"
 import { itemTo, open } from "@/lib/ui"
 import { agentLabel, findSession, relatedSessions, sessionTokens } from "@/lib/chat"
-import { setIsolated } from "@/lib/dispatch"
 import { attachTask, detachTask } from "@/lib/chats"
 import type { ChatLog } from "@/lib/types"
 
@@ -52,21 +50,12 @@ const own = computed(() => props.log.sessions.map((x) => ({ log: x, row: findSes
 const stateOf = (o: (typeof own.value)[number]) =>
   o.log.running ? SESSION.working : o.row ? SESSION[o.row.state] : SESSION.idle
 const count = (n: number) => n.toLocaleString()
-const NOTES_TIP = "Each message to this session lists the turns that other sessions in this chat ran or ended since its last message."
-const isolating = ref(new Set<string>())
-async function setNotes(did: string, on: boolean) {
-  isolating.value = new Set(isolating.value).add(did)
-  try {
-    await setIsolated(did, !on)
-    emit("changed")
-  } catch (e) {
-    emit("error", (e as Error).message)
-  } finally {
-    const n = new Set(isolating.value)
-    n.delete(did)
-    isolating.value = n
-  }
-}
+// Each token count: its icon and the words for its tooltip.
+const TOKENS = [
+  { key: "input", icon: ArrowUp, label: "input tokens" },
+  { key: "output", icon: ArrowDown, label: "output tokens" },
+  { key: "cache_read", icon: DatabaseZap, label: "cache read tokens" },
+] as const
 
 const worktrees = computed(() => attached.value
   .map((a) => (a.row?.worktree_id ? worktreeById.value.get(a.row.worktree_id) : undefined))
@@ -110,15 +99,9 @@ const related = computed(() => relatedSessions(
             <span v-else class="font-medium">{{ agentLabel(o.log.meta.agent) }}</span>
             <span class="text-muted-foreground">{{ stateOf(o).label }}</span>
           </div>
-          <p class="pl-4 text-xs text-muted-foreground tabular-nums">
-            {{ count(sessionTokens(o.log.items).input) }} input, {{ count(sessionTokens(o.log.items).output) }} output, {{ count(sessionTokens(o.log.items).cache_read) }} cache read tokens
+          <p class="flex flex-wrap gap-x-3 gap-y-1 pl-4 text-xs text-muted-foreground tabular-nums">
+            <IconTip v-for="t in TOKENS" :key="t.key" :icon="t.icon" :label="`${count(sessionTokens(o.log.items)[t.key])} ${t.label}`">{{ count(sessionTokens(o.log.items)[t.key]) }}</IconTip>
           </p>
-          <div class="flex items-center gap-2 pl-4">
-            <Switch :id="`notes-${o.log.meta.dispatch_id}`" :model-value="!o.log.meta.isolated" :disabled="isolating.has(o.log.meta.dispatch_id)"
-              @update:model-value="(v: boolean) => setNotes(o.log.meta.dispatch_id, v)" />
-            <label :for="`notes-${o.log.meta.dispatch_id}`" class="text-xs">Notes about other sessions</label>
-            <IconTip :icon="Info" :label="NOTES_TIP" icon-class="size-3.5 text-muted-foreground" />
-          </div>
         </li>
       </ul>
       <template v-if="related.length">
