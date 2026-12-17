@@ -180,7 +180,7 @@ const running = computed(() => props.sessions
             <div v-if="m.who === 'agent'" class="prose-handoff text-sm [overflow-wrap:anywhere]" v-html="html(m.text)" />
             <p v-else class="text-sm leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">{{ m.text }}</p>
             <ul v-if="m.images?.length" class="mt-2 flex flex-wrap gap-2" aria-label="Pasted images">
-              <li v-for="i in m.images" :key="i.n" class="relative">
+              <li v-for="(i, k) in m.images" :key="k" class="relative">
                 <a :href="imageUrl(i.name)" target="_blank" rel="noopener" class="block size-16 overflow-hidden rounded-md border bg-background outline-none focus-visible:ring-2 focus-visible:ring-ring">
                   <img :src="imageUrl(i.name)" :alt="`Image #${i.n}`" class="size-full object-cover" loading="lazy" />
                 </a>
@@ -188,7 +188,7 @@ const running = computed(() => props.sessions
               </li>
             </ul>
             <ul v-if="m.files?.length" class="mt-2 flex flex-wrap gap-2" aria-label="Attached files">
-              <li v-for="f in m.files" :key="f.n">
+              <li v-for="(f, k) in m.files" :key="k">
                 <component :is="f.upload ? 'a' : 'button'" v-bind="f.upload ? { href: uploadUrl(f.upload), download: fileName(f.path) } : { type: 'button' }"
                   :title="f.path" :disabled="!f.upload && !projectPathOf(f.path, project)"
                   class="flex h-9 max-w-60 items-center gap-2 rounded-md border bg-background px-2 text-left text-xs outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default"

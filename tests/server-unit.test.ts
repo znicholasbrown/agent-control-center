@@ -1390,6 +1390,20 @@ test("fileDiff shows a file's changes against the last commit", () => {
   assert.equal(fileDiff(root, "demo", "projects/other/secret.md"), null, "outside the project");
 });
 
+test("joinQueued numbers each message's attachments after the ones before and lists every line at the end", async () => {
+  const { joinQueued } = await import("../dashboard/server/dispatch.ts");
+  assert.equal(joinQueued(["plain"]), "plain");
+  assert.equal(joinQueued(["a", "b"]), "a\n\nb");
+  assert.equal(
+    joinQueued([
+      "see [Image #1] and [File #2]\n\n[Image #1]: /i/1.png\n[File #2]: /f/a.md",
+      "no files",
+      "then [Image #1]\n\n[Image #1]: /i/2.png",
+    ]),
+    "see [Image #1] and [File #2]\n\nno files\n\nthen [Image #3]\n\n[Image #1]: /i/1.png\n[File #2]: /f/a.md\n[Image #3]: /i/2.png",
+  );
+});
+
 test("claude parser reports the model of the turn", () => {
   const h = HARNESSES.claude;
   assert.equal(h.parseLine(fixtureLines("claude-turn.jsonl")[0]).model, "claude-opus-5-5");

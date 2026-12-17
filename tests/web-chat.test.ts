@@ -421,3 +421,11 @@ test("parseDiff numbers each line in the old and the new file", () => {
     ["ctx", "a", 2, 2], ["del", "b", 3, null], ["add", "c", null, 3], ["ctx", "d", 4, 4],
   ]);
 });
+
+test("splitAttachments finds attachment lines after each part of messages that ran together", async () => {
+  const { splitAttachments } = await import("../dashboard/web-src/src/lib/chat.ts")
+  const h = "a".repeat(64)
+  const r = splitAttachments(`one [Image #1]\n\n[Image #1]: /x/chat-images/${h}.png\n\ntwo [Image #1]\n\n[Image #1]: /x/chat-images/${"b".repeat(64)}.png`)
+  assert.equal(r.text, "one [Image #1]\n\ntwo [Image #1]")
+  assert.deepEqual(r.images.map((i) => i.name), [`${h}.png`, `${"b".repeat(64)}.png`])
+})

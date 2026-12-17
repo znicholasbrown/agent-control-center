@@ -431,12 +431,40 @@ export function clearQueue(root: string, id: string): QueuedMessage[] {
  * with the model of the newest one; the lock stays. With none, it releases the
  * lock and returns null.
  */
+// An attachment line that the server puts at the end of a message (chat-images.ts withAttachments).
+const ATTACHMENT_LINE = /^\[(Image|File) #(\d+)\]: .+$/;
+
+/**
+ * Queued messages as one message for one turn. Each message numbers its own
+ * attachments from 1 and lists them at its end, so each message's numbers
+ * move up past the ones before it, and every attachment line goes to the
+ * end: the agent gets one list, as for a single message.
+ */
+export function joinQueued(messages: string[]): string {
+  const texts: string[] = [];
+  const lines: string[] = [];
+  let offset = 0;
+  for (const m of messages) {
+    const all = m.split("\n");
+    let end = all.length;
+    while (end > 0 && ATTACHMENT_LINE.test(all[end - 1])) end--;
+    const own = all.slice(end);
+    const max = Math.max(0, ...own.map((l) => Number(ATTACHMENT_LINE.exec(l)![2])));
+    const shift = (t: string) => t.replace(/\[(Image|File) #(\d+)\]/g, (_, k: string, n: string) => `[${k} #${Number(n) + offset}]`);
+    texts.push(shift(all.slice(0, end).join("\n").replace(/\s+$/, "")));
+    lines.push(...own.map(shift));
+    offset += max;
+  }
+  const text = texts.filter((t) => t.trim()).join("\n\n");
+  return lines.length ? `${text}\n\n${lines.join("\n")}` : text;
+}
+
 export function finishTurn(root: string, id: string, pid: number): { message: string; model: string | null } | null {
   return withGuard(dispatchDir(root, id), `dispatch ${id}`, () => {
     const queue = readQueueFile(root, id);
     if (queue.length) {
       writeQueueFile(root, id, []);
-      return { message: queue.map((q) => q.message).join("\n\n"), model: queue[queue.length - 1].model };
+      return { message: joinQueued(queue.map((q) => q.message)), model: queue[queue.length - 1].model };
     }
     releaseLock(root, id, pid);
     return null;

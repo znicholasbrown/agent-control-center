@@ -331,20 +331,20 @@ export interface SentFile { n: number; path: string; upload: string | null }
  * "[File #n]: <path>" line each).
  */
 export function splitAttachments(text: string): { text: string; images: { n: number; name: string }[]; files: SentFile[] } {
-  const lines = text.split("\n")
   const images: { n: number; name: string }[] = []
   const files: SentFile[] = []
-  while (lines.length) {
-    const last = lines[lines.length - 1]
-    const m = IMAGE_LINE.exec(last)
-    const f = m ? null : FILE_LINE.exec(last)
-    if (m) images.unshift({ n: Number(m[1]), name: m[3] })
-    else if (f) files.unshift({ n: Number(f[1]), path: f[2], upload: UPLOAD.exec(f[2])?.[1] ?? null })
-    else break
-    lines.pop()
-  }
+  // Attachment lines go at the end of a message. Messages that ran together as
+  // one turn before the runner gathered their lines (2026-12-17) have them
+  // after each part, so a line counts wherever it is.
+  const kept = text.split("\n").filter((line) => {
+    const m = IMAGE_LINE.exec(line)
+    const f = m ? null : FILE_LINE.exec(line)
+    if (m) images.push({ n: Number(m[1]), name: m[3] })
+    else if (f) files.push({ n: Number(f[1]), path: f[2], upload: UPLOAD.exec(f[2])?.[1] ?? null })
+    return !m && !f
+  })
   if (!images.length && !files.length) return { text, images, files }
-  return { text: lines.join("\n").replace(/\s+$/, ""), images, files }
+  return { text: kept.join("\n").replace(/\n{3,}/g, "\n\n").replace(/\s+$/, ""), images, files }
 }
 
 /** A file on this machine as a center-relative project path (projects/<project>/...), or null when it is not in the project. */
