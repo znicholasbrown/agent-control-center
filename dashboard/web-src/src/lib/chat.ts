@@ -1,7 +1,7 @@
 // The dispatch chat's items grouped into turns: each user message starts a
 // turn, and the tool lines, agent text, and end that follow belong to it.
 // Pure, so the unit tests import it without the page (tests/web-chat.test.ts).
-import type { ChatEvent, ChatItem, Tokens } from "./types"
+import type { ChatEvent, ChatItem, Task, Tokens } from "./types"
 
 export const STALE_ERROR = "The turn stopped without finishing"
 
@@ -363,4 +363,18 @@ export function splitWork(work: WorkItem[]): { work: WorkItem[]; reply: string |
   for (let i = work.length - 1; i >= 0; i--) if (work[i].kind === "text") { last = i; break }
   if (last < 0) return { work, reply: null }
   return { work: work.filter((_, i) => i !== last), reply: (work[last] as { text: string }).text }
+}
+
+// The Attach task list's groups, in this order: a chat can pick up active,
+// paused, and needs-cleanup work; finished tasks stay out.
+const ATTACH_GROUPS = [["inflight", "Active"], ["paused", "Paused"], ["dangling", "Needs cleanup"]] as const
+export type AttachGroup = { title: (typeof ATTACH_GROUPS)[number][1]; tasks: Task[] }
+
+/** The project's tasks a chat can attach, by group, newest activity first; attached ones are left out. */
+export function attachGroups(tasks: Task[], project: string, attached: string[]): AttachGroup[] {
+  const mine = tasks.filter((t) => t.project === project && t.task && !attached.includes(t.id))
+  const newest = (a: Task, b: Task) => (b.last_activity ?? "").localeCompare(a.last_activity ?? "") || a.id.localeCompare(b.id)
+  return ATTACH_GROUPS
+    .map(([bucket, title]) => ({ title, tasks: mine.filter((t) => t.bucket === bucket).sort(newest) }))
+    .filter((g) => g.tasks.length)
 }

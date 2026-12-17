@@ -391,3 +391,21 @@ test("fileKind and splitMatch", () => {
   assert.deepEqual(splitMatch("a.ts", "zz"), ["a.ts", "", ""]);
   assert.deepEqual(splitMatch("a.ts", ""), ["a.ts", "", ""]);
 });
+
+test("attachGroups lists Active, Paused, and Needs cleanup tasks of the project, newest first", async () => {
+  const { attachGroups } = await import("../dashboard/web-src/src/lib/chat.ts");
+  const t = (id: string, bucket: string, last: string, task: string | null = id.split("/")[1]) =>
+    ({ id, project: id.split("/")[0], task, bucket, last_activity: last }) as any;
+  const tasks = [
+    t("demo/p1", "paused", "2026-12-01"), t("demo/a1", "inflight", "2026-12-02"), t("demo/a2", "inflight", "2026-12-05"),
+    t("demo/s1", "dangling", "2026-10-01"), t("demo/f1", "archived", "2026-12-10"), t("other/a9", "inflight", "2026-12-09"),
+    t("demo/att", "inflight", "2026-12-11"), t("demo/orphan", "dangling", "2026-12-11", null),
+  ];
+  const groups = attachGroups(tasks, "demo", ["demo/att"]);
+  assert.deepEqual(groups.map((g) => [g.title, g.tasks.map((x) => x.id)]), [
+    ["Active", ["demo/a2", "demo/a1"]],
+    ["Paused", ["demo/p1"]],
+    ["Needs cleanup", ["demo/s1"]],
+  ]);
+  assert.deepEqual(attachGroups(tasks, "demo", ["demo/p1"]).map((g) => g.title), ["Active", "Needs cleanup"]);
+});
