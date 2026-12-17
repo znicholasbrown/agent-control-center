@@ -362,4 +362,22 @@ check "page attach in an agent's env answers 200" "$(post "$TOKEN" /api/chat/att
 check "page attach is by the user" "$(jq -c '[.events[] | [.type, .task, .by]]' "$C2/.state/chat/$CID2/meta.json")" '[["attach","p/t","user"]]'
 kill "$srv"; wait "$srv" 2>/dev/null
 
+# the server runs the acc of its own checkout against the center it serves. The
+# center's bin/acc can be older code (main, while the server runs a branch) that
+# does not read text from stdin; it must not run. Here it writes a marker.
+C5="$TMP/center5"
+mkdir -p "$C5/bin" "$C5/projects/p/handoffs"
+printf '#!/usr/bin/env bash\ntouch "$(dirname "$0")/../ran-center-acc"\n' >"$C5/bin/acc"; chmod +x "$C5/bin/acc"
+echo "name=sandbox5" >"$C5/.control-center"
+printf -- '---\nslug: p\n---\n' >"$C5/projects/p/PROJECT.md"
+CID5="$(ACC_CENTER_ROOT="$C5" "$C2/bin/acc" chat new p)"
+node "$C2/dashboard/server/main.ts" --root "$C5" --port "$PORT" --no-network >"$TMP/c5.log" 2>&1 &
+srv=$!
+for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$PORT/api/state" && break; sleep 0.2; done
+TOKEN="$(curl -s "http://127.0.0.1:$PORT/" | sed -n 's/.*name="cc-token" content="\([^"]*\)".*/\1/p')"
+check "own acc: rename answers 200" "$(post "$TOKEN" /api/chat/rename '{"id":"'"$CID5"'","title":"Fix the slash / bug"}')" 200
+check "own acc: the title arrives, not a dash" "$(jq -r .title "$C5/.state/chat/$CID5/meta.json")" "Fix the slash / bug"
+check "own acc: the center's acc did not run" "$([ -e "$C5/ran-center-acc" ] && echo ran || echo no)" no
+kill "$srv"; wait "$srv" 2>/dev/null
+
 [ "$fail" = 0 ] && echo "PASS" || { echo "FAIL"; exit 1; }

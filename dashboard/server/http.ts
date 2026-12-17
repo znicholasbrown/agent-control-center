@@ -29,8 +29,11 @@ import { IMAGE_MAX, imageDir, imageFile, saveImage, saveUpload, uploadFile, with
 import { chatWorktrees, decodeText, fileDiff, imageType, projectDocs, recentFiles, resolveChatPath, resolveProjectPath, searchFiles } from "./chat-files.ts";
 import { harnessModels } from "./models.ts";
 import { chatDispatches, dequeue, dispatchDir, isIsolated, lockState, readItems, readMeta, readQueue } from "./dispatch.ts";
+import { fileURLToPath } from "node:url";
 import { ValueError, asciiJson, isFile, iso, now, pyStr, truthy } from "./util.ts";
 
+// bin/acc of the checkout this server runs from (dashboard/server -> ../../bin/acc).
+const ACC_BIN = fileURLToPath(new URL("../../bin/acc", import.meta.url));
 const HTML = "text/html; charset=utf-8";
 // connect-src: the page's live-reload socket runs on the server's own port.
 const CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data: blob:;"
@@ -694,13 +697,16 @@ export function makeServer(state: State, token: string,
     // `onError` adds fields to an error answer (the chat id of a chat whose first send failed).
     // Page actions are the user's. The server may have started inside an agent's turn,
     // so drop the variables that make acc record that agent as the actor.
-    const { ACC_AGENT: _a, ACC_CHAT: _c, ACC_TASK: _t, ...pageEnv } = process.env;
+    // Run the acc of this server's own checkout against the served center. The center's
+    // bin/acc can run other code (another branch), and the two must agree on arguments.
+    const { ACC_AGENT: _a, ACC_CHAT: _c, ACC_TASK: _t, ...rest } = process.env;
+    const pageEnv = { ...rest, ACC_CENTER_ROOT: state.center.root };
     // input goes to the command's stdin. Text the user wrote goes that way, with "-" in
     // its place in args, never on the command line: some endpoint security tools
     // kill a node process whose command line holds a long text (acc.ts argText).
     const accCmd = (prefix: string, badCode: number, kind: string, target: string, args: string[],
       answer: (out: string) => object, onExit1?: object, onError: object = {}, input = "") => {
-      const bin = path.join(state.center.root, "bin", "acc");
+      const bin = ACC_BIN;
       return new Promise<void>((resolve) => {
         const child = execFile(bin, [prefix, ...args], { timeout: 15000, encoding: "utf8", env: pageEnv }, (err, stdout, stderr) => {
           const line = String(stderr).trim().split("\n").filter(Boolean).pop() ?? "";
@@ -790,7 +796,7 @@ export function makeServer(state: State, token: string,
       const full = messageWithImages(project);
       if ("error" in full) return send(res, 400, { error: full.error });
       const created = await new Promise<{ id: string } | { code: number; error: string }>((resolve) => {
-        const bin = path.join(state.center.root, "bin", "acc");
+        const bin = ACC_BIN;
         execFile(bin, ["chat", "new", project, ...tasks.flatMap((t: string) => ["--task", t])],
           { timeout: 15000, encoding: "utf8", env: pageEnv }, (err, stdout, stderr) => {
             if (!err) return resolve({ id: String(stdout).trim() });
