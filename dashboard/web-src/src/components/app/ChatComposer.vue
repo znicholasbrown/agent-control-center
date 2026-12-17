@@ -35,9 +35,10 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import FileIcon from "./files/FileIcon.vue"
 import FileSearch from "./files/FileSearch.vue"
 import ModelPicker from "./ModelPicker.vue"
-import { AGENTS, agentLabel, attachmentRefs, dropRef, insertRef, modelSuggestions, projectPathOf, refSpans, splitAttachments, lastSent, type SessionLog } from "@/lib/chat"
+import { AGENTS, agentLabel, attachmentRefs, dropRef, insertRef, modelSuggestions, projectPathOf, refSpans, splitAttachments, lastSent, taskChat, type SessionLog } from "@/lib/chat"
 import { imageUrl, uploadAttachment, type Attachments } from "@/lib/chats"
 import { readDraft, writeDraft } from "@/lib/drafts"
+import { noteModels, recentModels } from "@/lib/recent-models"
 import { fileName, folderOf, locate } from "@/lib/files"
 
 const props = withDefaults(defineProps<{
@@ -77,6 +78,10 @@ const model = computed({
   set: (m: string) => { pickedModel.value = m },
 })
 const used = computed(() => Object.fromEntries(AGENTS.map((a) => [a, modelSuggestions(props.sessions, a)])))
+// The models this chat's turns ran with go into the picker's Recent group (lib/recent-models.ts).
+watch(() => props.sessions, (s) => {
+  noteModels(taskChat(s).flatMap((t) => (t.model ? [{ agent: t.harness, model: t.model, at: t.at }] : [])))
+}, { immediate: true })
 const busy = computed(() => props.runningAgents.includes(agent.value))
 
 // Attachments, in the order they were added. An upload has `name` once it
@@ -426,7 +431,7 @@ const textClass = "px-2 py-1.5 text-sm leading-6 whitespace-pre-wrap [overflow-w
             <FileSearch :chat="chat" :project="project" :open="[]" autofocus @open="pickProjectFile" />
           </PopoverContent>
         </Popover>
-        <ModelPicker v-model:agent="agent" v-model:model="model" :used="used" :disabled="sending" />
+        <ModelPicker v-model:agent="agent" v-model:model="model" :used="used" :recent="recentModels" :disabled="sending" />
         <Tooltip>
           <TooltipTrigger as-child>
             <span class="ml-auto inline-flex" tabindex="-1">

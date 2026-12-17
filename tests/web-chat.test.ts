@@ -454,3 +454,17 @@ test("splitAttachments finds attachment lines after each part of messages that r
   assert.equal(r.text, "one [Image #1]\n\ntwo [Image #1]")
   assert.deepEqual(r.images.map((i) => i.name), [`${h}.png`, `${"b".repeat(64)}.png`])
 })
+
+test("mergeRecent keeps each harness and model once, newest first, at most max", async () => {
+  const { mergeRecent } = await import("../dashboard/web-src/src/lib/recent-models.ts");
+  const list = [{ agent: "claude", model: "claude-opus-5-5", at: "2026-12-17T10:00:00Z" }];
+  const seen = [
+    { agent: "codex", model: "gpt-6.2-sol", at: "2026-12-17T11:00:00Z" },
+    { agent: "claude", model: "claude-opus-5-5", at: "2026-12-17T12:00:00Z" },
+    { agent: "claude", model: "", at: "2026-12-17T13:00:00Z" },
+    { agent: "codex", model: "gpt-6.1-terra", at: "2026-12-17T09:00:00Z" },
+  ];
+  assert.deepEqual(mergeRecent(list, seen).map((r) => `${r.agent}:${r.model}@${r.at.slice(11, 13)}`),
+    ["claude:claude-opus-5-5@12", "codex:gpt-6.2-sol@11", "codex:gpt-6.1-terra@09"]);
+  assert.equal(mergeRecent(list, seen, 2).length, 2);
+});
