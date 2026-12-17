@@ -291,6 +291,30 @@ check "GET file: a symlink out is 400" "$(get "${FQ}projects/p/notes/link.md")" 
 check "GET file: over 1 MiB is 413" "$(get "${FQ}projects/p/notes/big.md")" 413
 check "GET file: binary is 415"   "$(get "${FQ}projects/p/notes/bin.md")" 415
 check "GET file: bad chat id is 400" "$(get "/api/file?chat=nope&path=projects/p/notes/n.md")" 400
+# Text in another encoding reads, read only; an image and any other file come raw.
+printf 'caf\351\n' >"$C/projects/p/notes/latin.txt"
+printf '\377\376h\000i\000' >"$C/projects/p/notes/u16.txt"
+printf '\211PNG\r\n\032\n' >"$C/projects/p/notes/pic.png"
+printf '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>' >"$C/projects/p/notes/x.svg"
+check "GET file: Latin-1 text reads" "$(get "${FQ}projects/p/notes/latin.txt")" 200
+check "GET file: Latin-1 text and encoding" "$(jq -c '[.text, .encoding]' "$TMP/resp")" '["café\n","windows-1252"]'
+get "${FQ}projects/p/notes/u16.txt" >/dev/null
+check "GET file: UTF-16 with a BOM" "$(jq -c '[.text, .encoding]' "$TMP/resp")" '["hi","utf-16le"]'
+get "${FQ}projects/p/notes/n.md" >/dev/null
+check "GET file: UTF-8 says so" "$(jq -r .encoding "$TMP/resp")" "utf-8"
+rawh() { curl -s -D - -o "$TMP/raw" "http://127.0.0.1:$PORT/api/file/raw?chat=$CID&path=$1" | tr -d '\r'; }
+h="$(rawh projects/p/notes/pic.png)"
+check "GET raw: an image shows inline" "$(grep -i '^content-type:' <<<"$h") | $(grep -ci '^content-disposition: inline' <<<"$h")" "Content-Type: image/png | 1"
+check "GET raw: the bytes" "$(cmp -s "$TMP/raw" "$C/projects/p/notes/pic.png" && echo same)" "same"
+h="$(rawh projects/p/notes/x.svg)"
+check "GET raw: an SVG is sandboxed" "$(grep -i '^content-security-policy:' <<<"$h" | grep -c 'sandbox; default-src')" 1
+h="$(rawh projects/p/notes/bin.md)"
+check "GET raw: other files download" "$(grep -i '^content-type:' <<<"$h") | $(grep -ci '^content-disposition: attachment' <<<"$h")" "Content-Type: application/octet-stream | 1"
+check "GET raw: outside the project is 400" "$(get "/api/file/raw?chat=$CID&path=projects/q/s.md")" 400
+check "GET raw: a symlink out is 400" "$(get "/api/file/raw?chat=$CID&path=projects/p/notes/link.md")" 400
+LM="$(node -e 'console.log(require("fs").statSync(process.argv[1]).mtimeMs)' "$C/projects/p/notes/latin.txt")"
+check "save: a file that is not UTF-8 is 415" "$(post "$TOKEN" /api/file/save "{\"chat\":\"$CID\",\"path\":\"projects/p/notes/latin.txt\",\"text\":\"x\",\"mtime\":$LM}")" 415
+check "save: the file stays as it was" "$(printf 'caf\351\n' | cmp -s - "$C/projects/p/notes/latin.txt" && echo same)" "same"
 check "GET file: unknown chat is 404" "$(get "/api/file?chat=dddddddd-0000-0000-0000-0000000000ff&path=projects/p/notes/n.md")" 404
 check "GET chat files: answers 200" "$(get "/api/chat/files?id=$CID")" 200
 check "GET chat files: docs"      "$(jq -c '[.docs[0], .docs[-1], (.recent | length), (.worktrees | length)]' "$TMP/resp")" '["projects/p/handoffs/t.md","projects/p/PROJECT.md",0,0]'

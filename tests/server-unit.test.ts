@@ -18,7 +18,7 @@ import {
   attachedTasks, chatDir, createChat, listChats, migrateDispatches, readChat, updateChat,
 } from "../dashboard/server/chat.ts";
 import {
-  chatWorktrees, fileDiff, projectDocs, recentFiles, resolveChatPath, resolveProjectPath, searchFiles,
+  chatWorktrees, decodeText, fileDiff, imageType, projectDocs, recentFiles, resolveChatPath, resolveProjectPath, searchFiles,
 } from "../dashboard/server/chat-files.ts";
 import { chatPrompt, HARNESSES } from "../dashboard/server/harness.ts";
 import { Center } from "../dashboard/server/scan.ts";
@@ -1402,6 +1402,20 @@ test("joinQueued numbers each message's attachments after the ones before and li
     ]),
     "see [Image #1] and [File #2]\n\nno files\n\nthen [Image #3]\n\n[Image #1]: /i/1.png\n[File #2]: /f/a.md\n[Image #3]: /i/2.png",
   );
+});
+
+test("decodeText reads UTF-8, UTF-16 with a BOM, and Windows-1252, and refuses binary", () => {
+  const d = (bytes: number[]) => decodeText(Uint8Array.from(bytes));
+  assert.deepEqual(d([0x68, 0x69]), { text: "hi", encoding: "utf-8" });
+  assert.deepEqual(d([0xef, 0xbb, 0xbf, 0x68]), { text: "h", encoding: "utf-8-bom" });
+  assert.deepEqual(d([0xff, 0xfe, 0x68, 0x00]), { text: "h", encoding: "utf-16le" });
+  assert.deepEqual(d([0xfe, 0xff, 0x00, 0x68]), { text: "h", encoding: "utf-16be" });
+  assert.deepEqual(d([0x63, 0x61, 0x66, 0xe9, 0x80]), { text: "café€", encoding: "windows-1252" });
+  assert.equal(d([0x89, 0x50, 0x00, 0x01]), null, "a NUL byte");
+  assert.equal(d([0x89, 1, 2, 3, 4, 5, 6, 0x50]), null, "mostly control bytes");
+  assert.equal(imageType("a/B.PNG"), "image/png");
+  assert.equal(imageType("x.svg"), "image/svg+xml");
+  assert.equal(imageType("x.pdf"), null);
 });
 
 test("claude parser reports the model of the turn", () => {

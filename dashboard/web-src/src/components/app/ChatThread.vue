@@ -9,7 +9,7 @@
 // files show as chips: a project file opens in the panel, an upload downloads. Under a turn that edited files, a chip for each
 // file in the project; a click asks the page to open it (open-file). `show`
 // filters the turns by harness ("all", or one harness); attach lines always show.
-// A message's pasted images show as thumbnails under it; a click opens one.
+// A message's pasted images show as thumbnails under it; a click opens one in ImageViewer.
 // Links in agent text: a web link opens in a new tab; a file link (lib/markdown.ts
 // fileLinks) asks the server which project file it names, then opens it (open-file).
 import { computed, ref, watch } from "vue"
@@ -17,6 +17,7 @@ import { ChevronDown, ChevronRight, CircleX, FileText, Link2, SendHorizontal, Sq
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import IconTip from "./IconTip.vue"
 import HarnessMark from "./HarnessMark.vue"
+import ImageViewer from "./ImageViewer.vue"
 import WorkingRing from "./WorkingRing.vue"
 import { plural } from "@/lib/format"
 import { elapsed, useSecondClock } from "@/lib/clock"
@@ -82,6 +83,10 @@ const open = ref(new Set<string>())
 const notesOpen = ref(new Set<string>())
 watch(() => props.chatId, () => { open.value = new Set(); notesOpen.value = new Set() })
 const flipped = (set: Set<string>, k: string) => { const n = new Set(set); if (n.has(k)) n.delete(k); else n.add(k); return n }
+// The image the viewer shows, or null.
+const viewed = ref<{ src: string; name: string } | null>(null)
+const viewerOpen = computed({ get: () => !!viewed.value, set: (v: boolean) => { if (!v) viewed.value = null } })
+
 const html = (t: string) => renderMarkdown(t, { fileLinks: true }).html
 
 // The model's name from the harness catalogs, else its id.
@@ -181,9 +186,10 @@ const running = computed(() => props.sessions
             <p v-else class="text-sm leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">{{ m.text }}</p>
             <ul v-if="m.images?.length" class="mt-2 flex flex-wrap gap-2" aria-label="Pasted images">
               <li v-for="(i, k) in m.images" :key="k" class="relative">
-                <a :href="imageUrl(i.name)" target="_blank" rel="noopener" class="block size-16 overflow-hidden rounded-md border bg-background outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                <button type="button" :aria-label="`View Image #${i.n}`" class="block size-16 cursor-zoom-in overflow-hidden rounded-md border bg-background outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  @click="viewed = { src: imageUrl(i.name), name: `Image #${i.n}` }">
                   <img :src="imageUrl(i.name)" :alt="`Image #${i.n}`" class="size-full object-cover" loading="lazy" />
-                </a>
+                </button>
                 <span class="pointer-events-none absolute bottom-0.5 left-0.5 rounded bg-background/85 px-1 font-mono text-[10px] leading-4">#{{ i.n }}</span>
               </li>
             </ul>
@@ -211,6 +217,7 @@ const running = computed(() => props.sessions
         </li>
       </template>
     </ol>
+    <ImageViewer v-if="viewed" v-model:open="viewerOpen" :src="viewed.src" :name="viewed.name" />
     <!-- A working line for each session that runs a turn. -->
     <div v-for="r in running" :key="r.id" class="flex items-center gap-3 rounded-lg border border-state-active-foreground/30 px-3.5 py-2.5 text-sm">
       <WorkingRing class="size-4" />

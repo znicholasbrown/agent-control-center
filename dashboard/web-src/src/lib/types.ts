@@ -163,7 +163,8 @@ export interface ChatFiles {
 }
 
 /** GET /api/file: one text file, with the mtime a save sends back. */
-export interface FileText { path: string; text: string; mtime: number }
+/** encoding: how the server read the bytes (server chat-files.ts decodeText); only "utf-8" can be saved. */
+export interface FileText { path: string; text: string; encoding?: string; mtime: number }
 
 /** One line of the chat list in the snapshot (server scan.ts chats()). */
 export interface ChatSummary {

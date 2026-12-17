@@ -86,6 +86,9 @@ export async function searchChatFiles(id: string, q: string, within?: string): P
   return (await getJSON<{ paths: string[] }>(`/api/chat/search?id=${encodeURIComponent(id)}&q=${encodeURIComponent(q)}${inPart}`)).paths
 }
 
+/** The URL of a project file's bytes: an image shows; any other file downloads (server /api/file/raw). */
+export const rawFileUrl = (chat: string, path: string) => `/api/file/raw?chat=${encodeURIComponent(chat)}&path=${encodeURIComponent(path)}`
+
 export const readFile = (chat: string, path: string) =>
   getJSON<FileText>(`/api/file?chat=${encodeURIComponent(chat)}&path=${encodeURIComponent(path)}`)
 

@@ -26,7 +26,7 @@ import * as summarizer from "./summarizer.ts";
 import * as newProject from "./new-project.ts";
 import { attachedTasks, readChat } from "./chat.ts";
 import { IMAGE_MAX, imageDir, imageFile, saveImage, saveUpload, uploadFile, withAttachments, type FileRef } from "./chat-images.ts";
-import { chatWorktrees, fileDiff, projectDocs, recentFiles, resolveChatPath, resolveProjectPath, searchFiles } from "./chat-files.ts";
+import { chatWorktrees, decodeText, fileDiff, imageType, projectDocs, recentFiles, resolveChatPath, resolveProjectPath, searchFiles } from "./chat-files.ts";
 import { harnessModels } from "./models.ts";
 import { chatDispatches, dequeue, dispatchDir, isIsolated, lockState, readItems, readMeta, readQueue } from "./dispatch.ts";
 import { ValueError, asciiJson, isFile, iso, now, pyStr, truthy } from "./util.ts";
@@ -41,6 +41,8 @@ const ICON_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; 
 const CHAT_ID = /^[0-9a-f-]{36}$/;
 const TASK_ID = /^([a-z0-9][a-z0-9._-]*)\/([A-Za-z0-9][A-Za-z0-9._-]*)$/;
 const FILE_MAX = 1 << 20;
+// The largest file /api/file/raw sends (images and downloads).
+const RAW_MAX = 50 << 20;
 // A save carries the text as JSON, which can be several times its byte size.
 const SAVE_BODY_MAX = 8 << 20;
 // A pasted image comes as base64 in JSON: 4/3 of its size, plus a little.
@@ -539,14 +541,39 @@ export function makeServer(state: State, token: string,
       } catch {
         return send(res, 404, { error: "no such file" });
       }
-      let text: string;
+      // Text in another encoding opens too (decodeText); the page opens it read only.
+      const decoded = decodeText(buf);
+      if (!decoded) return send(res, 415, { error: "not a text file" });
+      return send(res, 200, { path: rel, text: decoded.text, encoding: decoded.encoding, mtime });
+    }
+    if (p === "/api/file/raw") {
+      // One file of the chat's project as its bytes: an image shows in the page; any other file downloads.
+      const params = new URLSearchParams(query);
+      const id = params.get("chat") ?? "";
+      if (!CHAT_ID.test(id)) return send(res, 400, { error: "bad chat id" });
+      const chat = readChat(state.center.root, id);
+      if (!chat) return send(res, 404, { error: "no such chat" });
+      const rel = params.get("path") ?? "";
+      const real = resolveProjectPath(state.center.root, chat.project, rel, false);
+      if (!real) return send(res, 400, { error: "not a file in this project" });
+      let st: fs.Stats;
       try {
-        if (buf.includes(0)) throw new Error("NUL");
-        text = new TextDecoder("utf-8", { fatal: true }).decode(buf);
+        st = fs.statSync(real);
       } catch {
-        return send(res, 415, { error: "not a UTF-8 text file" });
+        return send(res, 404, { error: "no such file" });
       }
-      return send(res, 200, { path: rel, text, mtime });
+      if (st.size > RAW_MAX) return send(res, 413, { error: "file is larger than 50 MiB" });
+      const type = imageType(real);
+      res.statusCode = 200;
+      res.setHeader("Content-Type", type ?? "application/octet-stream");
+      res.setHeader("Content-Length", String(st.size));
+      const name = path.basename(real);
+      // filename: an ASCII stand-in (a header takes no other characters); filename*: the real name.
+      res.setHeader("Content-Disposition", `${type ? "inline" : "attachment"}; filename="${name.replace(/[^\x20-\x7e]|["\\]/g, "_")}"; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`);
+      securityHeaders(res);
+      // Opened alone, an SVG is a document at this origin: sandbox it, with no script and no outside loads.
+      res.setHeader("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'");
+      return void fs.createReadStream(real).on("error", () => res.destroy()).pipe(res);
     }
     if (p === "/api/handoff") {
       const q: Record<string, string> = {};
@@ -829,6 +856,8 @@ export function makeServer(state: State, token: string,
       if (Buffer.byteLength(body.text) > FILE_MAX) return send(res, 413, { error: "text is larger than 1 MiB" });
       const real = resolveProjectPath(root, chat.project, body.path, true);
       if (!real) return send(res, 403, { error: "this file cannot be saved" });
+      // Saving writes UTF-8: a file in another encoding would change under the user (decodeText).
+      if (decodeText(fs.readFileSync(real))?.encoding !== "utf-8") return send(res, 415, { error: "only UTF-8 text files can be saved" });
       const stale = () => fs.statSync(real).mtimeMs !== body.mtime;
       const tmp = path.join(path.dirname(real), `.${path.basename(real)}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`);
       try {

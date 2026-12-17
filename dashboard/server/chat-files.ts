@@ -237,3 +237,42 @@ export function fileDiff(root: string, project: string, rel: string): string | n
     return typeof e?.stdout === "string" && e.status === 1 ? e.stdout : null;
   }
 }
+
+/**
+ * A file's bytes as text, and the encoding they were read with, or null for a
+ * file that is not text. UTF-8 first; then UTF-16 with a byte order mark;
+ * then Windows-1252 (a superset of Latin-1) for bytes with no NUL and few
+ * control characters. Only plain UTF-8 can be saved back as it was read: a
+ * UTF-8 byte order mark ("utf-8-bom") would be lost.
+ */
+export function decodeText(buf: Uint8Array): { text: string; encoding: string } | null {
+  const b = Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength);
+  if (b.length >= 2 && ((b[0] === 0xff && b[1] === 0xfe) || (b[0] === 0xfe && b[1] === 0xff))) {
+    const encoding = b[0] === 0xff ? "utf-16le" : "utf-16be";
+    try {
+      return { text: new TextDecoder(encoding, { fatal: true }).decode(b), encoding };
+    } catch {
+      return null;
+    }
+  }
+  if (b.includes(0)) return null;
+  try {
+    const bom = b.length >= 3 && b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf;
+    return { text: new TextDecoder("utf-8", { fatal: true }).decode(b), encoding: bom ? "utf-8-bom" : "utf-8" };
+  } catch {
+    // not UTF-8: a legacy single-byte text, unless it is mostly control bytes
+  }
+  let control = 0;
+  for (const c of b) if (c < 0x20 && c !== 0x09 && c !== 0x0a && c !== 0x0d && c !== 0x0c && c !== 0x1b) control++;
+  if (control > b.length / 20) return null;
+  return { text: new TextDecoder("windows-1252").decode(b), encoding: "windows-1252" };
+}
+
+/** The type the page may show a binary file as: an image the browser draws, or null (a download). */
+export function imageType(file: string): string | null {
+  const ext = path.extname(file).slice(1).toLowerCase();
+  return ({
+    png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp",
+    avif: "image/avif", bmp: "image/bmp", ico: "image/x-icon", svg: "image/svg+xml",
+  } as Record<string, string>)[ext] ?? null;
+}
