@@ -32,6 +32,7 @@ import TaskPage from "@/views/TaskPage.vue"
 import WorktreesView from "@/views/WorktreesView.vue"
 import ReleasesView from "@/views/ReleasesView.vue"
 import SessionsView from "@/views/SessionsView.vue"
+import ChatsView from "@/views/ChatsView.vue"
 import ProjectsView from "@/views/ProjectsView.vue"
 import ProjectView from "@/views/ProjectView.vue"
 import SettingsView from "@/views/SettingsView.vue"
@@ -56,6 +57,7 @@ const PLACEHOLDER: Record<string, string> = {
   worktrees: "Filter worktrees, or type repo: or is:",
   releases: "Filter repos, or type project: or is:",
   sessions: "Filter sessions, or type is: or repo:",
+  chats: "Filter chats, or type project: or is:",
   projects: "Filter projects, or type is: or repo:",
   project: "Filter this project, or type is: or has:",
 }
@@ -162,6 +164,7 @@ const openPalette = () => { paletteOpen.value = true }
             <WorktreesView v-else-if="ui.view === 'worktrees'" />
             <ReleasesView v-else-if="ui.view === 'releases'" />
             <SessionsView v-else-if="ui.view === 'sessions'" />
+            <ChatsView v-else-if="ui.view === 'chats'" />
             <ProjectsView v-else-if="ui.view === 'projects'" />
             <ProjectView v-else-if="ui.view === 'project'" :key="ui.page ?? ''" />
             <SettingsView v-else-if="ui.view === 'settings'" />

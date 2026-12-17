@@ -18,6 +18,8 @@ export interface ChatEvent {
 }
 export interface ChatMeta {
   chat_id: string; project: string; title: string; created_at: string; events: ChatEvent[];
+  /** When the chat was archived: the sidebar hides it, the Chats page lists it apart. Missing: not archived. */
+  archived_at?: string;
 }
 
 const ID_RE = /^[0-9a-f-]{36}$/;

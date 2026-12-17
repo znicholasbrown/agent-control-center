@@ -1,8 +1,9 @@
 <script setup lang="ts">
 // The pages that show every project (Home, Tasks, Worktrees, Releases,
 // Sessions), then the chats, then the projects.
-// Chats: the 10 most recent, each with its state, its title, and its
-// project's color. Search turns the group's label row into a search box
+// Chats: All chats (the Chats page, with archived chats), then the 10 most
+// recent open chats and any later one that works or needs you, each with its
+// state, its title, and its project's color. Archived chats never show here. Search turns the group's label row into a search box
 // that lists every title that matches; Escape, or leaving it empty, closes it.
 // A New chat draft (text or attachments in its box) shows first as a Draft
 // row that opens the New chat screen with it. The current project
@@ -14,7 +15,7 @@ import SidebarProjectItem from "./SidebarProjectItem.vue"
 import { ChevronRight, Pencil, Plus, Search } from "@lucide/vue"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { VIEW_ICON } from "@/lib/icons"
-import { plural } from "@/lib/format"
+import { CHAT_STATE, plural } from "@/lib/format"
 import { SidebarGroupAction, SidebarInput,
   Sidebar, SidebarContent, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader,
   SidebarFooter, SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem,
@@ -61,6 +62,7 @@ const searching = ref(false)
 const chatQuery = ref("")
 const searchBox = ref<InstanceType<typeof SidebarInput> | null>(null)
 const shownChats = computed(() => recentChats(chats.value, chatQuery.value))
+const openChats = computed(() => chats.value.filter((c) => !c.archived).length)
 const shownDraft = computed(() => {
   const d = newChatDraft.value
   const q = chatQuery.value.trim().toLowerCase()
@@ -74,11 +76,6 @@ async function openSearch() {
 function closeSearch() {
   searching.value = false
   chatQuery.value = ""
-}
-const CHAT_STATE: Record<string, { mark: string; label: string }> = {
-  working: { mark: "bg-session-working", label: "Working" },
-  "needs-you": { mark: "bg-session-permission", label: "Needs you" },
-  waiting: { mark: "bg-session-idle", label: "Waiting for your message" },
 }
 const chatColor = (slug: string) => colorVar(projectColor(projects.value.find((p) => p.slug === slug) ?? { slug, color: null }))
 
@@ -151,6 +148,12 @@ function toggle(slug: string) {
         </div>
         <SidebarGroupContent>
           <SidebarMenu>
+            <SidebarMenuItem v-if="!chatQuery.trim()">
+              <SidebarMenuButton as-child :is-active="ui.view === 'chats'" :aria-label="`All chats, ${openChats}`">
+                <RouterLink :to="viewTo('chats')"><component :is="VIEW_ICON.chats" />All chats</RouterLink>
+              </SidebarMenuButton>
+              <SidebarMenuBadge>{{ openChats }}</SidebarMenuBadge>
+            </SidebarMenuItem>
             <SidebarMenuItem v-if="shownDraft">
               <SidebarMenuButton as-child :is-active="onNewChat">
                 <RouterLink :to="newChatTo()">

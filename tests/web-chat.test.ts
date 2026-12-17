@@ -253,13 +253,24 @@ test("chatEntries orders an attach between two turns by time", () => {
 });
 
 test("recentChats returns 10 when the query is empty and every match when it is not", () => {
-  const chats = Array.from({ length: 14 }, (_, i) => ({ id: `c${i}`, title: i % 2 ? `Fix the build ${i}` : `Other ${i}` }));
+  const chats = Array.from({ length: 14 }, (_, i) => ({ id: `c${i}`, title: i % 2 ? `Fix the build ${i}` : `Other ${i}`, state: "waiting", archived: false }));
   assert.deepEqual(recentChats(chats, "").map((c) => c.id), chats.slice(0, 10).map((c) => c.id));
   assert.deepEqual(recentChats(chats, "  ", 3).map((c) => c.id), ["c0", "c1", "c2"]);
   const fix = recentChats(chats, "FIX the");
   assert.equal(fix.length, 7);
   assert.ok(fix.every((c) => c.title.startsWith("Fix")));
   assert.deepEqual(recentChats(chats, "nothing"), []);
+});
+
+test("recentChats leaves out archived chats and keeps every later chat that works or needs you", () => {
+  const chats = Array.from({ length: 14 }, (_, i) => ({ id: `c${i}`, title: `Chat ${i}`, state: "waiting", archived: false }));
+  chats[1].archived = true;
+  chats[12].state = "working";
+  chats[13].state = "needs-you";
+  chats[11].archived = true;
+  chats[11].state = "working";
+  assert.deepEqual(recentChats(chats, "").map((c) => c.id), ["c0", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9", "c10", "c12", "c13"]);
+  assert.deepEqual(recentChats(chats, "chat 1").map((c) => c.id), ["c10", "c12", "c13"]);
 });
 
 test("relatedSessions drops the chat's own sessions and keeps one on an attached task's worktree", () => {

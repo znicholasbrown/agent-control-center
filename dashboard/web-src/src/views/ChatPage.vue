@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // One chat (/chats/<id>): a header (the title, which you click to rename; the
 // project; the Show filter by harness; the panel toggle; More actions with
-// Rename and Delete chat), the conversation
+// Rename, Archive chat, and Delete chat), the conversation
 // in a centered column, the message box under it, and the panel on the
 // right. The page fills the window: the conversation scrolls, the box stays.
 // The chat is fetched from /api/chat and fetched again when the snapshot
@@ -28,6 +28,7 @@ import { AGENTS, agentLabel, logLoader, splitAttachments } from "@/lib/chat"
 import { stopTurn, unqueue } from "@/lib/dispatch"
 import { deleteChat, fetchChat, renameChat, sendChat, type Attachments } from "@/lib/chats"
 import { ACTION_ICON } from "@/lib/icons"
+import { setChatArchived } from "@/lib/actions"
 import { openFile } from "@/lib/open-files"
 import { chats, projectName, projects, sessions } from "@/lib/store"
 import { confirm, newChatTo, pageChatId, projectTo, router } from "@/lib/ui"
@@ -133,6 +134,9 @@ function onMenuClosed(e: Event) {
   e.preventDefault()
   titleInput.value?.select()
 }
+
+// Archive hides the chat from the sidebar; the Chats page lists it, and a message brings it back.
+const archiveChat = () => { if (summary.value) void setChatArchived(summary.value, !summary.value.archived) }
 
 // Delete asks first. A refusal (a turn runs in the chat) shows under the message box.
 async function removeChat() {
@@ -280,6 +284,9 @@ watch(log, async (l, old) => {
         </Tooltip>
         <DropdownMenuContent align="end" class="min-w-44 p-1.5" @close-auto-focus="onMenuClosed">
           <DropdownMenuItem class="px-2.5 py-2" @select="startRename"><component :is="ACTION_ICON.rename" aria-hidden="true" />Rename</DropdownMenuItem>
+          <DropdownMenuItem v-if="summary" class="px-2.5 py-2" @select="archiveChat">
+            <component :is="summary.archived ? ACTION_ICON.unarchive : ACTION_ICON.archive" aria-hidden="true" />{{ summary.archived ? "Unarchive chat" : "Archive chat" }}
+          </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem variant="destructive" class="px-2.5 py-2" @select="removeChat"><component :is="ACTION_ICON.remove" aria-hidden="true" />Delete chat</DropdownMenuItem>
         </DropdownMenuContent>

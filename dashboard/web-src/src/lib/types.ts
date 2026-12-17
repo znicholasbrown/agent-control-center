@@ -181,6 +181,8 @@ export interface ChatSummary {
   /** "project/task" ids now attached. */
   tasks: string[]
   agents: string[]
+  /** The user archived the chat: the sidebar hides it. */
+  archived: boolean
 }
 
 /** An attach or detach, as stored in the chat (server chat.ts). */

@@ -262,13 +262,14 @@ export function chatEntries(sessions: SessionLog[], events: ChatEvent[]): ChatEn
 }
 
 /**
- * The chats the sidebar lists (newest first, as the snapshot orders them):
- * every title that contains the query (case ignored), or without a query the
- * first n.
+ * The chats the sidebar lists (newest first, as the snapshot orders them),
+ * never an archived one: every title that contains the query (case ignored),
+ * or without a query the first n, plus any later one that works or needs you.
  */
-export function recentChats<C extends { title: string }>(chats: C[], q: string, n = 10): C[] {
+export function recentChats<C extends { title: string; state: string; archived: boolean }>(chats: C[], q: string, n = 10): C[] {
   const want = q.trim().toLowerCase()
-  return want ? chats.filter((c) => c.title.toLowerCase().includes(want)) : chats.slice(0, n)
+  const live = chats.filter((c) => !c.archived)
+  return want ? live.filter((c) => c.title.toLowerCase().includes(want)) : live.filter((c, i) => i < n || c.state !== "waiting")
 }
 
 /**

@@ -934,7 +934,8 @@ export class Center {
   /**
    * One summary per chat, newest activity first. State: working when any of its
    * dispatches runs; needs-you when the newest turn of any dispatch failed;
-   * else waiting. Chats are not cut off by age, as sessions are.
+   * else waiting. Chats are not cut off by age, as sessions are. archived: the
+   * user archived the chat (acc chat archive).
    */
   chats(): Obj[] {
     const byChat = new Map<string, DispatchView[]>();
@@ -948,7 +949,7 @@ export class Center {
       const state = views.some((v) => v.running) ? "working" : views.some((v) => v.failed) ? "needs-you" : "waiting";
       const agents = [...new Set(views.slice().reverse().map((v) => v.meta.agent))];
       return { id: m.chat_id, project: m.project, title: m.title, created_at: m.created_at, last_at, state,
-        tasks: attachedTasks(m).map((t) => t.task), agents };
+        tasks: attachedTasks(m).map((t) => t.task), agents, archived: !!m.archived_at };
     });
     return out.sort((a, b) => cmpStr(b.last_at, a.last_at));
   }

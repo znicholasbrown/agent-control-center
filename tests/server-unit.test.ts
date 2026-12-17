@@ -1219,7 +1219,8 @@ test("a scan of a sandbox lists a chat with its agents, tasks, and state", () =>
     updateChat(root, chat.chat_id, (m) => {
       m.events.push({ type: "attach", task: "p/t", by: "user", at: "2026-12-15T09:00:00Z" });
     });
-    createChat(root, "p", "Empty");
+    const empty0 = createChat(root, "p", "Empty");
+    updateChat(root, empty0.chat_id, (m) => { m.archived_at = "2026-12-15T12:00:00Z"; });
     createDispatch(root, { ...metaFor(ID_A), chat_id: chat.chat_id, agent: "claude", created_at: "2026-12-15T10:00:00Z" });
     createDispatch(root, { ...metaFor(ID_B), chat_id: chat.chat_id, agent: "codex", created_at: "2026-12-15T11:00:00Z" });
     appendItems(root, ID_A, [{ type: "user", text: "a", at: "2026-12-15T10:00:01Z" },
@@ -1238,6 +1239,8 @@ test("a scan of a sandbox lists a chat with its agents, tasks, and state", () =>
     const empty = chats.find((c) => c.id !== chat.chat_id)!;
     assert.equal(empty.state, "waiting");
     assert.equal(empty.last_at, empty.created_at);
+    assert.equal(empty.archived, true);
+    assert.equal(two.archived, false);
     assert.ok(chats[0].last_at >= chats[1].last_at); // the newest activity first
   });
 });

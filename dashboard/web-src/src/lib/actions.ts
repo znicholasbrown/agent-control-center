@@ -7,7 +7,7 @@ import { flash, pending } from "./feedback"
 import { ApiError, fetchState, patchSnapshot, post, projectName, projects, streamCheck, taskById } from "./store"
 import { confirm, ui, type StepControl } from "./ui"
 import { plain, plural } from "./format"
-import type { CheckResult, Session, Worktree } from "./types"
+import type { ChatSummary, CheckResult, Session, Worktree } from "./types"
 import { sessionTitle } from "./sessions"
 
 const done = () => fetchState()
@@ -74,6 +74,21 @@ export async function removeSessions(ss: Session[]): Promise<boolean> {
   if (ui.selected?.kind === "session" && r.checked.includes(ui.selected.id)) ui.selected = null
   if (ok) toast.success(`Removed ${plural(ok, "session")}.`)
   return ok > 0
+}
+
+/** Archives a chat (the sidebar hides it) or brings it back. The message after an archive has Undo. */
+export async function setChatArchived(c: Pick<ChatSummary, "id" | "title">, archived: boolean): Promise<void> {
+  try {
+    await pending(`chat:${c.id}`, async () => {
+      await post("/api/chat/archive", { id: c.id, archived })
+      await done()
+    })
+  } catch (e) {
+    toast.error(`Could not ${archived ? "archive" : "unarchive"} the chat: ${(e as Error).message}`)
+    return
+  }
+  flash(`chat:${c.id}`)
+  if (archived) toast.success(`Archived “${c.title}”.`, { action: { label: "Undo", onClick: () => void setChatArchived(c, false) } })
 }
 
 export async function setTaskStatus(id: string, status: string) {

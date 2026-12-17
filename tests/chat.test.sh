@@ -200,6 +200,21 @@ check "ls of another project lists no chat" '[ $rc = 0 ] && [ "$out" = "[]" ]'
 run chat ls
 check "ls prints one line per chat with its title" '[ $rc = 0 ] && grep -q "$chat.*Login work" <<<"$out" && [ "$(wc -l <<<"$out" | tr -d " ")" = 2 ]'
 
+# --- archive ------------------------------------------------------------------------------------
+run chat archive "$chat"
+check "archive exits 0 and records the time" '[ $rc = 0 ] && [ "$(jq -r ".archived_at | type" "$CD/$chat/meta.json")" = string ]'
+at1="$(jq -r .archived_at "$CD/$chat/meta.json")"
+sleep 1
+run chat archive "$chat"
+check "a second archive keeps the first time" '[ $rc = 0 ] && [ "$(jq -r .archived_at "$CD/$chat/meta.json")" = "$at1" ]'
+run chat unarchive "$chat"
+check "unarchive removes the field" '[ $rc = 0 ] && [ "$(jq -r "has(\"archived_at\")" "$CD/$chat/meta.json")" = false ]'
+run chat archive 00000000-0000-0000-0000-000000000000
+check "archive of a missing chat exits 2" '[ $rc = 2 ] && one_err'
+run chat archive "$chat"
+run chat send "$chat" --agent claude --wait -- back
+check "a message brings an archived chat back" '[ $rc = 0 ] && [ "$(jq -r "has(\"archived_at\")" "$CD/$chat/meta.json")" = false ]'
+
 # --- title rules ------------------------------------------------------------------------------
 run chat new demo
 blank="$out"
