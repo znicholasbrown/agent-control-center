@@ -152,6 +152,12 @@ check "a second claude send reuses the Claude dispatch and resumes it" \
   '[ $rc = 0 ] && [ "$out" = "$cl" ] && [ "$(jq -c ".argv[1:3]" "$STUB_LOG")" = "[\"--resume\",\"$cl\"]" ]'
 check "a later turn does not repeat the goals that the first prompt listed" \
   '! grep -qF "Goal changes since your last message:" <<<"$(last_user "$cl" note)"'
+# A message "-" is read from stdin: the status page sends text that way (acc.ts argText).
+long="$(printf 'show/hide "q" %.0s' $(seq 1 150))"
+"$ACC" chat send "$chat" --agent claude --wait -- - <<<"$long" >"$TMP/out" 2>"$TMP/err"; rc=$?
+check "chat send -- - reads the message from stdin" '[ $rc = 0 ] && [ "$(last_user "$cl" text)" = "$long" ]'
+"$ACC" chat send "$chat" --agent claude -- - </dev/null >"$TMP/out" 2>"$TMP/err"; rc=$?
+check "chat send -- - with empty stdin exits 2" '[ $rc = 2 ] && one_err'
 check "the chat still has two dispatches" '[ "$(grep -l "\"chat_id\": \"$chat\"" "$DD"/*/meta.json | wc -l | tr -d " ")" = 2 ]'
 
 # --- attach and detach ----------------------------------------------------------------------
@@ -241,6 +247,8 @@ run chat unarchive "$chat"
 check "unarchive removes archived_at" '[ $rc = 0 ] && [ "$(jq -r "has(\"archived_at\")" "$CD/$chat/meta.json")" = false ]'
 run chat archive "$chat" extra
 check "archive with two chats exits 2" '[ $rc = 2 ] && one_err'
+run chat archive 00000000-0000-0000-0000-000000000000
+check "archive of a missing chat exits 2" '[ $rc = 2 ] && one_err'
 run chat archive "$chat"
 reset
 run chat send "$chat" --agent codex --wait -- six

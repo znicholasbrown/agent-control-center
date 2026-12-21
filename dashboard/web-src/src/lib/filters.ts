@@ -102,6 +102,7 @@ const PAGES: Record<View, Page> = {
   projects: { kinds: [PROJECT] },
   project: { kinds: [GOAL, WORKTREE, SESSION], scoped: true },
   settings: { kinds: [] },
+  chats: { kinds: [CHAT] },
   chat: { kinds: [] },
   "chat-new": { kinds: [] },
 }
@@ -116,6 +117,7 @@ const keep = <T>(kind: Kind, f: (x: T) => Facts) => (x: T) => {
 export const keepGoal = keep(GOAL, facts.goal)
 export const keepWorktree = keep(WORKTREE, facts.worktree)
 export const keepSession = keep(SESSION, facts.session)
+export const keepChat = keep(CHAT, facts.chat)
 export const keepRepo = keep(REPO, facts.repo)
 export const keepProject = keep(PROJECT, facts.project)
 
@@ -127,6 +129,7 @@ const pageItems = computed<Item[]>(() => {
     if (kind === GOAL) for (const t of goals.value) { if (inPage(t.project)) out.push({ kind, facts: facts.goal(t) }) }
     if (kind === WORKTREE) for (const w of worktrees.value) { if (!w.is_main && inPage(w.project)) out.push({ kind, facts: facts.worktree(w) }) }
     if (kind === SESSION) for (const s of sessions.value) { if (inPage(s.project)) out.push({ kind, facts: facts.session(s) }) }
+    if (kind === CHAT) for (const c of chats.value) { if (inPage(c.project)) out.push({ kind, facts: facts.chat(c) }) }
     if (kind === REPO) for (const r of repos.value) out.push({ kind, facts: facts.repo(r) })
     if (kind === PROJECT) for (const p of projects.value) out.push({ kind, facts: facts.project(p) })
   }

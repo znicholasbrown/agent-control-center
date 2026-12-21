@@ -4,6 +4,9 @@
 // the chat with the first message and opens it. ?goal=<project/goal> chooses
 // that goal's project and attaches the goal. Under the box, the project's
 // active goals attach with one click.
+// While the box has a draft, the project and attached goals are kept with
+// it (lib/drafts.ts "new-setup"), so the New chat screen brings all of it
+// back. A ?goal= in the URL wins over the kept ones.
 // When the chat was created but its first message failed, the chat opens
 // anyway with the error under its message box, so you can send again.
 import { computed, ref, watch } from "vue"
@@ -19,12 +22,14 @@ import ProjectIcon from "@/components/app/ProjectIcon.vue"
 import { ApiError, activeGoals, chats, projectName, projects, goalById } from "@/lib/store"
 import { pendingGoalStep } from "@/lib/chat"
 import { newChat, type Attachments } from "@/lib/chats"
+import { drafts, readDraft, writeDraft, type NewChatSetup } from "@/lib/drafts"
 import { chatTo, newChatGoal, router } from "@/lib/ui"
 
 const openProjects = computed(() => projects.value.filter((p) => p.status !== "done").sort((a, b) => a.name.localeCompare(b.name)))
 const project = ref<string>("")
 const attached = ref<string[]>([])
-// The project and goals the URL asks for; else the project of the newest chat, else the first project.
+// The project and goals the URL asks for; else the ones kept with the draft;
+// else the project of the newest chat, else the first project.
 // A ?goal= that the snapshot does not have yet stays pending: it applies once the
 // goal arrives, unless you picked another project first.
 const pending = ref<string | null>(null)
@@ -40,6 +45,12 @@ function fromUrl() {
     return
   }
   pending.value = t || null
+  const kept = readDraft("new-setup") as Partial<NewChatSetup> | null
+  if (!t && drafts.value.new && typeof kept?.project === "string" && kept.project) {
+    choose(kept.project)
+    attached.value = Array.isArray(kept.goals) ? kept.goals.filter((x) => typeof x === "string" && x.startsWith(`${kept.project}/`)) : []
+    return
+  }
   attached.value = []
   choose(chats.value[0]?.project ?? openProjects.value[0]?.slug ?? "")
 }
@@ -57,6 +68,10 @@ watch(() => projects.value.length + goalById.value.size + chats.value.length, ()
 })
 // Every attached goal belongs to the chat's project.
 watch(project, (p) => { attached.value = attached.value.filter((t) => t.startsWith(`${p}/`)) })
+// Keep the project and goals while the box has a draft; a Start that the server took clears the draft, and so these.
+watch([project, attached, () => !!drafts.value.new], ([p, a, has]) => {
+  writeDraft("new-setup", has && p ? { project: p, goals: a } satisfies NewChatSetup : null)
+})
 
 const slug = (goal: string) => goal.split("/").slice(1).join("/") || goal
 const suggestions = computed(() => (project.value ? activeGoals(project.value).filter((t) => !attached.value.includes(t.id)) : []))

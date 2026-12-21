@@ -146,17 +146,20 @@ export type ChatItem =
   | { type: "agent"; text: string; at: string }
   // paths and action: the files a Read or edit tool touched (other tools have neither).
   | { type: "tool"; name: string; summary: string; at: string; paths?: string[]; action?: "read" | "edit" }
-  | { type: "turn_end"; at: string; ok: boolean; exit_code: number | null; tokens: Tokens | null; error?: string }
+  | { type: "turn_end"; at: string; ok: boolean; exit_code: number | null; tokens: Tokens | null; error?: string; model?: string }
   | { type: "stopped"; at: string }
 
 /** GET /api/dispatch/log: the chat of one dispatch. */
 export interface DispatchLog {
-  meta: { dispatch_id: string; agent: string; model: string | null; goal?: string; chat_id?: string; cwd: string; session_id: string | null; created_at: string; isolated?: boolean; adopted_at?: string }
+  meta: { dispatch_id: string; agent: string; model: string | null; goal?: string; chat_id?: string; cwd: string; session_id: string | null; created_at: string; isolated?: boolean; adopted_at?: string; turn_model?: { at: string; model: string } }
   items: ChatItem[]
   running: boolean
   /** The turn's runner died: a last turn without an end failed. */
   stale: boolean
 }
+
+/** GET /api/chat/dir: one entry of a worktree folder. */
+export interface DirEntry { name: string; dir: boolean }
 
 /** GET /api/chat/files?id=: what a chat can open. Every path is relative to the center root. */
 export interface ChatFiles {
@@ -169,7 +172,8 @@ export interface ChatFiles {
 }
 
 /** GET /api/file: one text file, with the mtime a save sends back. */
-export interface FileText { path: string; text: string; mtime: number }
+/** encoding: how the server read the bytes (server chat-files.ts decodeText); only "utf-8" can be saved. */
+export interface FileText { path: string; text: string; encoding?: string; mtime: number }
 
 /** One line of the chat list in the snapshot (server scan.ts chats()). */
 export interface ChatSummary {

@@ -103,8 +103,8 @@ const harnesses = computed(() => {
 watch(id, () => { show.value = "all" })
 watch(harnesses, (h) => { if (show.value !== "all" && !h.includes(show.value)) show.value = "all" })
 
-// The panel. At 1024px and up it is a column, open or closed as you left it
-// (kept across visits). Below, it is a sheet over the page: it starts closed
+// The panel. At 1024px and up its icon rail always shows, and its content
+// column is open or closed as you left it (kept across visits). Below, it is a sheet over the page: it starts closed
 // on every load and does not change the kept choice.
 const PANEL_KEY = "acc.chatPanelOpen"
 const wide = useMediaQuery("(min-width: 1024px)")
@@ -251,7 +251,7 @@ watch(log, async (l, old) => {
 </script>
 
 <template>
-  <div class="flex h-svh min-h-0 flex-col">
+  <div class="chat-page flex h-svh min-h-0 flex-col">
     <TabBar />
     <header class="flex h-14 shrink-0 items-center gap-2.5 border-b px-5 md:px-6">
       <SidebarTrigger class="-ml-1" />
@@ -319,7 +319,8 @@ watch(log, async (l, old) => {
         <div v-if="dropping" class="pointer-events-none absolute inset-3 z-20 flex items-center justify-center rounded-xl border-2 border-dashed border-ring bg-background/80">
           <span class="flex items-center gap-2 text-sm font-medium"><Paperclip class="size-4" aria-hidden="true" />Attach files</span>
         </div>
-        <div ref="scroller" class="min-h-0 flex-1 overflow-y-auto" @scroll.passive="onScroll">
+        <!-- relative: absolute children (sr-only labels) then scroll with the conversation, instead of making the page taller. -->
+        <div ref="scroller" class="relative min-h-0 flex-1 overflow-y-auto" @scroll.passive="onScroll">
           <div class="mx-auto w-full max-w-[780px] px-5 py-6">
             <p v-if="loadError && !log" class="text-sm text-destructive" role="alert">Could not load this chat: {{ loadError }}</p>
             <p v-else-if="!log" class="text-sm text-muted-foreground">Loading…</p>
@@ -369,7 +370,7 @@ watch(log, async (l, old) => {
             :send="send" :stop="stop" :disabled="!log || !!terminal" />
         </div>
       </div>
-      <ChatPanel v-if="wide && panelOpen && log" :log="log" @changed="reload" @error="onError" />
+      <ChatPanel v-if="wide && log" v-model:open="columnOpen" :log="log" @changed="reload" @error="onError" />
     </div>
     <Sheet v-if="!wide" v-model:open="sheetOpen">
       <SheetContent side="right" class="gap-0 p-0 data-[side=right]:w-[min(480px,calc(100vw-3rem))] data-[side=right]:sm:max-w-none">

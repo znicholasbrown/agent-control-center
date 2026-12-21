@@ -6,8 +6,8 @@
 // width is one value for every chat, kept in localStorage.
 import { computed, reactive, watch } from "vue"
 import { useLocalStorage } from "@vueuse/core"
-import { readFile, saveFile } from "./chats"
-import { openTab } from "./files"
+import { fileDiff, readFile, saveFile } from "./chats"
+import { fileKind, openTab } from "./files"
 import { ApiError } from "./store"
 
 export interface OpenFile {
@@ -16,7 +16,13 @@ export interface OpenFile {
   base: string | null
   draft: string
   mtime: number
-  mode: "preview" | "edit"
+  /** text: read as text; image: shown from its bytes; binary: not text, offered as a download. */
+  kind: "text" | "image" | "binary"
+  /** How the text was read (server decodeText); only "utf-8" can be edited. */
+  encoding: string
+  mode: "preview" | "diff" | "edit"
+  /** The file's changes against its repo's last commit: "" for none, null outside git, undefined until read. */
+  diff: string | null | undefined
   loading: boolean
   loadError: string | null
   saving: boolean
@@ -63,11 +69,13 @@ export function openFile(chat: string, path: string) {
   const tabs = openTab(p.files.map((f) => f.path), path, edited)
   const known = new Map(p.files.map((f) => [f.path, f]))
   p.files = tabs.map((t) => known.get(t) ?? {
-    path: t, base: null, draft: "", mtime: 0, mode: "preview",
+    path: t, base: null, draft: "", mtime: 0, mode: "preview", diff: undefined,
+    kind: fileKind(t) === "image" ? "image" : "text", encoding: "utf-8",
     loading: false, loadError: null, saving: false, saveError: null, conflict: false,
   })
   p.active = path
   const f = p.files.find((x) => x.path === path)!
+  if (f.kind === "image") f.base ??= ""
   if (f.base === null && !f.loading) void loadFile(chat, path)
 }
 
@@ -86,6 +94,8 @@ export async function loadFile(chat: string, path: string) {
   f.loading = true
   try {
     const r = await readFile(chat, path)
+    f.kind = "text"
+    f.encoding = r.encoding ?? "utf-8"
     f.base = r.text
     f.draft = r.text
     f.mtime = r.mtime
@@ -93,10 +103,28 @@ export async function loadFile(chat: string, path: string) {
     f.saveError = null
     f.conflict = false
   } catch (e) {
-    f.loadError = (e as Error).message
+    // Not text (415): the panel offers the file as a download instead.
+    if (e instanceof ApiError && e.status === 415) {
+      f.kind = "binary"
+      f.base = ""
+      f.loadError = null
+    } else f.loadError = (e as Error).message
   } finally {
     f.loading = false
   }
+  if (f.kind === "text") void loadDiff(chat, path)
+}
+
+/** Reads the file's git diff. A failed read shows no Diff tab. */
+export async function loadDiff(chat: string, path: string) {
+  const f = panelFiles(chat).files.find((x) => x.path === path)
+  if (!f) return
+  try {
+    f.diff = await fileDiff(chat, path)
+  } catch {
+    f.diff = null
+  }
+  if (f.mode === "diff" && !f.diff) f.mode = "preview"
 }
 
 export async function saveOpenFile(chat: string, path: string) {
@@ -109,6 +137,7 @@ export async function saveOpenFile(chat: string, path: string) {
     f.base = text
     f.saveError = null
     f.conflict = false
+    void loadDiff(chat, path)
   } catch (e) {
     f.saveError = (e as Error).message
     f.conflict = e instanceof ApiError && e.status === 409

@@ -1,7 +1,9 @@
 <script setup lang="ts">
 // The harness and model of the next message, in one menu. The trigger shows
-// the harness logo and name, then the model. The list has one group per
-// harness: its default model, the models used in this chat, its catalog
+// the harness logo and name, then the model. The list starts with Recent:
+// the harness and model pairs that turns ran with most recently, across both
+// harnesses and all chats (lib/recent-models.ts), so a chat can go on with
+// the other harness in one click. Then one group per harness: its default model, the models used in this chat, its catalog
 // (server models.ts), and the names you typed before; each row shows the
 // model's name and its id. Picking a row sets the harness and the model
 // together, so a model never goes to the wrong harness. When the search
@@ -19,7 +21,7 @@ import HarnessLogo from "./HarnessLogo.vue"
 import { AGENTS, agentLabel, modelChoices, modelLabel, type ModelChoice } from "@/lib/chat"
 import { fetchModels } from "@/lib/chats"
 
-const props = defineProps<{ used: Record<string, string[]>; disabled?: boolean }>()
+const props = defineProps<{ used: Record<string, string[]>; recent?: { agent: string; model: string }[]; disabled?: boolean }>()
 const agent = defineModel<string>("agent", { required: true })
 const model = defineModel<string>("model", { required: true })
 
@@ -58,7 +60,10 @@ const custom = computed(() => {
   if (!s || s.startsWith("-") || /\s/.test(s)) return ""
   return groups.value[0].all.some((m) => m.id === s) ? "" : s
 })
-const empty = computed(() => !custom.value && groups.value.every((g) => !g.showDefault && !g.rows.length))
+const recentRows = computed(() => (props.recent ?? [])
+  .map((r) => ({ ...r, name: modelLabel(catalogs.value[r.agent] ?? [], r.model) }))
+  .filter((r) => !q.value || hit({ id: r.model, name: r.name }) || agentLabel(r.agent).toLowerCase().includes(q.value)))
+const empty = computed(() => !custom.value && !recentRows.value.length && groups.value.every((g) => !g.showDefault && !g.rows.length))
 
 function pick(a: string, id: string) {
   agent.value = a
@@ -102,6 +107,14 @@ const label = computed(() => (model.value ? modelLabel(catalogs.value[agent.valu
           <CommandGroup v-if="custom">
             <CommandItem :value="`use:${custom}`" @select="useTyped">
               <HarnessLogo :agent="agent" />Use <span class="font-mono text-xs">{{ custom }}</span>
+            </CommandItem>
+          </CommandGroup>
+          <CommandGroup v-if="recentRows.length">
+            <div class="px-2 py-1.5 text-xs font-medium text-muted-foreground">Recent</div>
+            <CommandItem v-for="r in recentRows" :key="`${r.agent}:${r.model}`" :value="`recent:${r.agent}:${r.model}`" @select="pick(r.agent, r.model)">
+              <HarnessLogo :agent="r.agent" />
+              <span class="min-w-0 flex-1 truncate">{{ r.name }}</span>
+              <span class="shrink-0 text-xs text-muted-foreground">{{ agentLabel(r.agent) }}</span>
             </CommandItem>
           </CommandGroup>
           <template v-for="g in groups" :key="g.agent">

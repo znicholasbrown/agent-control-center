@@ -6,8 +6,8 @@ import { parse, setProject } from "./query"
 
 const Empty = defineComponent({ render: () => null })
 
-export type View = "home" | "goals" | "worktrees" | "releases" | "sessions" | "projects" | "project" | "goal" | "settings" | "chat" | "chat-new"
-export const VIEWS: View[] = ["home", "goals", "worktrees", "releases", "sessions", "projects", "settings"]
+export type View = "home" | "goals" | "worktrees" | "releases" | "sessions" | "projects" | "project" | "goal" | "settings" | "chats" | "chat" | "chat-new"
+export const VIEWS: View[] = ["home", "goals", "worktrees", "releases", "sessions", "chats", "projects", "settings"]
 export const VIEW_TITLE: Record<View, string> = {
   project: "Project",
   home: "Home",
@@ -18,6 +18,7 @@ export const VIEW_TITLE: Record<View, string> = {
   sessions: "Sessions",
   projects: "Projects",
   settings: "Settings",
+  chats: "Chats",
   chat: "Chat",
   "chat-new": "New chat",
 }
@@ -31,6 +32,7 @@ export const TAB_TITLE: Record<GoalTab, string> = { active: "Active", paused: "P
 // link all work:
 //   /<view>  or  /projects/<slug>       the page
 //   /projects/<slug>/goals/<goal>      one goal as a full page (the panel's expand button)
+//   /chats                              every chat, archived ones apart
 //   /chats/<id>                         one chat
 //   /chats/<id>?goal=<project/goal>     that goal on the chat panel's Goal tab
 //   /chats/new?goal=<project/goal>      the New chat screen; ?goal attaches that goal
@@ -178,6 +180,7 @@ export const newChatTo = (goal?: string) => withQuery({ ...pageOnly, goal: goal 
 export const pageChatId = computed(() => (route.value.name === "chat" ? String(route.value.params.id) : null))
 /** The goal the chat panel's Goal tab shows (?goal= on a chat page); null shows the chat's own goal. */
 export const panelGoalId = computed(() => (route.value.name === "chat" ? param("goal") : null))
+export const onNewChat = computed(() => route.value.name === "chat-new")
 /** The goal the New chat screen attaches first (?goal=). */
 export const newChatGoal = computed(() => (route.value.name === "chat-new" ? param("goal") : null))
 

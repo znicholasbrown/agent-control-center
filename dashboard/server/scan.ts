@@ -991,6 +991,7 @@ export class Center {
    * its sessions runs in a terminal (a session row from sessions() with
    * `terminal`); else waiting. Chats are not cut off by age, as sessions are.
    * resume: the command that continues the newest session in a terminal.
+   * archived: the user archived the chat (acc chat archive).
    */
   chats(sessions: Obj[] = []): Obj[] {
     const byChat = new Map<string, DispatchView[]>();

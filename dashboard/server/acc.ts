@@ -215,9 +215,18 @@ async function runMain(args: string[], root: string): Promise<number> {
 // writes the chat to .state/dispatch/<id>/. The status page runs these
 // commands and maps exit 2 with its stderr line to HTTP 409.
 
+// A message (or title) argument "-" means: read it from stdin. The status page
+// sends text that way, because some endpoint security tools kill a node process
+// whose command line holds a long text (seen 2026-12-17 with SentinelOne: exit 137).
 const DISPATCH_USAGE = "usage: acc dispatch <project>/<goal> [--agent claude|codex] [--model <model>] [--wait] [--] [<message>]"
   + " | --id <dispatch_id> [--model <model>] [--wait] [--] <message> | --stop <dispatch_id>"
-  + " | --isolate <dispatch_id> on|off | --wait-idle <dispatch_id> [--timeout <seconds>]";
+  + " | --isolate <dispatch_id> on|off | --wait-idle <dispatch_id> [--timeout <seconds>]"
+  + " (a <message> of - is read from stdin)";
+
+/** The text of a message argument: stdin when it is "-". */
+function argText(arg: string): string {
+  return arg === "-" ? fs.readFileSync(0, "utf8") : arg;
+}
 const BUSY = "acc: a turn is already running for this dispatch";
 const CODEX_UNTRUSTED = "acc: Codex hooks are not trusted yet. Run /hooks in Codex once, then dispatch again.";
 const STARTED_FROM_GOAL_FILE = "Started from the goal file";
@@ -315,8 +324,10 @@ async function dispatchMain(args: string[], root: string): Promise<number> {
       return errorLine(`acc: ${e.message}`);
     }
     if (lockState(root, id) === "running") return errorLine(BUSY);
+    const text = argText(positional[0]);
+    if (!text) return errorLine(DISPATCH_USAGE);
     // meta.model is null except in folders from before the model became per turn.
-    return startTurn(root, id, positional[0], opts.model ?? meta.model, wait);
+    return startTurn(root, id, text, opts.model ?? meta.model, wait);
   }
   if (positional.length < 1 || positional.length > 2 || !GOAL_RE.test(positional[0])) return errorLine(DISPATCH_USAGE);
   const t = resolveGoal(root, positional[0]);
@@ -326,7 +337,7 @@ async function dispatchMain(args: string[], root: string): Promise<number> {
   if (codexRefused(agent)) return errorLine(CODEX_UNTRUSTED);
   // A goal dispatch is a chat with that one goal attached.
   // With no message, the goal slug names the chat, as it does for a migrated dispatch.
-  const message = positional[1] ?? "";
+  const message = argText(positional[1] ?? "");
   const chat = createChat(root, t.project, titleFrom(message) ? NEW_CHAT_TITLE : t.goal);
   updateChat(root, chat.chat_id, (m) => {
     m.events.push({ type: "attach", goal: `${t.project}/${t.goal}`, by: actor(), at: stamp() });
@@ -604,6 +615,27 @@ async function turnMain(root: string, id: string): Promise<number> {
           // An exception in a stream handler stops the harness and fails the turn.
           let failure: unknown;
           let tokens: Tokens | null = null;
+          let ranModel: string | undefined; // the model the harness reports
+          // The model goes into meta.json as soon as it is known, so the page can show
+          // it while the turn runs (turn_end has it after). `at` names the turn.
+          const since = Date.parse(user.at as string);
+          let lastLook = 0;
+          const learn = (m: string | null | undefined) => {
+            if (!m || m === ranModel) return;
+            ranModel = m;
+            try {
+              updateMeta(root, id, (fresh) => ({ ...fresh, turn_model: { at: user.at as string, model: m } }));
+            } catch (e: any) {
+              process.stderr.write(`acc: cannot record the model of the turn: ${e?.message ?? e}\n`);
+            }
+          };
+          // A harness whose stream does not name the model: look it up, at most once a second.
+          const lookUp = (force: boolean) => {
+            if (ranModel || !harness.turnModel || !meta.session_id) return;
+            if (!force && Date.now() - lastLook < 1000) return;
+            lastLook = Date.now();
+            learn(harness.turnModel(meta.session_id, since));
+          };
           const errLines: string[] = [];
           let done = false;
           let drainTimer: NodeJS.Timeout | undefined;
@@ -647,6 +679,8 @@ async function turnMain(root: string, id: string): Promise<number> {
               updateMeta(root, id, (fresh) => ({ ...fresh, session_id: u.sessionId as string }));
             }
             if (u.tokens) tokens = u.tokens;
+            learn(u.model);
+            lookUp(false);
             if (u.error) error = u.error;
           }));
           const endErr = eachLine(child.stderr!, guard((line: string) => {
@@ -668,8 +702,9 @@ async function turnMain(root: string, id: string): Promise<number> {
             endErr();
             child.stdout?.destroy();
             child.stderr?.destroy();
+            lookUp(true);
             const ok = code === 0 && error === undefined;
-            const end: ChatItem = { type: "turn_end", at: stamp(), ok, exit_code: code, tokens };
+            const end: ChatItem = { type: "turn_end", at: stamp(), ok, exit_code: code, tokens, ...(ranModel ? { model: ranModel } : {}) };
             if (!ok) end.error = error ?? (errLines.join("\n") || `${argv[0]} exited with code ${code}`);
             finish(end);
           };
@@ -716,7 +751,9 @@ async function turnMain(root: string, id: string): Promise<number> {
 
 const CHAT_USAGE = "usage: acc chat new <project> [--goal <goal>] [--title <title>]"
   + " | send <chat> --agent claude|codex [--model <model>] [--wait] -- <message>"
-  + " | adopt <session> | attach [<chat>] <goal> | detach [<chat>] <goal> | rename <chat> <title> | rename <chat> --auto | archive <chat> | unarchive <chat> | rm <chat> | ls [<project>] [--json]";
+  + " | adopt <session> | attach [<chat>] <goal> | detach [<chat>] <goal> | rename <chat> <title> | rename <chat> --auto"
+  + " | archive <chat> | unarchive <chat> | rm <chat> | ls [<project>] [--json]"
+  + " (a <message> or <title> of - is read from stdin)";
 const NEW_CHAT_TITLE = "New chat";
 const IN_TERMINAL = "acc: the session runs in a terminal; stop it there, or take it over on the status page";
 const TITLE_MAX = 80;
@@ -935,7 +972,9 @@ async function chatMain(args: string[], root: string): Promise<number> {
     if (typeof chat === "string") return errorLine(chat);
     if (!HARNESSES[agent]) return errorLine(unknownAgent(agent));
     if (codexRefused(agent)) return errorLine(CODEX_UNTRUSTED);
-    return sendChat(root, chat.chat_id, agent, positional[1], one("model") ?? null, flags.has("wait"));
+    const message = argText(positional[1]);
+    if (!message) return errorLine(CHAT_USAGE);
+    return sendChat(root, chat.chat_id, agent, message, one("model") ?? null, flags.has("wait"));
   }
 
   if (sub === "adopt") {
@@ -982,14 +1021,15 @@ async function chatMain(args: string[], root: string): Promise<number> {
     // rename <chat> <title>: the user's title; automatic titles stop.
     // rename <chat> --auto: back to the automatic title; the user's title stays as the fallback.
     const auto = flags.has("auto");
-    const title = positional[1]?.trim();
-    if (extra(["auto"]) || (auto ? positional.length !== 1 : positional.length !== 2 || !title)) return errorLine(CHAT_USAGE);
+    if (extra(["auto"]) || positional.length !== (auto ? 1 : 2)) return errorLine(CHAT_USAGE);
+    const title = auto ? "" : argText(positional[1]).trim();
+    if (!auto && !title) return errorLine(CHAT_USAGE);
     const chat = findChat(root, positional[0]);
     if (typeof chat === "string") return errorLine(chat);
     updateChat(root, chat.chat_id, (m) => {
       if (auto) m.title_source = "auto";
       else {
-        m.title = title as string;
+        m.title = title;
         m.title_source = "user";
       }
     });

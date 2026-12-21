@@ -245,6 +245,8 @@
      dialog (which locks scrolling) then never moves the page sideways.
      App.vue turns off reka's own scrollbar padding to match. */
   html { scrollbar-gutter: stable; }
+  /* A chat fills the viewport and scrolls its own panes. */
+  html:has(.chat-page) { scrollbar-gutter: auto; }
   /* Thin scrollbars with a quiet thumb and no track, in every scrolling
      area. With "always show scrollbars" on (macOS, or a mouse attached),
      the browser's default bars are wide and gray inside the panels.
@@ -277,6 +279,9 @@
   .prose-goal pre { background: var(--muted); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 0.5rem 0.75rem; overflow-x: auto; }
   .prose-goal pre code { background: none; padding: 0; }
   .prose-goal a { text-decoration: underline; text-underline-offset: 3px; }
+  .prose-goal a[data-file] { cursor: pointer; text-decoration-style: dotted; border-radius: 0.25rem; outline: none; }
+  .prose-goal a[data-file]:hover { text-decoration-style: solid; }
+  .prose-goal a[data-file]:focus-visible { box-shadow: 0 0 0 2px var(--ring); }
 }
 
 /* A Markdown file in the chat panel's file view (lib/markdown-view.ts). */

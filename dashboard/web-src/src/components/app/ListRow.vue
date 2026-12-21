@@ -12,14 +12,16 @@
 // status color of their own: the group heading above them says the status,
 // and only a row that needs you says so, in its #reasons line.
 import { computed } from "vue"
-import { RouterLink } from "vue-router"
+import { RouterLink, type RouteLocationRaw } from "vue-router"
 import { flashOf, isPending } from "@/lib/feedback"
 import { itemTo, ui } from "@/lib/ui"
 
 const props = defineProps<{
   title: string
-  kind?: "goal" | "worktree" | "session"
+  kind?: "goal" | "worktree" | "session" | "chat"
   id?: string
+  /** Where the title links: by default the details panel of the row's kind and id. */
+  to?: RouteLocationRaw
   checked?: boolean                // the row is in the selection (lib/selection.ts)
 }>()
 const selected = computed(() => !!props.kind && ui.selected?.kind === props.kind && ui.selected?.id === props.id)
@@ -35,7 +37,7 @@ const flashN = computed(() => (key.value ? flashOf(key.value) : 0))
     <span v-if="flashN" :key="flashN" class="changed-flash pointer-events-none absolute inset-0" aria-hidden="true" />
     <div class="relative z-10 flex"><slot name="select" /></div>
     <div class="min-w-0">
-      <RouterLink v-if="kind" :to="itemTo(kind, id!)" data-row-open
+      <RouterLink v-if="kind" :to="to ?? itemTo(kind as 'goal' | 'worktree' | 'session', id!)" data-row-open
         class="block max-w-full truncate text-left text-sm font-medium outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring"
         :aria-current="selected ? 'true' : undefined">
         {{ title }}

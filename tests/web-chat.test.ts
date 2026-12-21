@@ -2,7 +2,7 @@
 // Run: tests/web-chat.test.sh (node --test tests/web-chat.test.ts)
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { STALE_ERROR, agentLabel, chatTitle, pendingGoalStep, chatEntries, chatTurns, defaultAgent, findSession, logLoader, logTurns, modelSuggestions, newestDispatch, newestGoalChat, relatedSessions, sessionTokens, showTurns, targetSession, goalChat } from "../dashboard/web-src/src/lib/chat.ts";
+import { STALE_ERROR, agentLabel, chatTitle, pendingGoalStep, chatEntries, chatTurns, findSession, lastSent, logLoader, logTurns, modelSuggestions, newestDispatch, newestGoalChat, relatedSessions, sessionTokens, showTurns, targetSession, goalChat } from "../dashboard/web-src/src/lib/chat.ts";
 import { SESSION_GLYPH, chatGlyph, isUnread } from "../dashboard/web-src/src/lib/chat-state.ts";
 import { STAGE_LABEL, asksOnRow, chatsByGoal, filterPicksBucket, goalGlyph, listedByDefault, newest, sessionGlyph, worktreeGroups } from "../dashboard/web-src/src/lib/goal-list.ts";
 import { matchItem, parse } from "../dashboard/web-src/src/lib/query.ts";
@@ -10,6 +10,8 @@ import { CHAT, SEARCH_PAGE, SEARCH_SESSION, chatFacts, excerptOf, freeWords, mar
 import { centerPath, fileKind, locate, openTab, splitMatch } from "../dashboard/web-src/src/lib/files.ts";
 import { renderDoc } from "../dashboard/web-src/src/lib/markdown-view.ts";
 import { moveTab, startingTabs, stepTab, tabHotkey, withTab, withoutTab } from "../dashboard/web-src/src/lib/tabs.ts";
+import { renderMarkdown } from "../dashboard/web-src/src/lib/markdown.ts";
+import { parseDiff } from "../dashboard/web-src/src/lib/diff.ts";
 import type { ChatItem } from "../dashboard/web-src/src/lib/types.ts";
 import { canContinueInChat } from "../dashboard/web-src/src/lib/chat-search.ts";
 
@@ -172,6 +174,15 @@ test("goalChat carries each turn's harness, model, and note", () => {
   assert.equal(turns[1].harness, "codex");
 });
 
+test("goalChat shows the model the harness reports for a running turn", () => {
+  const running = { meta: { ...meta("x9", "claude", "2026-12-15T10:00:00Z"), turn_model: { at: "2026-12-15T10:00:01Z", model: "claude-haiku-5-5" } },
+    running: true, stale: false, items: [u("go", "2026-12-15T10:00:01Z", { model: null })] };
+  assert.equal(goalChat([running])[0].model, "claude-haiku-5-5");
+  // meta.turn_model of an older turn does not name this one
+  const older = { ...running, meta: { ...running.meta, turn_model: { at: "2026-12-15T09:00:00Z", model: "claude-haiku-5-5" } } };
+  assert.equal(goalChat([older])[0].model, null);
+});
+
 test("goalChat fails an open last turn only in the session that is not running", () => {
   const ended = goalChat([claude, codex]);
   assert.deepEqual(ended[3].end, { ok: false, error: STALE_ERROR, tokens: null });
@@ -199,11 +210,16 @@ test("targetSession picks the newest dispatch of the harness, or null", () => {
   assert.equal(targetSession([], "claude"), null);
 });
 
-test("defaultAgent is the harness of the last turn, else claude", () => {
-  assert.equal(defaultAgent(goalChat([claude, codex])), "codex");
-  assert.equal(defaultAgent(goalChat([claude])), "claude");
-  assert.equal(defaultAgent(goalChat([codex])), "codex");
-  assert.equal(defaultAgent([]), "claude");
+test("lastSent is the harness and model of the chat's last sent message, else claude", () => {
+  assert.deepEqual(lastSent([claude, codex]), { agent: "codex", model: "gpt-5-mini" });
+  assert.deepEqual(lastSent([claude]), { agent: "claude", model: "opus" });
+  assert.deepEqual(lastSent([]), { agent: "claude", model: "" });
+  // a queued message is the last one sent
+  const queuedOnClaude = { ...claude, queue: [{ qid: "q", message: "next", model: null, at: "2026-12-15T09:04:00Z" }] };
+  assert.deepEqual(lastSent([queuedOnClaude, codex]), { agent: "claude", model: "" });
+  // a new session whose first turn has not started: its record names the harness and model
+  const fresh = { meta: meta("x2", "codex", "2026-12-15T09:05:00Z", "gpt-5"), running: true, stale: false, items: [] };
+  assert.deepEqual(lastSent([claude, codex, fresh]), { agent: "codex", model: "gpt-5" });
 });
 
 test("modelSuggestions lists the models used with a harness, newest first, once each", () => {
@@ -633,4 +649,54 @@ test("terminal: turns read from the transcript are marked, and only terminal ses
   assert.ok(!canContinueInChat({ ...s, agent: "opencode" }));
   assert.ok(!canContinueInChat({ ...s, mode: "dispatched" }));
   assert.ok(!canContinueInChat({ ...s, dispatch: { id: "d", running: false, failed: false, tokens: { input: 0, output: 0, cache_read: 0 }, chat_id: "c" } }));
+});
+
+test("a turn's model: the one the harness reported, else the one picked", () => {
+  const log = (items: ChatItem[]) => ({ meta: { dispatch_id: "d", agent: "claude", model: null, created_at: at }, items, running: false, stale: false });
+  const picked: ChatItem = { type: "user", text: "a", at, model: "opus" };
+  const reported: ChatItem = { type: "turn_end", at, ok: true, exit_code: 0, tokens, model: "claude-opus-5-5" };
+  assert.equal(goalChat([log([picked, reported])])[0].model, "claude-opus-5-5");
+  assert.equal(goalChat([log([picked, end(true)])])[0].model, "opus");
+  assert.equal(goalChat([log([user("b"), end(true)])])[0].model, null);
+});
+
+test("markdown links: web links open in a new tab, file links only with fileLinks", () => {
+  const f = (t: string) => renderMarkdown(t, { fileLinks: true }).html;
+  assert.equal(f("see https://x.io/a."), '<p>see <a href="https://x.io/a" target="_blank" rel="noopener noreferrer">https://x.io/a</a>.</p>');
+  assert.match(f("`src/lib/a.ts:3`"), /<a data-file="src\/lib\/a.ts:3" role="button" tabindex="0"><code>src\/lib\/a.ts:3<\/code><\/a>/);
+  assert.match(f("[a](src/a.md)"), /data-file="src\/a.md"/);
+  assert.equal(f("`npm i` `a.ts`"), "<p><code>npm i</code> <code>a.ts</code></p>", "no slash, or spaces: not a path");
+  assert.equal(f("[x](javascript:alert(1))"), "<p>[x](javascript:alert(1))</p>");
+  assert.doesNotMatch(f('[a](x/y.ts" onclick="z)'), /onclick="/);
+  assert.equal(renderMarkdown("`a/b.ts` [l](c/d.md)").html, "<p><code>a/b.ts</code> [l](c/d.md)</p>", "no file links without the option");
+});
+
+test("parseDiff numbers each line in the old and the new file", () => {
+  const rows = parseDiff("diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -2,3 +2,3 @@ fn\n a\n-b\n+c\n d\n\\ No newline at end of file\n");
+  assert.deepEqual(rows.map((r) => [r.kind, r.text, r.old, r.new]), [
+    ["hunk", "@@ -2,3 +2,3 @@ fn", null, null],
+    ["ctx", "a", 2, 2], ["del", "b", 3, null], ["add", "c", null, 3], ["ctx", "d", 4, 4],
+  ]);
+});
+
+test("splitAttachments finds attachment lines after each part of messages that ran together", async () => {
+  const { splitAttachments } = await import("../dashboard/web-src/src/lib/chat.ts")
+  const h = "a".repeat(64)
+  const r = splitAttachments(`one [Image #1]\n\n[Image #1]: /x/chat-images/${h}.png\n\ntwo [Image #1]\n\n[Image #1]: /x/chat-images/${"b".repeat(64)}.png`)
+  assert.equal(r.text, "one [Image #1]\n\ntwo [Image #1]")
+  assert.deepEqual(r.images.map((i) => i.name), [`${h}.png`, `${"b".repeat(64)}.png`])
+})
+
+test("mergeRecent keeps each harness and model once, newest first, at most max", async () => {
+  const { mergeRecent } = await import("../dashboard/web-src/src/lib/recent-models.ts");
+  const list = [{ agent: "claude", model: "claude-opus-5-5", at: "2026-12-17T10:00:00Z" }];
+  const seen = [
+    { agent: "codex", model: "gpt-6.2-sol", at: "2026-12-17T11:00:00Z" },
+    { agent: "claude", model: "claude-opus-5-5", at: "2026-12-17T12:00:00Z" },
+    { agent: "claude", model: "", at: "2026-12-17T13:00:00Z" },
+    { agent: "codex", model: "gpt-6.1-terra", at: "2026-12-17T09:00:00Z" },
+  ];
+  assert.deepEqual(mergeRecent(list, seen).map((r) => `${r.agent}:${r.model}@${r.at.slice(11, 13)}`),
+    ["claude:claude-opus-5-5@12", "codex:gpt-6.2-sol@11", "codex:gpt-6.1-terra@09"]);
+  assert.equal(mergeRecent(list, seen, 2).length, 2);
 });

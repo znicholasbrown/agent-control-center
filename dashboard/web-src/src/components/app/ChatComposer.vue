@@ -1,8 +1,9 @@
 <script setup lang="ts">
 // The message box of a chat, after the AI Elements Prompt Input pattern: the
 // attachments, the text, then a row with Attach, the harness and model menu
-// (ModelPicker), and one solid button. The harness is by default the one of
-// the last turn; the model applies to that one turn. Enter sends; Shift+Enter
+// (ModelPicker), and one solid button. The harness and model are by default
+// the ones of the chat's last sent message (lastSent), until you pick others in
+// this box; the model applies to the turn it is sent with. Enter sends; Shift+Enter
 // (or Enter while an input method composes) adds a line.
 //
 // Attachments: paste files, drop them on the box (or on the chat page, which
@@ -34,8 +35,10 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import FileIcon from "./files/FileIcon.vue"
 import FileSearch from "./files/FileSearch.vue"
 import ModelPicker from "./ModelPicker.vue"
-import { AGENTS, agentLabel, attachmentRefs, defaultAgent, dropRef, insertRef, modelSuggestions, projectPathOf, refSpans, splitAttachments, goalChat, type SessionLog } from "@/lib/chat"
+import { AGENTS, agentLabel, attachmentRefs, dropRef, insertRef, modelSuggestions, projectPathOf, refSpans, splitAttachments, lastSent, goalChat, type SessionLog } from "@/lib/chat"
 import { imageUrl, uploadAttachment, type Attachments } from "@/lib/chats"
+import { readDraft, writeDraft } from "@/lib/drafts"
+import { noteModels, recentModels } from "@/lib/recent-models"
 import { fileName, folderOf, locate } from "@/lib/files"
 
 const props = withDefaults(defineProps<{
@@ -58,16 +61,27 @@ const props = withDefaults(defineProps<{
 /** The error line under the box: a failed send, or one the page sets. */
 const error = defineModel<string | null>("error", { default: null })
 
+// The harness and model picked in this box; null until a pick (or a draft) sets them.
 const picked = ref<string | null>(null)
-const model = ref("")
+const pickedModel = ref<string | null>(null)
 const text = ref("")
 const sending = ref(false)
 const stopping = ref(false)
+const last = computed(() => lastSent(props.sessions))
 const agent = computed({
-  get: () => picked.value ?? defaultAgent(goalChat(props.sessions)),
+  get: () => picked.value ?? last.value.agent,
   set: (a: string) => { picked.value = a },
 })
+// The last model goes only with its own harness: another harness starts at its default.
+const model = computed({
+  get: () => pickedModel.value ?? (agent.value === last.value.agent ? last.value.model : ""),
+  set: (m: string) => { pickedModel.value = m },
+})
 const used = computed(() => Object.fromEntries(AGENTS.map((a) => [a, modelSuggestions(props.sessions, a)])))
+// The models this chat's turns ran with go into the picker's Recent group (lib/recent-models.ts).
+watch(() => props.sessions, (s) => {
+  noteModels(goalChat(s).flatMap((t) => (t.model ? [{ agent: t.harness, model: t.model, at: t.at }] : [])))
+}, { immediate: true })
 const busy = computed(() => props.runningAgents.includes(agent.value))
 
 // Attachments, in the order they were added. An upload has `name` once it
@@ -90,21 +104,16 @@ const hasText = computed(() => !!text.value.trim())
 const canSend = computed(() => !props.disabled && !sending.value && !uploading.value && hasText.value)
 const canStop = computed(() => busy.value && !!props.stop && !hasText.value)
 
-// The draft in localStorage. Attachments go in once they are stored.
+// The draft in localStorage (lib/drafts.ts). Attachments go in once they are stored.
 type Kept = Pick<Attachment, "n" | "kind" | "label" | "name" | "path" | "size">
-interface Draft { text: string; attachments?: Kept[]; images?: { n: number; name: string }[]; agent: string | null; model: string }
-const DRAFT = `acc.draft.${props.draftKey}`
+interface Draft { text: string; attachments?: Kept[]; images?: { n: number; name: string }[]; agent: string | null; model: string | null }
 function loadDraft() {
-  let d: Partial<Draft> | null = null
-  try {
-    d = JSON.parse(localStorage.getItem(DRAFT) ?? "null")
-  } catch {
-    d = null
-  }
+  const d = readDraft(props.draftKey) as Partial<Draft> | null
   if (!d || typeof d.text !== "string") return
   text.value = d.text
   picked.value = typeof d.agent === "string" ? d.agent : null
-  model.value = typeof d.model === "string" ? d.model : ""
+  // Drafts from before kept "" for "not picked" when no harness was picked.
+  pickedModel.value = typeof d.model === "string" && (d.model || picked.value) ? d.model : null
   // Drafts from before files kept only images.
   const kept: Kept[] = Array.isArray(d.attachments) ? d.attachments
     : Array.isArray(d.images) ? d.images.map((i) => ({ n: i.n, kind: "image", label: `Image #${i.n}`, name: i.name, path: null, size: null })) : []
@@ -114,11 +123,11 @@ function loadDraft() {
   nextN = Math.max(0, ...attachments.value.map((a) => a.n)) + 1
 }
 loadDraft()
-watch([text, attachments, picked, model], () => {
+watch([text, attachments, picked, pickedModel], () => {
   const kept: Kept[] = attachments.value.filter(ready).map(({ n, kind, label, name, path, size }) => ({ n, kind, label, name, path, size }))
-  if (!text.value && !kept.length) return localStorage.removeItem(DRAFT)
-  const d: Draft = { text: text.value, attachments: kept, agent: picked.value, model: model.value }
-  localStorage.setItem(DRAFT, JSON.stringify(d))
+  if (!text.value && !kept.length) return writeDraft(props.draftKey, null)
+  const d: Draft = { text: text.value, attachments: kept, agent: picked.value, model: pickedModel.value }
+  writeDraft(props.draftKey, d)
 }, { deep: true })
 
 /**
@@ -422,7 +431,7 @@ const textClass = "px-2 py-1.5 text-sm leading-6 whitespace-pre-wrap [overflow-w
             <FileSearch :chat="chat" :project="project" :open="[]" autofocus @open="pickProjectFile" />
           </PopoverContent>
         </Popover>
-        <ModelPicker v-model:agent="agent" v-model:model="model" :used="used" :disabled="sending" />
+        <ModelPicker v-model:agent="agent" v-model:model="model" :used="used" :recent="recentModels" :disabled="sending" />
         <Tooltip>
           <TooltipTrigger as-child>
             <span class="ml-auto inline-flex" tabindex="-1">
