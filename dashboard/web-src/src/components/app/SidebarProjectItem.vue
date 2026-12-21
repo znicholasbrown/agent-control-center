@@ -29,7 +29,7 @@ const subPages = computed(() => [
 <template>
   <SidebarMenuItem>
     <SidebarMenuButton as-child :is-active="ui.view === 'project' && ui.page === p.slug" class="pr-8" :aria-label="`${p.name}, ${plural(openCount, 'open task')}`">
-      <RouterLink :to="projectTo(p.slug)"><ProjectIcon :project="p" />{{ p.name }}</RouterLink>
+      <RouterLink :to="projectTo(p.slug)"><ProjectIcon :project="p" /><span class="min-w-0 truncate">{{ p.name }}</span></RouterLink>
     </SidebarMenuButton>
     <SidebarMenuAction :aria-label="`${expanded ? 'Hide' : 'Show'} pages for ${p.name}`" :aria-expanded="expanded" @click="$emit('toggle')">
       <ChevronRight class="transition-transform" :class="expanded && 'rotate-90'" />

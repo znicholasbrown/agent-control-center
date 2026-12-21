@@ -70,7 +70,7 @@ const menu = computed(() => [
       <IconTip v-if="waiting" :icon="Bell" label="Needs you" icon-class="size-4 text-state-cleanup-foreground" class="relative z-10 mt-0.5 shrink-0" />
       <IconTip v-else-if="desk" :icon="WorkingRing" label="Working" icon-class="size-4" class="relative z-10 mt-0.5 shrink-0" />
       <RouterLink :to="itemTo('session', s.id)" data-row-open
-        :class="desk ? 'text-base' : 'text-[15px]'" class="line-clamp-3 leading-snug font-semibold outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring"
+        :class="desk ? 'text-base' : 'text-[17px]'" class="line-clamp-3 leading-snug font-semibold outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring"
         :aria-current="selected ? 'true' : undefined">
         {{ waiting ? needs ?? title : title }}
       </RouterLink>

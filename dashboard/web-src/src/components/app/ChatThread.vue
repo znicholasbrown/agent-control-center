@@ -124,7 +124,7 @@ const running = computed(() => props.sessions
           </p>
           <ol v-if="open.has(m.key)" class="mt-1.5 flex flex-col gap-1.5 border-l pl-3 text-xs text-muted-foreground">
             <li v-for="(w, k) in m.items" :key="k" class="[overflow-wrap:anywhere]">
-              <div v-if="w.kind === 'text'" class="prose-handoff py-0.5 text-[13px] text-muted-foreground" v-html="html(w.text)" />
+              <div v-if="w.kind === 'text'" class="prose-handoff py-0.5 text-[15px] text-muted-foreground" v-html="html(w.text)" />
               <p v-else class="font-mono"><span class="text-foreground">{{ w.name }}</span> {{ w.summary }}</p>
             </li>
           </ol>
@@ -134,7 +134,7 @@ const running = computed(() => props.sessions
             <li v-for="p in m.paths" :key="p">
               <Tooltip>
                 <TooltipTrigger as-child>
-                  <button type="button" class="inline-flex max-w-60 items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[11px] text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                  <button type="button" class="inline-flex max-w-60 items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[13px] text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                     @click="emit('open-file', p)"><FileText class="size-3 shrink-0" aria-hidden="true" /><span class="truncate">{{ fileName(p) }}</span></button>
                 </TooltipTrigger>
                 <TooltipContent>{{ p }}</TooltipContent>
@@ -161,7 +161,7 @@ const running = computed(() => props.sessions
                 <a :href="imageUrl(i.name)" target="_blank" rel="noopener" class="block size-16 overflow-hidden rounded-md border bg-background outline-none focus-visible:ring-2 focus-visible:ring-ring">
                   <img :src="imageUrl(i.name)" :alt="`Image #${i.n}`" class="size-full object-cover" loading="lazy" />
                 </a>
-                <span class="pointer-events-none absolute bottom-0.5 left-0.5 rounded bg-background/85 px-1 font-mono text-[10px] leading-4">#{{ i.n }}</span>
+                <span class="pointer-events-none absolute bottom-0.5 left-0.5 rounded bg-background/85 px-1 font-mono text-[12px] leading-4">#{{ i.n }}</span>
               </li>
             </ul>
             <ul v-if="m.files?.length" class="mt-2 flex flex-wrap gap-2" aria-label="Attached files">
@@ -172,7 +172,7 @@ const running = computed(() => props.sessions
                   @click="!f.upload && projectPathOf(f.path, project) && emit('open-file', projectPathOf(f.path, project)!)">
                   <FileIcon :path="f.path" class="size-3.5 shrink-0 text-muted-foreground" />
                   <span class="truncate font-medium">{{ fileName(f.path) }}</span>
-                  <span class="shrink-0 font-mono text-[10px] text-muted-foreground">#{{ f.n }}</span>
+                  <span class="shrink-0 font-mono text-[12px] text-muted-foreground">#{{ f.n }}</span>
                 </component>
               </li>
             </ul>

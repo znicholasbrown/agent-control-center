@@ -58,7 +58,7 @@ const selected = (t: Task) => ui.selected?.kind === "task" && ui.selected?.id ==
             :class="selected(t) && 'bg-muted'">
             <span class="relative z-10"><WorkTrack v-if="wtOf(t)" :worktree="wtOf(t)!" /></span>
             <RouterLink :to="itemTo('task', t.id)" :title="plain(t.title)" data-row-open
-              class="truncate font-mono text-[12.5px] outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring"
+              class="truncate font-mono text-[14.5px] outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring"
               :aria-current="selected(t) ? 'true' : undefined">{{ t.task }}</RouterLink>
             <IconTip v-if="wtOf(t)?.pr" :icon="GitPullRequest" :label="`PR #${wtOf(t)!.pr!.number}`" icon-class="size-3"
               class="relative z-10 text-xs text-state-active-foreground">#{{ wtOf(t)!.pr!.number }}</IconTip>

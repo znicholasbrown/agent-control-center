@@ -9,6 +9,15 @@
 @theme inline {
     --font-sans: 'Geist Variable', ui-sans-serif, system-ui, sans-serif;
     --font-mono: 'Geist Mono Variable', ui-monospace, monospace;
+    /* Every text size is 2px larger than Tailwind's default. Spacing keeps
+       its default scale, so the text grows and the layout does not zoom.
+       The few fixed pixel sizes in components are 2px larger too. */
+    --text-xs: calc(0.75rem + 2px);
+    --text-sm: calc(0.875rem + 2px);
+    --text-base: calc(1rem + 2px);
+    --text-lg: calc(1.125rem + 2px);
+    --text-xl: calc(1.25rem + 2px);
+    --text-2xl: calc(1.5rem + 2px);
     /* Control-center semantic tokens. Defined with the shadcn variables in
        :root and .dark below, so a hand-authored theme overrides them in
        the same place. Components use only these and the shadcn tokens. */
@@ -227,7 +236,7 @@
     @apply border-border outline-ring/50;
     }
   body {
-    @apply bg-background text-foreground;
+    @apply bg-background text-foreground text-base;
     @apply font-sans;
     }
 }
