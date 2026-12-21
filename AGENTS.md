@@ -12,15 +12,15 @@ agent-control-center/
 ├── guidelines/          ← writing and coding guidelines
 ├── skills/              ← lifecycle skills (/start-project, /resume-project, /finish-project), /add-icons
 ├── memory/              ← global memory (committed, syncs via git)
-├── templates/           ← PROJECT.md, handoff, and notes templates
-├── bin/                 ← acc (one entry point), task-new, wt-new, wt-ls, wt-prune, status, dashboard, icons, guard-path.sh, sync.sh, bootstrap.sh
+├── templates/           ← PROJECT.md, goal, and notes templates
+├── bin/                 ← acc (one entry point), goal-new, wt-new, wt-ls, wt-prune, status, dashboard, icons, guard-path.sh, sync.sh, bootstrap.sh, migrate-goals
 ├── dashboard/           ← status scanner and the local status page (bin/status, bin/dashboard)
 ├── icons/               ← custom project icons copied from repos (bin/icons sync; optional)
 └── projects/            ← one directory per project
     ├── INDEX.md         ← registry of all projects
     └── <slug>/
         ├── PROJECT.md   ← manifest: repos, remotes, status, extends
-        ├── handoffs/    ← one markdown file per task (committed)
+        ├── goals/       ← one goal file per goal (committed)
         ├── notes/       ← project memory (committed)
         └── code/        ← clones + worktrees (GITIGNORED, disposable)
 ```
@@ -30,7 +30,7 @@ agent-control-center/
 Cross-project mistakes waste time and tokens. Follow these rules:
 
 - Your writable workspace is the current project — every worktree under
-  the `projects/<slug>/` you are working in (any repo, any task). You do
+  the `projects/<slug>/` you are working in (any repo, any goal). You do
   not need to launch inside a specific worktree; being anywhere in your
   project is enough. The guard derives the project from your session's
   working directory.
@@ -39,7 +39,7 @@ Cross-project mistakes waste time and tokens. Follow these rules:
   your path — do not work around the guard.
 - `code/<repo>/main` is a read-only reference. You may read it from any
   project. Never edit it.
-- In handoffs, notes, and memory, store repo-relative paths, never
+- In goal files, notes, and memory, store repo-relative paths, never
   absolute paths into a specific worktree. Absolute paths go stale when
   worktrees change and cause the next agent to work in the wrong tree.
 - Never run `git clean -dfx` at the control-center root. It would delete
@@ -50,14 +50,14 @@ Cross-project mistakes waste time and tokens. Follow these rules:
 - `code/<repo>/main` is the reference checkout. Read it, pull it, never
   edit it.
 - Create a worktree only when you are about to edit repo X and no
-  worktree is bound to your current task. Use `bin/wt-new <repo> <task-slug>`.
-  It creates `code/<repo>/<task-slug>`, copies untracked env files, and
-  creates the task handoff if missing — then binds it to the worktree.
-  A handoff without a `worktree:` frontmatter key is unbound.
-- To create a task before any code work, use `bin/task-new <task-slug>`.
-  It writes the handoff and creates no worktree. People
-  create tasks the same way from the status page (New task).
-- Reuse the task's existing worktree for follow-up work on the same
+  worktree is bound to your current goal. Use `bin/wt-new <repo> <goal-slug>`.
+  It creates `code/<repo>/<goal-slug>`, copies untracked env files, and
+  creates the goal file if missing. Then it binds the goal file to the worktree.
+  A goal file without a `worktree:` frontmatter key is unbound.
+- To create a goal before any code work, use `bin/goal-new <goal-slug>`.
+  It writes the goal file and creates no worktree. People
+  create goals the same way from the status page (New goal).
+- Reuse the goal's existing worktree for follow-up work on the same
   branch or PR.
 - One session may work across all of its project's worktrees; you do not
   need a separate session per worktree.
@@ -70,7 +70,7 @@ Cross-project mistakes waste time and tokens. Follow these rules:
 |---|---|---|
 | Global | `memory/global/` | User preferences, cross-project facts |
 | Project | `projects/<slug>/notes/` | Durable project knowledge; spans that project's repos |
-| Task | `projects/<slug>/handoffs/<task>.md` | Live session state, next steps |
+| Goal | `projects/<slug>/goals/<goal>.md` | Live session state, next steps |
 | Repo | inside each repo (`AGENTS.md`, docs) | Team-owned; travels with the repo |
 
 Rules:
@@ -79,16 +79,16 @@ Rules:
 - Make line-level edits to memory files. Never rewrite a file wholesale.
 - Re-read a memory file immediately before you write to it; another
   session may have changed it.
-- On `/finish-project`, distill handoffs and notes into the PROJECT.md
+- On `/finish-project`, distill goal files and notes into the PROJECT.md
   outcome section, and promote durable cross-project learnings to
   `memory/global/`.
 
-## Handoff discipline
+## Goal file discipline
 
-- Read your task's handoff file before starting work.
+- Read your goal file before starting work.
 - Keep `status:` to one of `active`, `paused`, `done`, or `abandoned`,
   with no text after it. `bin/status` and the status page classify
-  tasks by this value; put the reason in the body.
+  goals by this value; put the reason in the body.
 - To see work that needs cleanup across projects (merged but still active,
   finished but worktree on disk, lost sessions), run `bin/status`.
 - Update it before your session ends: current state, decisions made,
@@ -114,19 +114,19 @@ tracker:
 for that project. A missing `tracker:` key means the question was
 never asked; ask once at a natural moment and record the answer.
 
-Each task's ticket lives in its handoff frontmatter. The convention
+Each goal's ticket lives in its goal file frontmatter. The convention
 mirrors worktree binding:
 
 - No `ticket:` key — tracking not yet discussed. When work on the
-  task starts, ask for a ticket reference, or offer to create an
+  goal starts, ask for a ticket reference, or offer to create an
   issue under the project's tracker.
 - `ticket: none` — the user declined tracking. Never ask again.
-- `ticket: <url or id>` — the task is tracked.
+- `ticket: <url or id>` — the goal is tracked.
 
 Keep the tracker current at these moments, one short ask each:
 
-- Work start: offer to move the task's ticket to In Progress.
-- Session end: if the handoff update records new decisions or a
+- Work start: offer to move the goal's ticket to In Progress.
+- Session end: if the goal file update records new decisions or a
   status change, offer to mirror them to the ticket as one batched
   update.
 
@@ -152,7 +152,7 @@ Hard rules:
 - Never commit or push inside any repo under `code/` unless the user
   explicitly asks for it in the current session.
 - Hooks run `bin/sync.sh pull` at session start and `bin/sync.sh push` at
-  session end so the remote always has current handoffs.
+  session end so the remote always has current goal files.
 
 ## Shared machine
 
@@ -180,7 +180,7 @@ the next agent cannot find them. `.tmp/` is disposable.
 - Code: follow `guidelines/coding.md`, and defer to the conventions of
   the repo you are working in.
 - Writing: the guidelines below apply to every reply, summary, doc,
-  handoff, and piece of copy. `guidelines/models.md` adds the
+  goal file, and piece of copy. `guidelines/models.md` adds the
   adjustments for each model. `guidelines/SOURCES.md` records where
   each rule comes from.
 

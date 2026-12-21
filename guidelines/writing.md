@@ -1,7 +1,7 @@
 # Writing guidelines
 
 These rules apply to everything an agent writes for a person: replies,
-final summaries, docs, handoffs, notes, PR text, UI copy, and design
+final summaries, docs, goal files, notes, PR text, UI copy, and design
 labels. The source of each rule is in `guidelines/SOURCES.md`.
 Model-specific adjustments are in `guidelines/models.md`.
 

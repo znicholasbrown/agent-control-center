@@ -38,13 +38,13 @@ is missing, run `bin/bootstrap.sh` from a control-center checkout.
    continuing. Deleting `code/` is only safe when every commit is on a
    remote.
 3. **Distill the outcome.** Write PROJECT.md's Outcome section from the
-   handoffs and notes: what shipped (PR links), key decisions, and an
+   goal files and notes: what shipped (PR links), key decisions, and an
    explicit list of loose ends. Reference PRs and commits by link or
    hash; do not restate diffs.
 4. **Propose tracker close-out.** Skip when PROJECT.md has
    `tracker: none`, no `tracker:` key, or the session has no tracker
    tooling. Otherwise propose one batched update: close or update each
-   task's remaining ticket (note its loose ends on it), and mark the
+   goal's remaining ticket (note its loose ends on it), and mark the
    tracker project or milestone done. State each write concretely and
    apply only what the user approves. Never write to a tracker without
    explicit approval (see AGENTS.md, Tracker hygiene).
@@ -53,7 +53,7 @@ is missing, run `bin/bootstrap.sh` from a control-center checkout.
    new skill in `$CC/skills/` if it is a reusable procedure. Ask the
    user before creating a new skill.
 6. **Close out the docs.** Set `status: done` in PROJECT.md frontmatter
-   and in every handoff's frontmatter; update the project's row in
+   and in every goal file's frontmatter; update the project's row in
    `$CC/projects/INDEX.md`.
 7. **Delete `code/`.** For each repo: `git -C code/<repo>/main worktree
    remove <path>` for every worktree, then delete the repo directory.

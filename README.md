@@ -1,7 +1,7 @@
 # agent-control-center
 
 A shared workspace for your coding agents. It keeps each project's code,
-notes, and task handoffs in one place. Any agent, on any machine, can
+notes, and goal files in one place. Any agent, on any machine, can
 continue where the last session stopped.
 
 It works with any agent CLI that reads `AGENTS.md`, such as Claude Code,
@@ -11,9 +11,9 @@ opencode, Codex, and Gemini CLI.
 
 | Without a control center | With a control center |
 |---|---|
-| 🧠 Each session starts from zero. You explain the task again. | Each task has a **handoff** file with its state, decisions, and next steps. The next session reads it first. |
-| 💥 Two agents edit the same checkout and break each other's work. | Each task gets its own **Git worktree**. A guard blocks writes to other projects. |
-| 💻 Context stays on one laptop or inside one agent CLI. | Handoffs and notes are **Markdown in Git**. They sync to every machine, and every agent CLI can read them. |
+| 🧠 Each session starts from zero. You explain the task again. | Each goal has a **goal file** with its state, decisions, and next steps. The next session reads it first. |
+| 💥 Two agents edit the same checkout and break each other's work. | Each goal gets its own **Git worktree**. A guard blocks writes to other projects. |
+| 💻 Context stays on one laptop or inside one agent CLI. | Goal files and notes are **Markdown in Git**. They sync to every machine, and every agent CLI can read them. |
 | 📜 Each tool has its own rules, and the rules drift apart. | One **`AGENTS.md`** and one set of guidelines apply to every session. |
 
 ## When it fits
@@ -30,10 +30,10 @@ The agent's own memory and the repository's docs are enough for that.
 ### Two sessions, start to end
 
 Two agents work on the same project at the same time, each on its own
-task. They can run on one machine or on different machines. Handoffs
+goal. They can run on one machine or on different machines. Goal files
 and notes sync through the control center's own Git remote. Code comes
 from the project's code repositories, and a project can have many.
-Agents update handoffs while they work. Sync runs each time a session
+Agents update goal files while they work. Sync runs each time a session
 starts or ends, which happens many times a day (see
 [When sync runs](#when-sync-runs)).
 
@@ -45,21 +45,21 @@ sequenceDiagram
     participant R@{ "type": "collections" } as Project code repository
 
     Note over A,R: 1. Each session starts
-    CC->>A: Pull handoffs and notes
-    CC->>B: Pull handoffs and notes
-    A->>A: Read the fix-retry-logic handoff
-    B->>B: Read the add-csv-export handoff
+    CC->>A: Pull goal files and notes
+    CC->>B: Pull goal files and notes
+    A->>A: Read the fix-retry-logic goal file
+    B->>B: Read the add-csv-export goal file
 
     Note over A,R: 2. Each session works in its own worktree
     R->>A: Fetch code into the fix-retry-logic worktree
     R->>B: Fetch code into the add-csv-export worktree
-    A->>A: Edit code and update the handoff
-    B->>B: Edit code and update the handoff
+    A->>A: Edit code and update the goal file
+    B->>B: Edit code and update the goal file
     A-->>R: Push code, only when you ask
 
     Note over A,R: 3. Each session ends: exit, /clear, /resume, or logout
-    A->>CC: Push handoffs and notes
-    B->>CC: Push handoffs and notes
+    A->>CC: Push goal files and notes
+    B->>CC: Push goal files and notes
 ```
 
 **How to read the diagram**
@@ -76,15 +76,15 @@ sequenceDiagram
 Sessions A and B run at the same time. The diagram lists their steps
 one after the other only because a diagram must draw them in some
 order. A later session, on any machine, starts at phase 1 with the
-latest handoffs. That is how work continues across days and machines.
+latest goal files. That is how work continues across days and machines.
 
 #### When sync runs
 
 | Event | Sync |
 |---|---|
-| ▶️ A session starts: new, resumed, after `/clear`, or after the context is compacted | Pull the latest handoffs and notes |
-| ⏹️ A session ends: exit, `/clear`, `/resume`, or logout | Push handoffs and notes |
-| 📋 `/start-project` or `/finish-project` runs | Push handoffs and notes |
+| ▶️ A session starts: new, resumed, after `/clear`, or after the context is compacted | Pull the latest goal files and notes |
+| ⏹️ A session ends: exit, `/clear`, `/resume`, or logout | Push goal files and notes |
+| 📋 `/start-project` or `/finish-project` runs | Push goal files and notes |
 
 `/clear` and `/resume` end one session and start the next, so they push
 and then pull. You do not need to quit an agent to sync. Each push
@@ -97,10 +97,10 @@ automatically yet.
 | Part | What it holds | When it changes | Synced |
 |---|---|---|---|
 | **Project manifest** | The project's repositories and status | When a project starts and finishes | ✅ |
-| **Handoff** | One task: goal, state, decisions, dead ends, next steps | While the agent works, and before the session ends | ✅ |
-| **Notes** | Project knowledge that outlasts one task: designs, plans, system facts | When an agent learns something lasting | ✅ |
+| **Goal file** | One goal: its description, state, decisions, dead ends, next steps | While the agent works, and before the session ends | ✅ |
+| **Notes** | Project knowledge that outlasts one goal: designs, plans, system facts | When an agent learns something lasting | ✅ |
 | **Global memory** | Preferences and facts for every project | When a lesson applies beyond one project | ✅ |
-| **Code** | Clones and task worktrees | While agents work | ❌ Cloned again from the manifest |
+| **Code** | Clones and goal worktrees | While agents work | ❌ Cloned again from the manifest |
 
 ### Where agents can write
 
@@ -111,7 +111,7 @@ inside the project where its session runs.
 projects/
 ├── billing-api/                  ← sessions A and B run here
 │   ├── PROJECT.md
-│   ├── handoffs/
+│   ├── goals/
 │   ├── notes/
 │   └── code/
 │       └── api/
@@ -135,8 +135,8 @@ Run these commands in any agent session:
 | Command | What it does |
 |---|---|
 | `/start-project` | Creates a project, clones its repositories, and registers it. |
-| `/resume-project` | Pulls the latest documents, checks which branches have merged, and summarizes each active task. |
-| `/resume-project <task>` | Does the same, then continues that task from its handoff. |
+| `/resume-project` | Pulls the latest documents, checks which branches have merged, and summarizes each active goal. |
+| `/resume-project <goal>` | Does the same, then continues that goal from its goal file. |
 | `/finish-project` | Checks that no work is unpushed, records the outcome, saves lasting lessons to global memory, and deletes the project's code. |
 
 `bin/link.sh` makes these commands available in each agent CLI. It
@@ -144,17 +144,17 @@ links them into `~/.claude/skills` for Claude Code and writes command
 files for opencode. When `~/.codex` exists, it also links them into
 `~/.agents/skills`, where Codex reads personal skills.
 
-To create a task without a worktree, for example to plan it first, write
-its handoff (the status page's New task button does the same):
+To create a goal without a worktree, for example to plan it first, write
+its goal file (the status page's New goal button does the same):
 
 ```sh
-bin/task-new <task-slug> [--project <slug>] [--title <text>] [--goal <text>] [--ticket <ref>]
+bin/goal-new <goal-slug> [--project <slug>] [--title <text>] [--description <text>] [--ticket <ref>]
 ```
 
-To start work on a repository, create a worktree for the task:
+To start work on a repository, create a worktree for the goal:
 
 ```sh
-bin/wt-new <repo> <task-slug>
+bin/wt-new <repo> <goal-slug>
 ```
 
 ### The acc command
@@ -164,25 +164,25 @@ bin/wt-new <repo> <task-slug>
 
 | Command | What it does |
 |---|---|
-| `acc status` | Shows every task, worktree, session, and release (same as `bin/status`). |
-| `acc run <project>/<task> [--agent claude\|codex] [--model <model>] [--dry-run]` | Pulls the docs, starts the agent in the task's worktree with a prompt that points at the handoff, then pushes the docs when the agent exits. `--dry-run` prints the command and starts nothing. |
-| `acc dispatch <project>/<task> [--agent claude\|codex] [--model <model>] [--wait] [-- <message>]` | Starts a session without a terminal and prints its dispatch id. `acc dispatch --id <id> [--model <model>] [--wait] [--] <message>` continues it; `--model` applies to that turn only. `acc dispatch --stop <id>` stops the running turn. `acc dispatch --isolate <id> on\|off` turns the notes about other sessions off or on. `acc dispatch --wait-idle <id> [--timeout <seconds>]` waits until no turn runs (default 300 s); it exits 1 on timeout. |
-| `acc chat new <project> [--task <task>]... [--title <title>]` | Starts a chat in the project and prints its id. `acc chat send <chat> --agent claude\|codex [--model <model>] [--wait] -- <message>` sends a message to that harness's session in the chat; while that session runs a turn, the message is queued (the command prints `queued <id>`) and runs as its next turn. `acc chat attach [<chat>] <task>` and `acc chat detach [<chat>] <task>` attach or detach a task; in a chat turn, the chat id is optional. `acc chat rename <chat> <title>` renames it. `acc chat ls [<project>] [--json]` lists chats. |
+| `acc status` | Shows every goal, worktree, session, and release (same as `bin/status`). |
+| `acc run <project>/<goal> [--agent claude\|codex] [--model <model>] [--dry-run]` | Pulls the docs, starts the agent in the goal's worktree with a prompt that points at the goal file, then pushes the docs when the agent exits. `--dry-run` prints the command and starts nothing. |
+| `acc dispatch <project>/<goal> [--agent claude\|codex] [--model <model>] [--wait] [-- <message>]` | Starts a session without a terminal and prints its dispatch id. `acc dispatch --id <id> [--model <model>] [--wait] [--] <message>` continues it; `--model` applies to that turn only. `acc dispatch --stop <id>` stops the running turn. `acc dispatch --isolate <id> on\|off` turns the notes about other sessions off or on. `acc dispatch --wait-idle <id> [--timeout <seconds>]` waits until no turn runs (default 300 s); it exits 1 on timeout. |
+| `acc chat new <project> [--goal <goal>] [--title <title>]` | Starts a chat in the project and prints its id. `acc chat send <chat> --agent claude\|codex [--model <model>] [--wait] -- <message>` sends a message to that harness's session in the chat; while that session runs a turn, the message is queued (the command prints `queued <id>`) and runs as its next turn. `acc chat attach [<chat>] <goal>` and `acc chat detach [<chat>] <goal>` attach or detach a goal; in a chat turn, the chat id is optional. `acc chat rename <chat> <title>` renames it. `acc chat ls [<project>] [--json]` lists chats. |
 | `acc sessions [--json] [--all]` | Lists agent sessions that have not ended, with the command that resumes each one. `--all` includes ended sessions. |
 | `acc dashboard` | Starts, stops, or inspects the status page. |
-| `acc task new <task> [--project <slug>] [--title <text>] [--goal <text>] [--ticket <ref>]` | Creates a task's handoff without a worktree (same as `bin/task-new`). |
+| `acc goal new <goal> [--project <slug>] [--title <text>] [--description <text>] [--ticket <ref>]` | Creates a goal file without a worktree (same as `bin/goal-new`). |
 | `acc wt new\|ls\|prune` | Creates, lists, or prunes worktrees. |
 | `acc sync pull\|push` | Pulls or pushes the control-center documents. |
 | `acc link` | Wires this center into the agent CLIs. |
 | `acc bootstrap` | Sets up a new control center. |
-| `acc branch-status` | Reports whether a task branch has merged. |
+| `acc branch-status` | Reports whether a goal's branch has merged. |
 | `acc icons` | Manages custom project icons. |
 
 Examples:
 
 ```
-acc run my-project/my-task
-acc run my-project/my-task --agent codex --model gpt-5
+acc run my-project/my-goal
+acc run my-project/my-goal --agent codex --model gpt-5
 ```
 
 A dispatched session runs each turn in the background in auto mode.
@@ -191,12 +191,13 @@ refuses an action, the agent ends its turn and asks you a question. Your
 reply continues the session. Codex dispatch needs the Codex hooks
 trusted once: run `/hooks` in Codex.
 
-A chat belongs to one project, not to one task. Its sessions run in the
-project folder, at most one session per harness. You and its agents can
-attach the project's tasks to the chat and detach them (`acc chat attach`
-and `acc chat detach`). The chat stores its title, its tasks, and each
-attach or detach in `.state/chat/<id>/meta.json`.
-`acc dispatch <project>/<task>` creates a new chat with only that task
+A chat belongs to one project and has one goal or none. Its sessions run
+in the project folder, at most one session per harness. You and its
+agents can attach a goal of the project to the chat and detach it
+(`acc chat attach` and `acc chat detach`). When you attach a goal, the
+chat's current goal is detached in the same step. The chat stores its
+title, its goal, and each attach or detach in `.state/chat/<id>/meta.json`.
+`acc dispatch <project>/<goal>` creates a new chat with that goal
 attached.
 
 The sessions of one chat can run turns at the same time. Each session
@@ -208,8 +209,8 @@ stores the note and the model of the turn. A session with
 `--isolate <id> on` gets no note.
 
 On the status page, the sidebar lists the recent chats, and `New chat`
-starts one. A task row and the task panel also have `New chat`, which
-starts a chat with that task attached. The session panel of a
+starts one. A goal row and the goal panel also have `New chat`, which
+starts a chat with that goal attached. The session panel of a
 dispatched session links to its chat (`Open chat`). A chat page shows
 the conversation, a `Stop` button while a turn runs, a `Show` filter
 for one harness, and the message box with a harness and model picker.
@@ -231,11 +232,11 @@ with its file path, and the agent opens each file with its file tools.
 Next to the conversation is a panel with these tabs. The tab row does
 not scroll: the file tabs share its width.
 
-- `Context`: the attached tasks, the chat's sessions, related sessions,
-  and the tasks' worktrees. Each session shows its token totals and a
+- `Context`: the attached goal, the chat's sessions, related sessions,
+  and the goal's worktrees. Each session shows its token totals and a
   `Notes about other sessions` switch that turns its notes on or off.
-- `Files`: a search over the attached tasks' worktrees and the project
-  docs, the files the chat's agents read or edited, the handoffs and
+- `Files`: a search over the attached goal's worktrees and the project
+  docs, the files the chat's agents read or edited, the goal files and
   notes, and the worktrees with their files.
 - One tab for each open file, at most 5. A file shows as rendered
   Markdown in `Preview`. `Edit` opens an editor, and `Save` (or Cmd+S)
@@ -270,7 +271,7 @@ prints `acc: not inside a control center`.
 
 ### See the state of all work
 
-The status page answers four questions across every project: which tasks
+The status page answers four questions across every project: which goals
 are active, which are paused, which need cleanup, and which
 worktrees you can remove.
 
@@ -293,21 +294,21 @@ is visible: every 10 minutes, and at once when you return to the tab
 after more than 10 minutes. A hidden tab causes no fetches.
 
 Click any row to open its details and actions. Names of other things on
-a row or in the details (a project, task, worktree, session, repo,
+a row or in the details (a project, goal, worktree, session, repo,
 branch, commit, or PR) are links to them. Every page and every open
 details panel has its own URL, so Back, Forward, reload, and copied
-links work. Press `⌘K` to jump to a view, project, task, worktree,
+links work. Press `⌘K` to jump to a view, project, goal, worktree,
 session, or repo, and `?` for the keyboard shortcuts.
 
 | View | What it shows |
 |---|---|
-| Needs attention | Tasks that need cleanup, grouped by cause, with a fix for each. Also, sessions that wait on you. |
-| Active, Paused, Needs cleanup, Finished | Tasks by handoff `status:` and project status. |
+| Needs attention | Goals that need cleanup, grouped by cause, with a fix for each. Also, sessions that wait on you. |
+| Active, Paused, Needs cleanup, Finished | Goals by goal file `status:` and project status. |
 | Worktrees | Each worktree's progress from local commit to release. Removes worktrees that hold finished work. |
 | Releases | Each repository's latest release, and which of your merged changes it does not include yet. |
 | Sessions | Agent sessions that are working, waiting on you, or lost (ended without saving). |
-| Projects | A card per project: status, disk use, and clones that no worktree or open task uses. Finished projects have their own tab. |
-| A project | One project's page, from the sidebar: goal, what needs attention, tasks, worktrees, sessions, and clones. |
+| Projects | A card per project: status, disk use, and clones that no worktree or open goal uses. Finished projects have their own tab. |
+| A project | One project's page, from the sidebar: its Goal section, what needs attention, goals, worktrees, sessions, and clones. |
 
 To filter a page, press `/` and type. Plain words match names, branches,
 and prompts. Qualifiers narrow the page further; the field shows each
@@ -318,7 +319,7 @@ one as a chip that you can click to edit or remove:
 | `project:` | `project:billing` | rows of one project |
 | `repo:` | `repo:web-app` | rows of one repository |
 | `is:` | `is:local`, `is:ready`, `is:working` | a state; the menu lists the states each page knows |
-| `has:` and `no:` | `has:pr`, `no:task` | rows with or without a link |
+| `has:` and `no:` | `has:pr`, `no:goal` | rows with or without a link |
 | `updated:` | `updated:<7d`, `updated:>30d` | last activity, in hours (`h`), days (`d`), or weeks (`w`) |
 
 A leading `-` excludes (`-is:merged`). Repeat `project:`, `repo:`, or
@@ -326,10 +327,10 @@ A leading `-` excludes (`-is:merged`). Repeat `project:`, `repo:`, or
 copied link keeps it. A qualifier that a page cannot use shows as a
 dashed chip and does not filter.
 
-A task **needs cleanup** when its record and the repository disagree, or
+A goal **needs cleanup** when its record and the repository disagree, or
 when nobody touched it for 14 days. Examples: the PR merged but the
-handoff is still active; the task is done but its worktree is still on
-disk; the handoff points at a worktree that does not exist; a session
+goal file is still active; the goal is done but its worktree is still on
+disk; the goal file points at a worktree that does not exist; a session
 on it ended without a session-end event.
 
 Each worktree has a five-step track: committed here, pushed, PR open,
@@ -348,10 +349,10 @@ The page can change these things, and nothing else:
   can be cloned again at any time.
 - **Finish a project.** This does the file work of `/finish-project`:
   the same safety check, then it removes the project's worktrees and
-  `code/`, marks open handoffs done, and sets the project to done. Run
+  `code/`, marks open goal files done, and sets the project to done. Run
   `/finish-project` in an agent session to write the Outcome, save
   learnings, and update the tracker.
-- **Set a task's or a project's status.** This edits frontmatter (and
+- **Set a goal's or a project's status.** This edits frontmatter (and
   the project's row in `projects/INDEX.md`); the next sync pushes it.
 
 Before each deletion, the server checks the state again. It refuses if
@@ -463,6 +464,14 @@ The name is stored in the repository, so you do not need `--name`
 again. You can run `bootstrap.sh` again at any time; it is safe to
 repeat.
 
+**Centers from before goals.** Older centers call a goal a "task" and a
+goal file a "handoff". `bin/link.sh`, which `bootstrap.sh` and the
+template update run on each machine, also runs `bin/migrate-goals`. That
+script moves each `projects/<slug>/handoffs/` folder to `goals/` and
+updates the session and chat records on this machine. It is safe to run
+again. Run it when no agent sessions run (check with `acc sessions`),
+because a running session still uses the old names.
+
 ## Several control centers
 
 You can keep separate centers on one machine, for example `work` and
@@ -474,6 +483,6 @@ center's rules apply only to sessions inside it.
 ## Rules for agents
 
 `AGENTS.md` holds the rules that every session follows: workspace
-limits, commit policy, handoff discipline, and how to share the machine
+limits, commit policy, goal file discipline, and how to share the machine
 with other sessions. `guidelines/` holds the writing and coding
 guidelines, including adjustments for each model.

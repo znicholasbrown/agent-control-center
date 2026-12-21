@@ -41,7 +41,7 @@ is missing, run `bin/bootstrap.sh` from a control-center checkout.
      to a tracker without it (see AGENTS.md, Tracker hygiene).
 2. **Check the registry.** Read `$CC/projects/INDEX.md`. If the slug is
    taken, ask for another.
-3. **Scaffold.** Create `$CC/projects/<slug>/` with `handoffs/`,
+3. **Scaffold.** Create `$CC/projects/<slug>/` with `goals/`,
    `notes/`, and `code/`. Instantiate:
    - `PROJECT.md` from `$CC/templates/PROJECT.md` — fill name, slug,
      today's date, `extends`, the `tracker` block (or `tracker: none`
@@ -65,13 +65,13 @@ is missing, run `bin/bootstrap.sh` from a control-center checkout.
    dashboard runs `git gc` for these clones instead.
 5. **Register.** Append a row to `$CC/projects/INDEX.md`:
    `| <slug> | active | <repo names> | <date> |`
-6. **Seed the first handoff.** Ask the user for the project goal (one or
-   two sentences). Write it into PROJECT.md's Goal section, and create
-   `handoffs/project-setup.md` from the handoff template with the goal
+6. **Seed the first goal file.** Ask the user what the project is for
+   (one or two sentences). Write it into PROJECT.md's Goal section, and
+   create `goals/project-setup.md` from the goal template with that text
    and the user's first concrete next steps.
-   The setup handoff is unbound: fill only the task, project, and date
+   The setup goal file is unbound: fill only the goal slug, project, and date
    placeholders. Do not add `repo:`, `branch:`, or `worktree:` lines —
-   `bin/wt-new` adds them when a worktree is created for a task.
+   `bin/wt-new` adds them when a worktree is created for a goal.
 7. **Sync.** Run `$CC/bin/sync.sh push`. This commits and pushes ONLY
    control-center docs (`projects/`, `memory/`) — this narrow scope is
    sanctioned; never commit anything under `code/`.
@@ -80,7 +80,7 @@ is missing, run `bin/bootstrap.sh` from a control-center checkout.
 
 ## Rules
 
-- Do not create any worktrees yet. Worktrees are created per task with
+- Do not create any worktrees yet. Worktrees are created per goal with
   `$CC/bin/wt-new` when editing actually starts.
 - If a clone fails, report it, leave the manifest entry in place, and
   continue with the remaining repos — `/resume-project` reconciles later.

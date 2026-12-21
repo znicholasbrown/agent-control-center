@@ -15,4 +15,4 @@ working in always win.
   the current session. The one exception is control-center docs via
   `bin/sync.sh push`.
 - Prefer boring technology. Introduce a new dependency only when the
-  task cannot reasonably be done without it, and say so in the handoff.
+  task cannot reasonably be done without it, and say so in the goal file.
