@@ -4,9 +4,11 @@
 // narrows it (project:) or asks for other goals (is:paused, is:finished).
 // A row: the goal's state glyph (the most urgent of its chats and
 // sessions), its title, what it asks of you or its next step or its project,
-// its chat count, and its time; the project color is the left edge. Clicking
-// a row opens the goal's details; on hover, New chat starts a chat for it.
-// Chats with no goal follow in their own group, so every chat has a row.
+// its open chat count, and its time; the project color is the left edge.
+// Clicking a row opens the goal's details: on a chat page, the chat panel's
+// Goal tab (?goal=); elsewhere, the details panel. On hover, New chat starts a
+// chat for it. Chats with no goal follow in their own group. Archived chats
+// have no row and do not count.
 import { computed, nextTick, ref } from "vue"
 import { RouterLink } from "vue-router"
 import { MessageSquare, Plus, Search } from "@lucide/vue"
@@ -18,43 +20,24 @@ import QueryInput from "./QueryInput.vue"
 import StateGlyph from "./StateGlyph.vue"
 import { ago, plain, plural } from "@/lib/format"
 import { goalListFilter, keepListChat, keepListGoal } from "@/lib/filters"
-import { asksOnRow, chatsByGoal, goalGlyph, newest, sessionGlyph } from "@/lib/goal-list"
+import { goalState } from "@/lib/goal-state"
 import { glyphOf } from "@/lib/last-seen"
 import { colorVar, projectColor } from "@/lib/projectLook"
-import { sessionNeeds } from "@/lib/sessions"
-import { chats, projectName, projects, sessions, goals, snapshot } from "@/lib/store"
-import { chatTo, itemTo, newChatTo, openNewGoal, pageChatId, router, ui, withQuery } from "@/lib/ui"
+import { chats, projectName, projects, goals, snapshot } from "@/lib/store"
+import { chatTo, itemTo, newChatTo, openNewGoal, pageChatId, panelGoalId, router, ui, withQuery } from "@/lib/ui"
 import type { Glyph } from "@/lib/chat-state"
-import type { Goal, Session } from "@/lib/types"
+import type { Goal } from "@/lib/types"
 
-const byGoal = computed(() => chatsByGoal(chats.value))
-const sessionById = computed(() => new Map(sessions.value.map((s) => [s.id, s])))
-const sessionsByChat = computed(() => {
-  const m = new Map<string, Session[]>()
-  for (const s of sessions.value) {
-    const c = s.dispatch?.chat_id
-    if (c) m.set(c, [...(m.get(c) ?? []), s])
-  }
-  return m
-})
 const time = (at: string | null) => Date.parse(at ?? "") || 0
 
 interface Row { goal: Goal; glyph: Glyph; ask: string | null; chats: number; at: string | null }
 const rows = computed<Row[]>(() =>
   goals.value.filter(keepListGoal).map((t) => {
-    const cs = byGoal.value.get(t.id) ?? []
-    const own = t.sessions.map((id) => sessionById.value.get(id)).filter((s): s is Session => !!s)
-    const all = [...new Set([...own, ...cs.flatMap((c) => sessionsByChat.value.get(c.id) ?? [])])]
-    return {
-      goal: t,
-      glyph: goalGlyph([...cs.map(glyphOf), ...own.map(sessionGlyph).filter((g): g is Glyph => !!g)]),
-      ask: all.filter(asksOnRow).map(sessionNeeds).find((x) => !!x) ?? null,
-      chats: cs.length,
-      at: newest([t.last_activity, ...cs.map((c) => c.last_at), ...own.map((s) => s.last_activity)]),
-    }
+    const st = goalState(t)
+    return { goal: t, glyph: st.glyph, ask: st.ask, chats: st.chats.length, at: st.at }
   }).sort((a, b) => time(b.at) - time(a.at)),
 )
-const loose = computed(() => chats.value.filter((c) => !c.goals.length && keepListChat(c)))
+const loose = computed(() => chats.value.filter((c) => !c.goals.length && !c.archived && keepListChat(c)))
 
 const colorOf = (slug: string) => colorVar(projectColor(projects.value.find((p) => p.slug === slug) ?? { slug, color: null }))
 const orphan = (t: Goal) => t.kind === "orphan-worktree"
@@ -65,8 +48,10 @@ function rowTo(t: Goal) {
   return ui.view === "chat-new" ? withQuery({ goal: null, worktree: null, session: null, [kind]: id }, "/goals") : itemTo(kind, id)
 }
 const pageChat = computed(() => chats.value.find((c) => c.id === pageChatId.value))
-// The row of the open details panel, else the goal of the open chat.
+// The goal on the chat panel's Goal tab, else the row of the open details
+// panel, else the goal of the open chat.
 function isCurrent(t: Goal) {
+  if (panelGoalId.value) return panelGoalId.value === t.id
   const sel = ui.selected
   if (sel) return sel.kind === "goal" ? sel.id === t.id : sel.kind === "worktree" && orphan(t) && t.worktree_ids[0] === sel.id
   return !!pageChat.value?.goals.includes(t.id)
