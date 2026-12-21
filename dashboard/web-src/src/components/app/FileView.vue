@@ -171,7 +171,7 @@ onBeforeUnmount(destroyEditor)
     <div v-else class="min-h-0 flex-1 overflow-y-auto">
       <template v-if="doc">
         <ul v-if="tags.length" aria-label="Frontmatter" class="flex flex-wrap gap-1.5 px-4 pt-4">
-          <li v-for="[k, v] in tags" :key="k" class="max-w-full truncate rounded-full border bg-muted/50 px-2 py-0.5 font-mono text-[11px] text-muted-foreground">{{ k }}: {{ v }}</li>
+          <li v-for="[k, v] in tags" :key="k" class="max-w-full truncate rounded-full border bg-muted/50 px-2 py-0.5 font-mono text-[13px] text-muted-foreground">{{ k }}: {{ v }}</li>
         </ul>
         <div class="prose-doc px-4 py-4 text-sm [overflow-wrap:anywhere]" v-html="doc.html" />
       </template>

@@ -1,5 +1,5 @@
-// The selected task rows (by task id) for the selection bar. Leaving the
-// page or switching a Tasks tab clears it, so an action never applies to
+// The selected goal rows (by goal id) for the selection bar. Leaving the
+// page or switching a Goals tab clears it, so an action never applies to
 // rows the user can no longer see.
 import { computed, ref, watch } from "vue"
 import { router } from "./ui"

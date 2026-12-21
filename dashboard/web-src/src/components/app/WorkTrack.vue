@@ -2,7 +2,7 @@
 // The five-step track: committed, pushed, PR open, merged, released.
 // Hovering or focusing it, in a row or in the details panel, shows what each
 // step means and where this worktree stands, so no page needs a permanent
-// legend. The steps form (the task and worktree panels both use it, so they
+// legend. The steps form (the goal and worktree panels both use it, so they
 // cannot drift apart) lists the steps top to bottom, each a link where one
 // exists, and names each step by the state it shows.
 import { computed } from "vue"
@@ -73,7 +73,7 @@ function stepClass(style: StepStyle, i: number) {
 </script>
 
 <template>
-  <!-- Steps form, for the task and worktree panels: each step on its own line,
+  <!-- Steps form, for the goal and worktree panels: each step on its own line,
        a link where one exists, with the summary under the step it describes. -->
   <div v-if="size === 'steps'" role="group" :aria-label="`Progress: ${model.full}`">
     <ol class="flex flex-col">

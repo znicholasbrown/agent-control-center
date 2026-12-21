@@ -3,7 +3,7 @@
 // the page polls every 5 seconds and retries events every minute.
 import { computed, ref, shallowRef } from "vue"
 import { liveControl } from "./live"
-import type { ChatSummary, CheckResult, Project, Repo, Session, Snapshot, Task, Worktree } from "./types"
+import type { ChatSummary, CheckResult, Project, Repo, Session, Snapshot, Goal, Worktree } from "./types"
 
 // The last complete state is kept in localStorage, so a reload shows it at
 // once and the fresh state replaces it when it arrives; the Refresh button's
@@ -220,8 +220,8 @@ export async function requestRefresh() {
 }
 
 // ---- indexes over the snapshot -------------------------------------------
-const empty: Snapshot["tasks"] = []
-export const tasks = computed<Task[]>(() => snapshot.value?.tasks ?? empty)
+const empty: Snapshot["goals"] = []
+export const goals = computed<Goal[]>(() => snapshot.value?.goals ?? empty)
 export const worktrees = computed<Worktree[]>(() => snapshot.value?.worktrees ?? [])
 export const sessions = computed<Session[]>(() => snapshot.value?.sessions ?? [])
 export const repos = computed<Repo[]>(() => snapshot.value?.repos ?? [])
@@ -229,8 +229,11 @@ export const projects = computed<Project[]>(() => snapshot.value?.projects ?? []
 /** Newest activity first. A cached snapshot from before chats has none. */
 export const chats = computed<ChatSummary[]>(() => snapshot.value?.chats ?? [])
 export const worktreeById = computed(() => new Map(worktrees.value.map((w) => [w.id, w])))
-export const taskById = computed(() => new Map(tasks.value.map((t) => [t.id, t])))
-/** A project's active tasks (with a handoff), the ones a chat can attach. */
-export const activeTasks = (slug: string) => tasks.value.filter((t) => t.project === slug && t.task && t.bucket === "inflight")
+export const goalById = computed(() => new Map(goals.value.map((t) => [t.id, t])))
+/** A goal's worktrees on this machine, in the order its goal file lists them. */
+export const worktreesOf = (t: Goal): Worktree[] =>
+  (t.worktree_ids ?? []).map((id) => worktreeById.value.get(id)).filter((w): w is Worktree => !!w)
+/** A project's active goals (with a goal file), the ones a chat can attach. */
+export const activeGoals = (slug: string) => goals.value.filter((t) => t.project === slug && t.goal && t.bucket === "inflight")
 export const projectName = (slug: string) => projects.value.find((p) => p.slug === slug)?.name ?? slug
 export const repoOf = (w: Worktree) => repos.value.find((r) => r.name === w.repo && r.projects.includes(w.project))

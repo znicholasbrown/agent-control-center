@@ -17,9 +17,9 @@
 #   that process id and its start time, so a reader can tell a live session
 #   from a dead one even after the pid is reused.
 #
-# Environment: ACC_TASK ("project/task") and ACC_MODE (interactive or
-# dispatched) set `task` and `mode` when the record is created or on `start`;
-# an empty ACC_TASK on `start` keeps the task the record already has.
+# Environment: ACC_GOAL ("project/goal") and ACC_MODE (interactive or
+# dispatched) set `goal` and `mode` when the record is created or on `start`;
+# an empty ACC_GOAL on `start` keeps the goal the record already has.
 # ACC_SUMMARIZER set means the status page's summarizer is running: that run
 # is not a session to record.
 #
@@ -92,7 +92,7 @@ jq -e 'type == "object"' >/dev/null 2>&1 <<<"$prev" || prev='{}'
 tmp="$file.$$.tmp"
 jq --argjson prev "$prev" \
   --arg now "$now" --arg event "$event" --arg pid "$pid" --arg started "$started" \
-  --arg task "${ACC_TASK:-}" --arg mode "${ACC_MODE:-interactive}" '
+  --arg goal "${ACC_GOAL:-}" --arg mode "${ACC_MODE:-interactive}" '
   def clip(n): if type == "string" then (gsub("\\s+"; " ") | .[0:n]) else . end;
   . as $in
   # A record without `version` is from the first, Claude-only hook. Keep the
@@ -118,8 +118,8 @@ jq --argjson prev "$prev" \
   | .started_at //= $now
   | .last_activity = $now
   | (if $event == "start" or .mode == null
-     # A resume without ACC_TASK keeps the task the session already had.
-     then .mode = $mode | .task = (if $task == "" then .task else $task end)
+     # A resume without ACC_GOAL keeps the goal the session already had.
+     then .mode = $mode | .goal = (if $goal == "" then .goal else $goal end)
      else . end)
   | (if $pid != "" then .pid = ($pid | tonumber) | .pid_started = $started
      elif $event == "start" then .pid = null | .pid_started = null

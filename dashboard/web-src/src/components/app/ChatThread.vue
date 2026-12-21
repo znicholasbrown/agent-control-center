@@ -3,7 +3,7 @@
 // of the harness it went to, the model, and its notes about other sessions folded, the
 // agent's work folded (its texts and tool calls before the reply, in order;
 // while the turn runs, the latest tool call shows under the fold), the reply
-// with its harness logo and model, and an error line for a failed turn), with a line for each task that you or an agent attached or
+// with its harness logo and model, and an error line for a failed turn), with a line for each goal that you or an agent attached or
 // detached, all in time order. Under it, a working line for each session
 // that runs a turn (Stop is the message box's button). A message's attached
 // files show as chips: a project file opens in the panel, an upload downloads. Under a turn that edited files, a chip for each
@@ -13,7 +13,7 @@
 // Links in agent text: a web link opens in a new tab; a file link (lib/markdown.ts
 // fileLinks) asks the server which project file it names, then opens it (open-file).
 import { computed, ref, watch } from "vue"
-import { ChevronDown, ChevronRight, CircleX, FileText, Link2, SendHorizontal, Square, Unlink } from "@lucide/vue"
+import { ChevronDown, ChevronRight, CircleX, FileText, Link2, SendHorizontal, Square, Terminal, Unlink } from "@lucide/vue"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import IconTip from "./IconTip.vue"
 import HarnessMark from "./HarnessMark.vue"
@@ -44,7 +44,7 @@ const clock = useSecondClock()
 // key: stable while the chat grows (a turn's key and its part of the turn),
 // so an open fold stays on its entry when a running turn above it gains items.
 type Entry = { key: string } & (
-  | { kind: "msg"; who: "user" | "agent"; text: string; harness: string; model: string | null; note?: string | null; images?: { n: number; name: string }[]; files?: SentFile[] }
+  | { kind: "msg"; who: "user" | "agent"; text: string; harness: string; model: string | null; note?: string | null; images?: { n: number; name: string }[]; files?: SentFile[]; terminal?: boolean }
   | { kind: "event"; event: ChatEvent }
   | { kind: "work"; items: WorkItem[]; running: boolean }
   | { kind: "files"; paths: string[] }
@@ -63,7 +63,7 @@ const entries = computed<Entry[]>(() => {
     if (t.user) {
       // Attachments show as thumbnails and file chips, not as the file lines the agent got.
       const u = splitAttachments(t.user)
-      out.push({ key: `${t.key}:user`, kind: "msg", who: "user", text: u.text, harness: t.harness, model: t.model, note: t.note, images: u.images, files: u.files })
+      out.push({ key: `${t.key}:user`, kind: "msg", who: "user", text: u.text, harness: t.harness, model: t.model, note: t.note, images: u.images, files: u.files, terminal: t.terminal })
     }
     // The reply (the last text) stays open; the texts and tools before it fold.
     const { work, reply } = splitWork(t.work)
@@ -77,7 +77,7 @@ const entries = computed<Entry[]>(() => {
   return out
 })
 const who = (by: string) => (by === "user" ? "You" : agentLabel(by))
-const taskSlug = (task: string) => task.split("/").slice(1).join("/") || task
+const goalSlug = (goal: string) => goal.split("/").slice(1).join("/") || goal
 
 const open = ref(new Set<string>())
 const notesOpen = ref(new Set<string>())
@@ -134,7 +134,7 @@ const running = computed(() => props.sessions
       <template v-for="m in entries" :key="m.key">
         <li v-if="m.kind === 'event'" class="flex items-center justify-center gap-1.5 py-1 text-xs text-muted-foreground">
           <component :is="m.event.type === 'attach' ? Link2 : Unlink" class="size-3.5 shrink-0" aria-hidden="true" />
-          <span class="min-w-0 truncate">{{ who(m.event.by) }} {{ m.event.type === "attach" ? "attached" : "detached" }} <span class="font-mono">{{ taskSlug(m.event.task) }}</span></span>
+          <span class="min-w-0 truncate">{{ who(m.event.by) }} {{ m.event.type === "attach" ? "attached" : "detached" }} <span class="font-mono">{{ goalSlug(m.event.goal) }}</span></span>
         </li>
         <li v-else-if="m.kind === 'work'">
           <button type="button" :aria-expanded="open.has(m.key)"
@@ -147,7 +147,7 @@ const running = computed(() => props.sessions
           </p>
           <ol v-if="open.has(m.key)" class="mt-1.5 flex flex-col gap-1.5 border-l pl-3 text-xs text-muted-foreground">
             <li v-for="(w, k) in m.items" :key="k" class="[overflow-wrap:anywhere]">
-              <div v-if="w.kind === 'text'" class="prose-handoff py-0.5 text-[13px] text-muted-foreground" v-html="html(w.text)" />
+              <div v-if="w.kind === 'text'" class="prose-goal py-0.5 text-[15px] text-muted-foreground" v-html="html(w.text)" />
               <p v-else class="font-mono"><span class="text-foreground">{{ w.name }}</span> {{ w.summary }}</p>
             </li>
           </ol>
@@ -157,7 +157,7 @@ const running = computed(() => props.sessions
             <li v-for="p in m.paths" :key="p">
               <Tooltip>
                 <TooltipTrigger as-child>
-                  <button type="button" class="inline-flex max-w-60 items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[11px] text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                  <button type="button" class="inline-flex max-w-60 items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[13px] text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                     @click="emit('open-file', p)"><FileText class="size-3 shrink-0" aria-hidden="true" /><span class="truncate">{{ fileName(p) }}</span></button>
                 </TooltipTrigger>
                 <TooltipContent>{{ p }}</TooltipContent>
@@ -176,13 +176,14 @@ const running = computed(() => props.sessions
         <li v-else class="flex gap-2.5" :class="m.who === 'user' && 'justify-end'">
           <HarnessMark v-if="m.who === 'agent'" :agent="m.harness" class="mt-0.5 self-start" />
           <div class="min-w-0" :class="m.who === 'user' ? 'max-w-[85%] rounded-2xl rounded-br-md bg-muted px-3.5 py-2.5' : 'flex-1'">
-            <p v-if="m.who === 'user'" class="mb-1 flex items-center gap-1.5 text-[11px] text-muted-foreground">
-              <IconTip :icon="SendHorizontal" :label="`Sent to ${agentLabel(m.harness)}`" icon-class="size-3" class="opacity-70" />
+            <p v-if="m.who === 'user'" class="mb-1 flex items-center gap-1.5 text-[13px] text-muted-foreground">
+              <IconTip v-if="m.terminal" :icon="Terminal" label="Sent in the terminal" icon-class="size-3" />
+              <IconTip v-else :icon="SendHorizontal" :label="`Sent to ${agentLabel(m.harness)}`" icon-class="size-3" class="opacity-70" />
               <HarnessMark :agent="m.harness" icon-class="size-3" class="opacity-80" />
               <span v-if="modelName(m.harness, m.model)" class="truncate">{{ modelName(m.harness, m.model) }}</span>
             </p>
-            <p v-else-if="modelName(m.harness, m.model)" class="mb-1 text-[11px] text-muted-foreground">{{ modelName(m.harness, m.model) }}</p>
-            <div v-if="m.who === 'agent'" class="prose-handoff text-sm [overflow-wrap:anywhere]" v-html="html(m.text)" />
+            <p v-else-if="modelName(m.harness, m.model)" class="mb-1 text-[13px] text-muted-foreground">{{ modelName(m.harness, m.model) }}</p>
+            <div v-if="m.who === 'agent'" class="prose-goal text-sm [overflow-wrap:anywhere]" v-html="html(m.text)" />
             <p v-else class="text-sm leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">{{ m.text }}</p>
             <ul v-if="m.images?.length" class="mt-2 flex flex-wrap gap-2" aria-label="Pasted images">
               <li v-for="(i, k) in m.images" :key="k" class="relative">
@@ -190,7 +191,7 @@ const running = computed(() => props.sessions
                   @click="viewed = { src: imageUrl(i.name), name: `Image #${i.n}` }">
                   <img :src="imageUrl(i.name)" :alt="`Image #${i.n}`" class="size-full object-cover" loading="lazy" />
                 </button>
-                <span class="pointer-events-none absolute bottom-0.5 left-0.5 rounded bg-background/85 px-1 font-mono text-[10px] leading-4">#{{ i.n }}</span>
+                <span class="pointer-events-none absolute bottom-0.5 left-0.5 rounded bg-background/85 px-1 font-mono text-[12px] leading-4">#{{ i.n }}</span>
               </li>
             </ul>
             <ul v-if="m.files?.length" class="mt-2 flex flex-wrap gap-2" aria-label="Attached files">
@@ -201,7 +202,7 @@ const running = computed(() => props.sessions
                   @click="!f.upload && projectPathOf(f.path, project) && emit('open-file', projectPathOf(f.path, project)!)">
                   <FileIcon :path="f.path" class="size-3.5 shrink-0 text-muted-foreground" />
                   <span class="truncate font-medium">{{ fileName(f.path) }}</span>
-                  <span class="shrink-0 font-mono text-[10px] text-muted-foreground">#{{ f.n }}</span>
+                  <span class="shrink-0 font-mono text-[12px] text-muted-foreground">#{{ f.n }}</span>
                 </component>
               </li>
             </ul>

@@ -1,18 +1,18 @@
 <script setup lang="ts">
-// Needs cleanup (the Tasks tab) and a project page's problems: every problem
+// Needs cleanup (the Goals tab) and a project page's problems: every problem
 // grouped by cause, each group selectable as a whole for the selection bar.
 import { computed } from "vue"
 import { Button } from "@/components/ui/button"
 import RowGroup from "@/components/app/RowGroup.vue"
-import TaskRow from "@/components/app/TaskRow.vue"
+import GoalRow from "@/components/app/GoalRow.vue"
 import SessionRow from "@/components/app/SessionRow.vue"
 import EmptyState from "@/components/app/EmptyState.vue"
 import { GROUP, fmtSize, plural } from "@/lib/format"
-import { projectName, projects, sessions, tasks } from "@/lib/store"
+import { projectName, projects, sessions, goals } from "@/lib/store"
 import { go, inProject, openProject, tokens, ui } from "@/lib/ui"
-import { keepSession, keepTask } from "@/lib/filters"
+import { keepSession, keepGoal } from "@/lib/filters"
 import { BUCKET_ICON, WAITING_ICON } from "@/lib/icons"
-import type { Task } from "@/lib/types"
+import type { Goal } from "@/lib/types"
 
 // scope: limit to one project (the project page) instead of the page filter.
 const props = defineProps<{ withSessions: boolean; scope?: string; hideEmpty?: boolean; hideClones?: boolean }>()
@@ -23,9 +23,9 @@ const waiting = computed(() => props.withSessions
   : [])
 
 const groups = computed(() => {
-  const by = new Map<string, Task[]>()
-  for (const t of tasks.value) {
-    if (!inScope(t.project) || !keepTask(t)) continue
+  const by = new Map<string, Goal[]>()
+  for (const t of goals.value) {
+    if (!inScope(t.project) || !keepGoal(t)) continue
     const unknown = t.reasons.some((r) => r.code === "unknown-status")
     if (t.bucket !== "dangling" && !(props.withSessions && unknown)) continue
     const code = t.reasons[0]?.code ?? "other"
@@ -53,7 +53,7 @@ const unusedKb = computed(() => unusedClones.value.reduce((a, c) => a + (c.size_
   </RowGroup>
 
   <RowGroup v-for="[code, ts] in groups" :key="code" :title="GROUP[code] ?? 'Other'" :select-ids="ts.map((t) => t.id)" :icon="BUCKET_ICON.dangling">
-    <TaskRow v-for="t in ts" :key="t.id" :task="t" :group="code" :show-project="!ui.project && !scope" />
+    <GoalRow v-for="t in ts" :key="t.id" :goal="t" :group="code" :show-project="!ui.project && !scope" />
   </RowGroup>
 
   <section v-if="withSessions && !hideClones && unusedClones.length && !filtering" class="mt-6 flex flex-wrap items-center gap-3 rounded-lg border bg-card p-4">
@@ -69,5 +69,5 @@ const unusedKb = computed(() => unusedClones.value.reduce((a, c) => a + (c.size_
   </section>
 
   <EmptyState v-if="!hideEmpty && !waiting.length && !groups.length && (!withSessions || hideClones || !unusedClones.length || filtering)"
-    what="tasks" :title="withSessions ? 'Nothing needs attention' : 'Nothing needs cleanup'" />
+    what="goals" :title="withSessions ? 'Nothing needs attention' : 'Nothing needs cleanup'" />
 </template>

@@ -20,7 +20,6 @@ import { fileURLToPath } from "node:url";
 import type { Obj } from "./util.ts";
 import { iso, isFile, mtime, now, readText, runRaw } from "./util.ts";
 
-const PROMPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "summary-prompt.md");
 const TIMEOUT = 90;          // seconds; a cold CLI start plus one short reply
 const MAX_LINE = 200;
 
@@ -43,6 +42,7 @@ const settingsFile = (root: string) => path.join(root, ".state", "settings.json"
 const contextFile = (root: string, id: string) => path.join(root, ".state", "session-context", `${id}.txt`);
 const summaryFile = (root: string, id: string) => path.join(root, ".state", "session-summaries", `${id}.json`);
 const SAFE_ID = /^[A-Za-z0-9-]+$/;
+const PROMPT = promptFile("summary-prompt.md");
 
 export function readSettings(root: string): Obj {
   try {
@@ -104,33 +104,49 @@ export function parseSummary(out: string): { doing: string | null; needs_you: st
   return { doing: pick(/^\s*(?:[-•]\s*)?doing\s*:\s*(.+)$/i), needs_you: pick(/^\s*(?:[-•]\s*)?needs\s+you\s*:\s*(.+)$/i) };
 }
 
-/** Run a command on some session text. Never throws. */
-export async function runSummarizer(command: string, context: string): Promise<RunResult> {
+/** A prompt file in this folder. */
+export function promptFile(name: string): string {
+  return path.join(path.dirname(fileURLToPath(import.meta.url)), name);
+}
+
+/**
+ * Run the command with a prompt file and some text on stdin. Returns what it
+ * printed, or the error. Never throws. Session summaries and chat titles
+ * (chat-title.ts) both run through here, so they share the command and its limits.
+ */
+export async function runPrompt(command: string, prompt: string, context: string): Promise<{ ms: number; output: string; error: string | null }> {
   const t0 = Date.now();
-  let prompt: string;
+  let text: string;
   try {
-    prompt = readText(PROMPT);
+    text = readText(prompt);
   } catch {
-    return { ok: false, ms: 0, doing: null, needs_you: null, output: "", error: "summary-prompt.md is missing" };
+    return { ms: 0, output: "", error: `${path.basename(prompt)} is missing` };
   }
   // Run outside the center, and mark the run, so agent hooks do not record
   // it as a session or sync docs for it.
   const r = await runRaw(["/bin/sh", "-c", command], {
-    input: Buffer.from(`${prompt}\n${context}\n`), timeout: TIMEOUT, cwd: os.tmpdir(),
+    input: Buffer.from(`${text}\n${context}\n`), timeout: TIMEOUT, cwd: os.tmpdir(),
     env: { ...process.env, ACC_SUMMARIZER: "1", NO_COLOR: "1" },
   });
   const ms = Date.now() - t0;
   const output = r.stdout.toString("utf8").trim();
-  if (r.error !== null) return { ok: false, ms, doing: null, needs_you: null, output, error: r.error };
+  if (r.error !== null) return { ms, output, error: r.error };
   if (r.code !== 0) {
     const err = r.stderr.toString("utf8").trim().split("\n").slice(-3).join("\n");
-    return { ok: false, ms, doing: null, needs_you: null, output, error: `exit ${r.code}${err ? `: ${err}` : ""}` };
+    return { ms, output, error: `exit ${r.code}${err ? `: ${err}` : ""}` };
   }
-  const p = parseSummary(output);
+  return { ms, output, error: null };
+}
+
+/** Run a command on some session text. Never throws. */
+export async function runSummarizer(command: string, context: string): Promise<RunResult> {
+  const r = await runPrompt(command, PROMPT, context);
+  if (r.error !== null) return { ok: false, ms: r.ms, doing: null, needs_you: null, output: r.output, error: r.error };
+  const p = parseSummary(r.output);
   if (!p.doing && !p.needs_you) {
-    return { ok: false, ms, ...p, output, error: 'The output has no "Doing:" or "Needs you:" line.' };
+    return { ok: false, ms: r.ms, ...p, output: r.output, error: 'The output has no "Doing:" or "Needs you:" line.' };
   }
-  return { ok: true, ms, ...p, output, error: null };
+  return { ok: true, ms: r.ms, ...p, output: r.output, error: null };
 }
 
 /** What the page shows for one session: its summary, if one is current enough to keep. */

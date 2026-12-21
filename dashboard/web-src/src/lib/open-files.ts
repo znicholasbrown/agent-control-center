@@ -1,7 +1,7 @@
 // The files open in a chat's panel, per chat, in memory only: a reload or a
 // new page starts with none. Each file keeps its read text, your edits
-// (draft), and the mtime that a save sends back. The panel's tab ("context"
-// or "files") and the file it shows (active, or null) are here too, so a
+// (draft), and the mtime that a save sends back. The panel's tab ("goal",
+// "context", or "files") and the file it shows (active, or null) are here too, so a
 // file chip in the conversation can open a file and show it. The panel's
 // width is one value for every chat, kept in localStorage.
 import { computed, reactive, watch } from "vue"
@@ -31,7 +31,8 @@ export interface OpenFile {
   conflict: boolean
 }
 
-interface PanelFiles { files: OpenFile[]; tab: "context" | "files"; active: string | null }
+export type PanelTab = "goal" | "context" | "files"
+interface PanelFiles { files: OpenFile[]; tab: PanelTab; active: string | null }
 
 /** The panel's width in pixels, as you last dragged it. */
 export const PANEL_MIN = 320

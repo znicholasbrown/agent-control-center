@@ -5,13 +5,13 @@ import { onBeforeUnmount, onMounted } from "vue"
 import { refreshing, requestRefresh } from "./store"
 import { go, paletteOpen, shortcutsOpen, type View } from "./ui"
 
-const G_KEYS: Record<string, View> = { h: "home", t: "tasks", w: "worktrees", r: "releases", s: "sessions", p: "projects" }
+const G_KEYS: Record<string, View> = { h: "home", t: "goals", w: "worktrees", r: "releases", s: "sessions", p: "projects" }
 
 function typing(t: EventTarget | null) {
   const el = t as HTMLElement | null
   return !!el && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName))
 }
-function overlayOpen() {
+export function overlayOpen() {
   return !!document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"], [role="menu"]')
 }
 function moveRow(step: number) {

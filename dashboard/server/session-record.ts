@@ -9,7 +9,7 @@ export type EndReason = "exited" | "cleared" | "logged-out" | "other";
 
 export interface SessionRecord {
   version: 1; session_id: string; agent: string;
-  mode: "interactive" | "dispatched"; task: string | null; // "project/task"
+  mode: "interactive" | "dispatched"; goal: string | null; // "project/goal"
   state: RecordState; cwd: string; transcript_path: string | null;
   started_at: string | null; last_activity: string | null;
   notification: string | null; turns: number; turn_started: string | null;
@@ -70,7 +70,7 @@ export function readSessionRecord(raw: unknown, fallbackId: string): SessionReco
   }
   return {
     version: 1, session_id: id, agent,
-    mode: r.mode === "dispatched" ? "dispatched" : "interactive", task: str(r.task),
+    mode: r.mode === "dispatched" ? "dispatched" : "interactive", goal: str(r.goal),
     state, cwd: typeof r.cwd === "string" ? r.cwd : "", transcript_path: str(r.transcript_path),
     started_at: str(r.started_at), last_activity: str(r.last_activity),
     notification: str(r.notification), turns: num(r.turns, 0), turn_started: str(r.turn_started),

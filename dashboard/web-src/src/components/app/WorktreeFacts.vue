@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // Everything about one worktree, in one place: its progress, its facts, why
-// it cannot be removed (if so), and its actions. The task panel's facts
+// it cannot be removed (if so), and its actions. The goal panel's facts
 // column and the worktree panel both use this, so the two cannot drift apart.
 // Slots: #facts adds <dt>/<dd> pairs to the list; #actions adds buttons.
 import RefBadge from "@/components/app/RefBadge.vue"
@@ -24,11 +24,11 @@ import type { Worktree } from "@/lib/types"
 
 const props = defineProps<{
   worktree: Worktree
-  /** List the worktree itself (repo/name, a link to its panel): in the task panel. */
+  /** List the worktree itself (repo/name, a link to its panel): in the goal panel. */
   showName?: boolean
-  /** List the sessions in this worktree: in the worktree panel (the task panel has its own). */
+  /** List the sessions in this worktree: in the worktree panel (the goal panel has its own). */
   showSessions?: boolean
-  /** Say why it cannot be removed: always in the worktree panel; for finished tasks in the task panel. */
+  /** Say why it cannot be removed: always in the worktree panel; for finished goals in the goal panel. */
   showBlocker?: boolean
 }>()
 const w = computed(() => props.worktree)

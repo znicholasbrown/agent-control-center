@@ -123,7 +123,7 @@ function hit(t: Token, f: Facts, now: number): boolean {
 /**
  * Whether an item matches the query. A positive token that applies to another
  * kind on the page, but not to this one, hides this item: "is:working" on a
- * page of tasks and sessions shows only working sessions.
+ * page of goals and sessions shows only working sessions.
  */
 export function matchItem(tokens: Token[], f: Facts, kind: Kind, page: Page, now = Date.now()): boolean {
   const anyOf = new Map<Key, boolean>()
@@ -168,10 +168,12 @@ const LIMIT = 8
  * The menu for the word being typed (draft). Counts say how many items would
  * match with the suggestion added in place of the same qualifier's values.
  * name: a readable name for a value, such as a project's title.
+ * match: whether an item passes a query, for a list with rules beyond the query.
  */
-export function suggest(
-  draft: string, tokens: Token[], items: Item[], page: Page, now = Date.now(),
+export function suggest<I extends Item>(
+  draft: string, tokens: Token[], items: I[], page: Page, now = Date.now(),
   name: (key: Key, value: string) => string | undefined = () => undefined,
+  match: (q: Token[], i: I) => boolean = (q, i) => matchItem(q, i.facts, i.kind, page, now),
 ): Section[] {
   const neg = draft.startsWith("-")
   const body = neg ? draft.slice(1) : draft
@@ -199,7 +201,7 @@ export function suggest(
     const count = (value: string) => {
       const t: Token = { key: k, value, neg }
       const q = [...others, t]
-      return items.filter((i) => matchItem(q, i.facts, i.kind, page, now)).length
+      return items.filter((i) => match(q, i)).length
     }
     let vals: [string, string][]
     if (k === "is" || k === "has" || k === "no") {

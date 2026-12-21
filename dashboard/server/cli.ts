@@ -1,4 +1,4 @@
-// bin/status: one view of every task, worktree, session, and release.
+// bin/status: one view of every goal, worktree, session, and release.
 //
 //   node dashboard/server/cli.ts [--root DIR] [--project SLUG] [--json] [--no-network] [--archived]
 import path from "node:path";
@@ -18,12 +18,11 @@ export function renderText(snap: Obj, showArchived = false): string {
     + `${c.removable} worktrees ready to remove`);
   const wts = new Map<string, Obj>(snap.worktrees.map((w: Obj) => [w.id, w]));
   for (const b of ["dangling", "inflight", "paused", ...(showArchived ? ["archived"] : [])]) {
-    const ts = snap.tasks.filter((t: Obj) => t.bucket === b);
+    const ts = snap.goals.filter((t: Obj) => t.bucket === b);
     if (!ts.length) continue;
     out.push(`\n${LABEL[b].toUpperCase()} (${ts.length})`);
     for (const t of ts) {
-      const w = wts.get(t.worktree_id) ?? {};
-      const bits = truthy(w) ? [w.merge?.label] : [];
+      const bits = (t.worktree_ids ?? []).map((id: string) => wts.get(id)?.merge?.label);
       out.push(`  ${pyLjust(t.id, 52)} ${bits.filter((x) => truthy(x)).join(" · ")}`);
       for (const r of t.reasons ?? []) out.push(`      - ${r.text}`);
     }

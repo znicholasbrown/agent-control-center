@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // One list row. Clicking anywhere on it opens the details panel: the title is
-// a link (?task=<id> and so on) whose ::after covers the row, so keyboard and
+// a link (?goal=<id> and so on) whose ::after covers the row, so keyboard and
 // screen-reader users get one clear control, and ⌘-click opens a new tab.
 // Links and controls inside the row sit above it.
 // The row's buttons and ⋯ menu show only on hover, on keyboard focus inside
@@ -18,7 +18,7 @@ import { itemTo, ui } from "@/lib/ui"
 
 const props = defineProps<{
   title: string
-  kind?: "task" | "worktree" | "session" | "chat"
+  kind?: "goal" | "worktree" | "session" | "chat"
   id?: string
   /** Where the title links: by default the details panel of the row's kind and id. */
   to?: RouteLocationRaw
@@ -37,7 +37,7 @@ const flashN = computed(() => (key.value ? flashOf(key.value) : 0))
     <span v-if="flashN" :key="flashN" class="changed-flash pointer-events-none absolute inset-0" aria-hidden="true" />
     <div class="relative z-10 flex"><slot name="select" /></div>
     <div class="min-w-0">
-      <RouterLink v-if="kind" :to="to ?? itemTo(kind as 'task' | 'worktree' | 'session', id!)" data-row-open
+      <RouterLink v-if="kind" :to="to ?? itemTo(kind as 'goal' | 'worktree' | 'session', id!)" data-row-open
         class="block max-w-full truncate text-left text-sm font-medium outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring"
         :aria-current="selected ? 'true' : undefined">
         {{ title }}

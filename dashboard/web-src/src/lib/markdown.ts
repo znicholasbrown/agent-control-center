@@ -1,4 +1,4 @@
-// A small Markdown renderer for handoff files and chat messages. It escapes
+// A small Markdown renderer for goal files and chat messages. It escapes
 // all text first and allows only http(s) links, so its output is safe for
 // v-html. Links open in a new tab; a bare http(s) URL becomes a link too.
 // With fileLinks, a link to a path, and a code span that looks like a path
@@ -77,7 +77,7 @@ export function renderMarkdown(text: string, o: MarkdownOptions = {}): { frontma
   return { frontmatter, html: dropEmptySections(out).join("") }
 }
 
-// Handoff templates ship headings that agents leave empty. A heading with no
+// Goal file templates ship headings that agents leave empty. A heading with no
 // content before the next heading of the same or a higher level is dropped,
 // working from the end so a parent whose children were all empty goes too.
 // Only the view changes; the file keeps its headings.

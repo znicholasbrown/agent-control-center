@@ -9,8 +9,9 @@ import AppLink from "./AppLink.vue"
 import { SESSION, ago } from "@/lib/format"
 import { isWaiting, sessionNeeds, sessionTitle } from "@/lib/sessions"
 import { itemTo, open } from "@/lib/ui"
-import { tasks } from "@/lib/store"
-import { copy, removeSessions } from "@/lib/actions"
+import { goals } from "@/lib/store"
+import { continueInChat, copy, removeSessions } from "@/lib/actions"
+import { canContinueInChat } from "@/lib/chat-search"
 import { WAITING_ICON } from "@/lib/icons"
 import type { Session } from "@/lib/types"
 
@@ -24,14 +25,14 @@ const waiting = computed(() => isWaiting(s.value))
 // says what it needs from you (lib/sessions.ts).
 const title = computed(() => sessionTitle(s.value))
 const needs = computed(() => sessionNeeds(s.value))
-const task = computed(() => tasks.value.find((t) => t.task && t.sessions.includes(s.value.id)))
+const goal = computed(() => goals.value.find((t) => t.goal && t.sessions.includes(s.value.id)))
 </script>
 
 <template>
   <ListRow :title="title" kind="session" :id="s.id">
     <template #meta>
       <StateDot v-if="showState && !waiting" :mark="SESSION[s.state].mark" :label="SESSION[s.state].label" />
-      <AppLink v-if="task" :to="itemTo('task', task.id)">Task {{ task.task }}</AppLink>
+      <AppLink v-if="goal" :to="itemTo('goal', goal.id)">Goal {{ goal.goal }}</AppLink>
       <ProjectLink v-if="s.project" :slug="s.project" />
       <RefBadge v-if="s.worktree_id" :to="itemTo('worktree', s.worktree_id)">{{ s.worktree_id.split("/").slice(1).join("/") }}</RefBadge>
       <RefBadge v-else-if="!s.project">{{ s.cwd }}</RefBadge>
@@ -46,7 +47,8 @@ const task = computed(() => tasks.value.find((t) => t.task && t.sessions.include
     <template #menu>
       <RowMenu :label="`More actions for session ${s.id.slice(0, 8)}`" :items="[
         { label: 'Open details', run: () => open('session', s.id) },
-        ...(task ? [{ label: 'Open task', run: () => open('task', task!.id) }] : []),
+        ...(goal ? [{ label: 'Open goal', run: () => open('goal', goal!.id) }] : []),
+        ...(canContinueInChat(s) ? [{ label: 'Continue in chat', run: () => continueInChat(s) }] : []),
         ...(s.resume ? [{ label: 'Copy resume command', run: () => copy(s.resume!) }] : []),
         ...(s.state !== 'working' ? [{ label: 'Remove session', danger: true, run: () => removeSessions([s]) }] : []),
       ]" />

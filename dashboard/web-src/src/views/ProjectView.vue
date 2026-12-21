@@ -1,8 +1,8 @@
 <script setup lang="ts">
-// One project. Active tasks come first, on the left; the project card (goal,
-// counts, code locations) is on the right, and moves below the tasks on a
-// narrow page. Under the active tasks: what needs attention. The sidebar
-// links to this project's own Tasks, Worktrees, and Sessions pages.
+// One project. Active goals come first, on the left; the project card (goal,
+// counts, code locations) is on the right, and moves below the goals on a
+// narrow page. Under the active goals: what needs attention. The sidebar
+// links to this project's own Goals, Worktrees, and Sessions pages.
 import { computed } from "vue"
 import { ArrowRight } from "@lucide/vue"
 import AttentionView from "./AttentionView.vue"
@@ -10,13 +10,13 @@ import AppLink from "@/components/app/AppLink.vue"
 import EmptyState from "@/components/app/EmptyState.vue"
 import ProjectCard from "@/components/app/ProjectCard.vue"
 import RowGroup from "@/components/app/RowGroup.vue"
-import TaskRow from "@/components/app/TaskRow.vue"
-import { projects, tasks } from "@/lib/store"
-import { tasksTo, ui } from "@/lib/ui"
-import { keepTask } from "@/lib/filters"
+import GoalRow from "@/components/app/GoalRow.vue"
+import { projects, goals } from "@/lib/store"
+import { goalsTo, ui } from "@/lib/ui"
+import { keepGoal } from "@/lib/filters"
 
 const p = computed(() => projects.value.find((x) => x.slug === ui.page))
-const own = computed(() => tasks.value.filter((t) => t.project === ui.page && keepTask(t)))
+const own = computed(() => goals.value.filter((t) => t.project === ui.page && keepGoal(t)))
 const active = computed(() => own.value.filter((t) => t.bucket === "inflight"))
 </script>
 
@@ -25,12 +25,12 @@ const active = computed(() => own.value.filter((t) => t.bucket === "inflight"))
   <div v-else class="mt-6 grid items-start gap-x-8 gap-y-10 @5xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] @[100rem]:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
     <!-- Its own size container: rows lay out by this column's width, not the page's. -->
     <div class="@container min-w-0">
-      <RowGroup title="Active tasks" :select-ids="active.map((t) => t.id)" class="!mt-0">
+      <RowGroup title="Active goals" :select-ids="active.map((t) => t.id)" class="!mt-0">
         <template #action>
-          <AppLink :to="tasksTo('active', p.slug)" class="inline-flex items-center gap-1 text-xs text-muted-foreground">All tasks<ArrowRight class="size-3.5" aria-hidden="true" /></AppLink>
+          <AppLink :to="goalsTo('active', p.slug)" class="inline-flex items-center gap-1 text-xs text-muted-foreground">All goals<ArrowRight class="size-3.5" aria-hidden="true" /></AppLink>
         </template>
-        <TaskRow v-for="t in active" :key="t.id" :task="t" />
-        <p v-if="!active.length" class="px-4 py-6 text-sm text-muted-foreground">No active tasks.</p>
+        <GoalRow v-for="t in active" :key="t.id" :goal="t" />
+        <p v-if="!active.length" class="px-4 py-6 text-sm text-muted-foreground">No active goals.</p>
       </RowGroup>
       <AttentionView :with-sessions="true" :scope="p.slug" hide-empty hide-clones />
     </div>

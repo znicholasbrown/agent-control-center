@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# goal-new — create a goal file, without a worktree.
+#
+# Usage: goal-new <goal-slug> [--project <slug>] [--title <text>] [--description <text>] [--ticket <ref>]
+#   Run from anywhere inside a project directory, or pass --project.
+#   Writes projects/<slug>/goals/<goal-slug>.md from templates/goal.md
+#   with status active, and prints its path. --title replaces the heading,
+#   --description fills the Goal section, --ticket adds a ticket: key. It
+#   never overwrites a goal file, and it does not push: the caller runs sync.sh.
+#   bin/wt-new calls it; the status page calls it for New goal.
+#   Exit 2 with one "error:" line when the goal cannot be created.
+set -euo pipefail
+
+CC_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+
+die() { echo "error: $*" >&2; exit 2; }
+usage() { die "usage: goal-new <goal-slug> [--project <slug>] [--title <text>] [--description <text>] [--ticket <ref>]"; }
+
+GOAL="${1:-}"
+[ $# -gt 0 ] && shift
+PROJECT="" TITLE="" DESCRIPTION="" TICKET=""
+while [ $# -gt 0 ]; do
+  [ $# -ge 2 ] || usage
+  case "$1" in
+    --project) PROJECT="$2" ;;
+    --title) TITLE="$2" ;;
+    --description) DESCRIPTION="$2" ;;
+    --ticket) TICKET="$2" ;;
+    *) usage ;;
+  esac
+  shift 2
+done
+[ -n "$GOAL" ] || usage
+# The same rule as goal ids on the status page; no slash, so the guard hook
+# and the goals/ folder stay flat.
+[[ "$GOAL" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "goal slug must be letters, digits, '.', '_', or '-', and start with a letter or digit: $GOAL"
+[[ "$TICKET" != *$'\n'* ]] || die "ticket must be one line"
+
+# Locate the project root: --project flag, or walk up from cwd to PROJECT.md.
+if [ -n "$PROJECT" ]; then
+  PROJ_DIR="$CC_ROOT/projects/$PROJECT"
+else
+  PROJ_DIR="$PWD"
+  while [ "$PROJ_DIR" != "/" ] && [ ! -f "$PROJ_DIR/PROJECT.md" ]; do
+    PROJ_DIR="$(dirname "$PROJ_DIR")"
+  done
+fi
+[ -f "$PROJ_DIR/PROJECT.md" ] || die "not inside a project (no PROJECT.md found); use --project <slug>"
+SLUG="$(basename "$PROJ_DIR")"
+
+GOAL_FILE="$PROJ_DIR/goals/$GOAL.md"
+[ -e "$GOAL_FILE" ] && die "a goal named $GOAL already exists in $SLUG"
+mkdir -p "$PROJ_DIR/goals"
+
+# awk reads every value from the environment, so no character in a title or
+# description is special. noclobber refuses a file another process wrote meanwhile.
+set -o noclobber
+TN_GOAL="$GOAL" TN_PROJECT="$SLUG" TN_DATE="$(date +%F)" TN_TITLE="$TITLE" TN_DESCRIPTION="$DESCRIPTION" TN_TICKET="$TICKET" \
+awk '
+  function fill(s) {
+    gsub(/\{\{GOAL_SLUG\}\}/, "\001G", s); gsub(/\{\{PROJECT_SLUG\}\}/, "\001P", s); gsub(/\{\{DATE\}\}/, "\001D", s)
+    out = ""
+    while ((i = index(s, "\001")) > 0) {
+      k = substr(s, i + 1, 1)
+      out = out substr(s, 1, i - 1) (k == "G" ? ENVIRON["TN_GOAL"] : k == "P" ? ENVIRON["TN_PROJECT"] : ENVIRON["TN_DATE"])
+      s = substr(s, i + 2)
+    }
+    return out s
+  }
+  /^status:/ && !done_status {
+    print "status: active"
+    if (ENVIRON["TN_TICKET"] != "") print "ticket: " ENVIRON["TN_TICKET"]
+    done_status = 1; next
+  }
+  /^# / && !done_heading {
+    done_heading = 1
+    if (ENVIRON["TN_TITLE"] != "") { print "# " ENVIRON["TN_TITLE"]; next }
+  }
+  /^## / { in_goal = ($0 ~ /^## Goal[[:space:]]*$/) }
+  in_goal && /^<!--.*-->$/ && ENVIRON["TN_DESCRIPTION"] != "" { print ENVIRON["TN_DESCRIPTION"]; next }
+  { print fill($0) }
+' "$CC_ROOT/templates/goal.md" >"$GOAL_FILE" || die "could not write $GOAL_FILE"
+
+echo "$GOAL_FILE"

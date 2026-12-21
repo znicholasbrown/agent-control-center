@@ -8,7 +8,7 @@ import ExtLink from "./ExtLink.vue"
 import RefBadge from "./RefBadge.vue"
 import ProjectLink from "./ProjectLink.vue"
 import { ago, lastEvent, localOnly, plural } from "@/lib/format"
-import { repoOf, sessions, taskById } from "@/lib/store"
+import { repoOf, sessions, goalById } from "@/lib/store"
 import { ACTION_ICON } from "@/lib/icons"
 import { itemTo, open, openProject, releaseTo, ui } from "@/lib/ui"
 import { branchUrl, repoUrl, worktreeRepo } from "@/lib/links"
@@ -18,17 +18,17 @@ import type { Worktree } from "@/lib/types"
 // showRepo: name the repo (and the project, outside a project page) on a list not grouped by repo.
 const props = defineProps<{ worktree: Worktree; showRepo?: boolean }>()
 const w = computed(() => props.worktree)
-const task = computed(() => (w.value.task_id ? taskById.value.get(w.value.task_id) : undefined))
+const goal = computed(() => (w.value.goal_id ? goalById.value.get(w.value.goal_id) : undefined))
 const repo = computed(() => worktreeRepo(w.value))
 const menu = computed<MenuItem[]>(() => [
   { label: "Open details", icon: ACTION_ICON.details, run: () => open("worktree", w.value.id) },
-  ...(task.value ? [{ label: "Open task", icon: ACTION_ICON.task, run: () => open("task", task.value!.id) }] : []),
+  ...(goal.value ? [{ label: "Open goal", icon: ACTION_ICON.goal, run: () => open("goal", goal.value!.id) }] : []),
   { label: "Open project", icon: ACTION_ICON.project, run: () => openProject(w.value.project) },
   { label: "Copy cd command", icon: ACTION_ICON.copy, run: () => copy(`cd ${w.value.path}`) },
   ...(w.value.cleanup?.safe || w.value.cleanup?.suggested ? [{ label: "Remove worktree", icon: ACTION_ICON.remove, run: () => removeWorktrees([w.value]), danger: true }] : []),
 ])
 // One time per row: the most recent event, named in its tooltip.
-const last = computed(() => lastEvent({ last_activity: w.value.last_activity }, w.value, sessions.value.filter((s) => s.worktree_id === w.value.id).map((s) => s.last_activity), repoOf(w.value)))
+const last = computed(() => lastEvent({ last_activity: w.value.last_activity }, [w.value], sessions.value.filter((s) => s.worktree_id === w.value.id).map((s) => s.last_activity), repoOf))
 </script>
 
 <template>
@@ -38,10 +38,10 @@ const last = computed(() => lastEvent({ last_activity: w.value.last_activity }, 
         <ProjectLink v-if="!ui.project && w.project !== w.repo" :slug="w.project" />
         <RefBadge :to="repo?.release.tag ? releaseTo(repo.key) : undefined" :href="repo?.release.tag ? undefined : repoUrl(repo)">{{ w.repo }}</RefBadge>
       </template>
-      <AppLink v-if="task" :to="itemTo('task', task.id)">{{ task.task === w.name ? "Task" : `Task ${task.task}` }}</AppLink>
+      <AppLink v-if="goal" :to="itemTo('goal', goal.id)">{{ goal.goal === w.name ? "Goal" : `Goal ${goal.goal}` }}</AppLink>
       <RefBadge v-if="w.branch && w.branch !== w.name" :href="branchUrl(repo, w.branch)">{{ w.branch }}</RefBadge>
       <span v-if="!w.branch">Detached</span>
-      <span v-if="!task && !w.is_main">No task</span>
+      <span v-if="!goal && !w.is_main">No goal</span>
       <span v-if="w.dirty" class="text-foreground/80">{{ plural(w.dirty, "changed file") }}</span>
       <span v-if="w.untracked" class="text-foreground/80">{{ plural(w.untracked, "untracked file") }}</span>
       <span v-if="localOnly(w)" class="text-foreground/80">{{ plural(localOnly(w), "unpushed commit") }}</span>

@@ -27,8 +27,12 @@ HOMEDIR="$TMP/home"
 mkdir -p "$CENTER/bin" "$CENTER/skills/dummy" "$HOMEDIR/.claude" "$HOMEDIR/.local/bin"
 cp "$ROOT/bin/link.sh" "$CENTER/bin/link.sh"
 cp "$ROOT/bin/resolve" "$CENTER/bin/resolve"
+cp "$ROOT/bin/migrate-goals" "$CENTER/bin/migrate-goals"
 echo "name=testcenter" >"$CENTER/.control-center"
 : >"$CENTER/skills/dummy/SKILL.md"
+# A folder from before the rename to goals, which link.sh must migrate.
+mkdir -p "$CENTER/projects/demo/handoffs"
+printf -- '---\ntask: t1\n---\n' >"$CENTER/projects/demo/handoffs/t1.md"
 echo '{"permissions":{"allow":["Bash(echo preserved)"]}}' \
   >"$HOMEDIR/.claude/settings.json"
 
@@ -116,6 +120,8 @@ check "global acc file is executable" '[ -x "$HOMEDIR/.config/agent-control-cent
 check "acc linked into ~/.local/bin" '[ "$(readlink "$HOMEDIR/.local/bin/acc")" = "$HOMEDIR/.config/agent-control-center/acc" ]'
 check "default pointer removed" '[ ! -e "$CFGDIR/default" ]'
 check "old name for this center pruned" '[ ! -e "$CFGDIR/centers/default" ]'
+check "link.sh migrates handoffs/ to goals/" \
+  '[ ! -e "$CENTER/projects/demo/handoffs" ] && grep -qx "goal: t1" "$CENTER/projects/demo/goals/t1.md"'
 check "center registered under its name" '[ "$(cat "$CFGDIR/centers/testcenter")" = "$CENTER" ]'
 check "global CLAUDE.md import removed" '! grep -q "agent-control-center" "$HOMEDIR/.claude/CLAUDE.md"'
 check "other CLAUDE.md lines kept" 'grep -qx "keep me" "$HOMEDIR/.claude/CLAUDE.md"'

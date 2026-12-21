@@ -1,7 +1,7 @@
 <script setup lang="ts">
-// A project's card: icon (click to change), name, status, task counts, and
+// A project's card: icon (click to change), name, status, goal counts, and
 // its code locations (clones). The Projects page shows one per project; the
-// project page shows its own beside the task list. With `limit`, the list of
+// project page shows its own beside the goal list. With `limit`, the list of
 // code locations shows that many and a button for the rest.
 import { flashOf, isPending } from "@/lib/feedback"
 import BusyButton from "./BusyButton.vue"
@@ -34,14 +34,14 @@ const hidden = computed(() => p.value.clones.length - clones.value.length)
 function cloneMeta(c: Clone) {
   const parts = []
   if (c.worktrees) parts.push(plural(c.worktrees, "worktree"))
-  if (c.open_tasks) parts.push(plural(c.open_tasks, "open task"))
+  if (c.open_goals) parts.push(plural(c.open_goals, "open goal"))
   if (c.last_activity) parts.push(`last activity ${ago(c.last_activity)}`)
   return parts.join(", ")
 }
-// Task counts as icon badges, most urgent first; zero counts are left out.
+// Goal counts as icon badges, most urgent first; zero counts are left out.
 // The size on disk shows only on the project's own page.
 const counts = computed(() => {
-  const t = p.value.tasks
+  const t = p.value.goals
   return ([
     ["dangling", t.dangling, t.dangling === 1 ? "needs cleanup" : "need cleanup"],
     ["inflight", t.inflight, "active"],
@@ -75,7 +75,7 @@ const counts = computed(() => {
       <CardDescription class="flex flex-wrap items-center gap-x-3 gap-y-1 pl-[2.625rem] text-xs">
         <IconTip v-for="c in counts" :key="c.bucket" :icon="BUCKET_ICON[c.bucket]" :label="c.label" class="tabular"
           >{{ c.n }}</IconTip>
-        <span v-if="!counts.length">No tasks</span>
+        <span v-if="!counts.length">No goals</span>
         <IconTip v-if="onPage && p.size_kb != null && p.clones.length" :icon="HardDrive" label="On disk" class="tabular">{{ fmtSize(p.size_kb) }}</IconTip>
       </CardDescription>
       <CardAction><RowMenu :items="projectMenu(p, onPage)" :label="`Actions for ${p.name}`" :heading="p.name" /></CardAction>

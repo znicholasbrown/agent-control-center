@@ -1,4 +1,4 @@
-// Turn a handoff's `ticket:` value into a link and a short label, using the
+// Turn a goal file's `ticket:` value into a link and a short label, using the
 // project's `tracker:` (PROJECT.md frontmatter) to place bare ids.
 //
 // Accepted ticket values:

@@ -3,7 +3,7 @@
 # dashboard server's write actions.
 #
 # Builds a sandbox center with a local bare remote (no GitHub, so the git
-# signals carry every merge decision) and one project whose handoffs and
+# signals carry every merge decision) and one project whose goal files and
 # worktrees cover each classification. Then starts the server on a free
 # port and exercises remove-worktree and set-status through HTTP.
 # Run: tests/status.test.sh
@@ -17,7 +17,7 @@ cleanup() { [ -n "$SERVER_PID" ] && { kill "$SERVER_PID"; wait "$SERVER_PID"; } 
 trap cleanup EXIT
 
 "$ROOT/dashboard/ensure-deps.sh" || exit 1   # the page's node modules
-mkdir -p "$C/bin/adapters" "$C/projects/demo/handoffs" "$C/projects/demo/code" "$C/dashboard"
+mkdir -p "$C/bin/adapters" "$C/projects/demo/goals" "$C/projects/demo/code" "$C/dashboard"
 cp -R "$ROOT/dashboard/server" "$C/dashboard/"
 ln -s "$ROOT/dashboard/web-src" "$C/dashboard/web-src"
 cp "$ROOT/bin/status" "$ROOT/bin/acc" "$C/bin/"
@@ -35,7 +35,7 @@ repos:
 ---
 EOF
 
-# ---- a remote with main, a release tag, and task branches -----------------
+# ---- a remote with main, a release tag, and goal branches -----------------
 git init -q --bare -b main "$TMP/remote.git"
 git init -q -b main "$TMP/seed"
 (cd "$TMP/seed"
@@ -53,30 +53,36 @@ MAIN="$C/projects/demo/code/repo/main"
 git clone -q "$TMP/remote.git" "$MAIN"
 git -C "$MAIN" config user.name t; git -C "$MAIN" config user.email t@t
 wt() { git -C "$MAIN" worktree add -q "$C/projects/demo/code/repo/$1" "${@:2}" 2>/dev/null; }
-wt merged-task -b merged-b --track origin/merged-b
-wt pushed-task -b pushed-b --track origin/pushed-b
-wt local-task -b local-b origin/main
-(cd "$C/projects/demo/code/repo/local-task" && echo l >l && git add l && git commit -qm "local work")
-wt dirty-task -b dirty-b origin/main
-echo x >>"$C/projects/demo/code/repo/dirty-task/f"
-wt done-task -b done-b --track origin/merged-b
+wt merged-goal -b merged-b --track origin/merged-b
+wt pushed-goal -b pushed-b --track origin/pushed-b
+wt local-goal -b local-b origin/main
+(cd "$C/projects/demo/code/repo/local-goal" && echo l >l && git add l && git commit -qm "local work")
+wt dirty-goal -b dirty-b origin/main
+echo x >>"$C/projects/demo/code/repo/dirty-goal/f"
+wt done-goal -b done-b --track origin/merged-b
 wt orphan -b orphan-b origin/main
+# one goal with two worktrees
+wt multi-a -b multi-a origin/main
+wt multi-b -b multi-b origin/main
 # a non-ASCII file name that trunk does not have: must not read as merged
-wt quoted-task -b quoted-b origin/main
-(cd "$C/projects/demo/code/repo/quoted-task" && echo q >"café.txt" && git add . && git commit -qm "quoted")
+wt quoted-goal -b quoted-b origin/main
+(cd "$C/projects/demo/code/repo/quoted-goal" && echo q >"café.txt" && git add . && git commit -qm "quoted")
 # a folder that vanished while its branch holds unpushed commits
-wt vanish-task -b vanish-b origin/main
-(cd "$C/projects/demo/code/repo/vanish-task" && echo v >v && git add v && git commit -qm "vanish")
-rm -rf "$C/projects/demo/code/repo/vanish-task"
+wt vanish-goal -b vanish-b origin/main
+(cd "$C/projects/demo/code/repo/vanish-goal" && echo v >v && git add v && git commit -qm "vanish")
+rm -rf "$C/projects/demo/code/repo/vanish-goal"
 
-handoff() {  # slug status worktree
-  cat >"$C/projects/demo/handoffs/$1.md" <<EOF
+goal_file() {  # slug status worktree... (none: no worktrees: list)
+  local list="" w
+  if [ "$3" != none ]; then list="worktrees:"; for w in "${@:3}"; do list="$list
+  - $w"; done; fi
+  cat >"$C/projects/demo/goals/$1.md" <<EOF
 ---
-task: $1
+goal: $1
 project: demo
 repo: repo
 status: $2
-worktree: $3
+$list
 updated: $(date +%Y-%m-%d)
 ---
 
@@ -91,39 +97,42 @@ Goal of $1.
 1. Next step of $1.
 EOF
 }
-handoff merged-task active code/repo/merged-task
-handoff pushed-task active code/repo/pushed-task
-handoff local-task active code/repo/local-task
-handoff dirty-task paused code/repo/dirty-task
-handoff done-task done code/repo/done-task
-handoff gone-task active code/repo/gone-task
-handoff old-task done none
+goal_file merged-goal active code/repo/merged-goal
+goal_file pushed-goal active code/repo/pushed-goal
+goal_file local-goal active code/repo/local-goal
+goal_file dirty-goal paused code/repo/dirty-goal
+goal_file done-goal done code/repo/done-goal
+goal_file gone-goal active code/repo/gone-goal
+goal_file old-goal done none
+goal_file multi-goal active code/repo/multi-a code/repo/multi-b code/repo/multi-gone
+# the old single key: not read, and reported as old data
+printf -- '---\nstatus: active\nworktree: code/repo/orphan\n---\n' >"$C/projects/demo/goals/legacy-goal.md"
 
 # ---- sessions: one live (this shell's claude ancestor is not needed: the
 # hook finds no claude process, so we write pid records directly) -------------
 mkdir -p "$C/.state/sessions"
 now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 cat >"$C/.state/sessions/live-1.json" <<EOF
-{"session_id":"live-1","cwd":"$C/projects/demo/code/repo/pushed-task","last_event":"Stop","last_activity":"$now","started_at":"$now","pid":$$,"pid_started":"$(ps -o lstart= -p $$)","turns":3,"first_prompt":"build it"}
+{"session_id":"live-1","cwd":"$C/projects/demo/code/repo/pushed-goal","last_event":"Stop","last_activity":"$now","started_at":"$now","pid":$$,"pid_started":"$(ps -o lstart= -p $$)","turns":3,"first_prompt":"build it"}
 EOF
 cat >"$C/.state/sessions/dead-1.json" <<EOF
-{"session_id":"dead-1","cwd":"$C/projects/demo/code/repo/local-task","last_event":"UserPromptSubmit","last_activity":"$now","started_at":"$now","pid":999999,"pid_started":"Mon Jan  1 00:00:00 2024"}
+{"session_id":"dead-1","cwd":"$C/projects/demo/code/repo/local-goal","last_event":"UserPromptSubmit","last_activity":"$now","started_at":"$now","pid":999999,"pid_started":"Mon Jan  1 00:00:00 2024"}
 EOF
 cat >"$C/.state/sessions/codex-1.json" <<EOF
-{"version":1,"session_id":"codex-1","agent":"codex","mode":"interactive","task":null,"state":"needs-you","cwd":"$C/projects/demo/code/repo/pushed-task","last_activity":"$now","started_at":"$now","pid":$$,"pid_started":"$(ps -o lstart= -p $$)","resume_command":"codex resume x1"}
+{"version":1,"session_id":"codex-1","agent":"codex","mode":"interactive","goal":null,"state":"needs-you","cwd":"$C/projects/demo/code/repo/pushed-goal","last_activity":"$now","started_at":"$now","pid":$$,"pid_started":"$(ps -o lstart= -p $$)","resume_command":"codex resume x1"}
 EOF
 # dispatched sessions: a folder per dispatch in .state/dispatch/
-WT="$C/projects/demo/code/repo/pushed-task"
+WT="$C/projects/demo/code/repo/pushed-goal"
 dispatch() {  # id session_id
   mkdir -p "$C/.state/dispatch/$1"
   jq -n --arg id "$1" --arg s "$2" --arg c "$WT" --arg t "$now" \
-    '{dispatch_id:$id,agent:"claude",model:null,task:"demo/pushed-task",cwd:$c,session_id:(if $s == "" then null else $s end),created_at:$t}' \
+    '{dispatch_id:$id,agent:"claude",model:null,goal:"demo/pushed-goal",cwd:$c,session_id:(if $s == "" then null else $s end),created_at:$t}' \
     >"$C/.state/dispatch/$1/meta.json"
   printf '{"type":"user","text":"go","at":"%s"}\n' "$now" >"$C/.state/dispatch/$1/turns.jsonl"
 }
 drecord() {  # session_id
   cat >"$C/.state/sessions/$1.json" <<EOF
-{"version":1,"session_id":"$1","agent":"claude","mode":"dispatched","task":"demo/pushed-task","state":"idle","cwd":"$WT","last_activity":"$now","started_at":"$now","pid":999999,"pid_started":"Mon Jan  1 00:00:00 2024","ended_at":"$now","end_reason":"exited"}
+{"version":1,"session_id":"$1","agent":"claude","mode":"dispatched","goal":"demo/pushed-goal","state":"idle","cwd":"$WT","last_activity":"$now","started_at":"$now","pid":999999,"pid_started":"Mon Jan  1 00:00:00 2024","ended_at":"$now","end_reason":"exited"}
 EOF
 }
 DA=aaaaaaaa-0000-0000-0000-00000000000a; DB=aaaaaaaa-0000-0000-0000-00000000000b
@@ -147,9 +156,9 @@ hook() {  # event, extra jq object merged into the event
     '{session_id:"hook-2",cwd:$c,hook_event_name:$e} + $x' | "$C/bin/adapters/claude-session.sh"
 }
 rec() { jq -r "$1" "$C/.state/sessions/hook-2.json"; }
-ACC_TASK=demo/pushed-task ACC_MODE=dispatched hook SessionStart '{"source":"startup"}'
+ACC_GOAL=demo/pushed-goal ACC_MODE=dispatched hook SessionStart '{"source":"startup"}'
 hook UserPromptSubmit '{"prompt":"build it"}'
-HK_START="$(rec '[.version, .agent, .state, .turns, .first_prompt, .resume_command, .task, .mode] | map(tostring) | join("|")')"
+HK_START="$(rec '[.version, .agent, .state, .turns, .first_prompt, .resume_command, .goal, .mode] | map(tostring) | join("|")')"
 hook Notification '{"message":"Claude needs your permission to use Bash"}'
 HK_ASK="$(rec '[.state, .notification] | join("|")')"
 hook Notification '{"notification_type":"idle_prompt","message":"Claude is waiting for your input"}'
@@ -179,9 +188,9 @@ EOF
 jq -n --arg c "$HCWD" '{session_id:"hook-5",cwd:$c,hook_event_name:"Notification",notification_type:"idle_prompt",message:"waiting"}' \
   | "$C/bin/adapters/claude-session.sh"
 HK_OLDSTATE="$(jq -r '[.version, .state] | map(tostring) | join("|")' "$C/.state/sessions/hook-5.json")"
-# a resume without ACC_TASK keeps the task; the mode follows the new start
+# a resume without ACC_GOAL keeps the goal; the mode follows the new start
 hook SessionStart '{"source":"resume"}'
-HK_RESUME="$(rec '[.task, .mode, .ended_at] | map(tostring) | join("|")')"
+HK_RESUME="$(rec '[.goal, .mode, .ended_at] | map(tostring) | join("|")')"
 # the agent process start time has no trailing padding
 jq -n --arg c "$HCWD" '{agent:"claude",session_id:"hook-6",cwd:$c,event:"start"}' \
   | "$C/bin/adapters/session-record.sh" --procs 'bash' --from $$
@@ -193,18 +202,18 @@ HK_QUOTE="$(jq -r .resume_command "$C/.state/sessions/hook-7.json")"
 
 # ---- two more projects for archive and clone removal ------------------------
 for p in old spare; do
-  mkdir -p "$C/projects/$p/handoffs" "$C/projects/$p/code/repo"
+  mkdir -p "$C/projects/$p/goals" "$C/projects/$p/code/repo"
   printf -- '---\nname: %s\nslug: %s\nstatus: active\nrepos:\n  - name: repo\n    default_branch: main\n---\n\n## Outcome\n\n' "$p" "$p" >"$C/projects/$p/PROJECT.md"
   git clone -q "$TMP/remote.git" "$C/projects/$p/code/repo/main"
 done
-printf -- '---\ntask: t1\nproject: old\nstatus: active\nupdated: 2026-01-01\n---\n\n## Goal\n\nOld work.\n' >"$C/projects/old/handoffs/t1.md"
+printf -- '---\ntask: t1\nproject: old\nstatus: active\nupdated: 2026-01-01\n---\n\n## Goal\n\nOld work.\n' >"$C/projects/old/goals/t1.md"
 printf '# Project registry\n\n| Slug | Status | Repos | Updated |\n|---|---|---|---|\n| [old](old/PROJECT.md) | active | repo | 2026-01-01 |\n' >"$C/projects/INDEX.md"
 echo "token=1" >"$C/projects/spare/code/repo/main/.env"
 # folders git does not track: a copy beside main, and a clone folder without main
-mkdir -p "$C/projects/spare/code/stray" "$C/projects/spare/code/nomain/task"
+mkdir -p "$C/projects/spare/code/stray" "$C/projects/spare/code/nomain/goal"
 git clone -q "$TMP/remote.git" "$C/projects/spare/code/stray/main"
 mkdir -p "$C/projects/spare/code/stray/backup"; echo "work" >"$C/projects/spare/code/stray/backup/notes.txt"
-echo "work" >"$C/projects/spare/code/nomain/task/notes.txt"
+echo "work" >"$C/projects/spare/code/nomain/goal/notes.txt"
 
 SNAP="$TMP/snap.json"
 "$C/bin/status" --no-network --json >"$SNAP" || { echo "FAIL: bin/status exited non-zero"; exit 1; }
@@ -215,33 +224,39 @@ check() {  # name jq-filter expected
   if [ "$got" = "$3" ]; then echo "  ok      $1"
   else echo "  FAIL    $1 (expected '$3', got '$got')"; fail=1; fi
 }
-task() { echo ".tasks[] | select(.id == \"demo/$1\")"; }
+goal() { echo ".goals[] | select(.id == \"demo/$1\")"; }
 wtq() { echo ".worktrees[] | select(.id == \"demo/repo/$1\")"; }
 
 echo "classification"
-check "merged task is dangling"          "$(task merged-task) | .bucket" dangling
-check "merged task reason"               "$(task merged-task) | .reasons[0].code" merged-not-done
-check "pushed task is in flight"         "$(task pushed-task) | .bucket" inflight
-check "local task is in flight"          "$(task local-task) | .bucket" dangling   # its session is lost
-check "local task reason: lost session"  "$(task local-task) | [.reasons[].code] | index(\"session-lost\") != null" true
-check "dirty paused task is paused"      "$(task dirty-task) | .bucket" paused
-check "done task with worktree dangles"  "$(task done-task) | .reasons[0].code" done-worktree
-check "missing worktree is flagged"      "$(task gone-task) | .reasons[0].code" worktree-missing
-check "done task, no worktree, archived" "$(task old-task) | .bucket" archived
-check "orphan worktree is listed"        "[.tasks[] | select(.kind == \"orphan-worktree\") | .worktree_id] | index(\"demo/repo/orphan\") != null" true
+check "merged goal is dangling"          "$(goal merged-goal) | .bucket" dangling
+check "merged goal reason"               "$(goal merged-goal) | .reasons[0].code" merged-not-done
+check "pushed goal is in flight"         "$(goal pushed-goal) | .bucket" inflight
+check "local goal is in flight"          "$(goal local-goal) | .bucket" dangling   # its session is lost
+check "local goal reason: lost session"  "$(goal local-goal) | [.reasons[].code] | index(\"session-lost\") != null" true
+check "dirty paused goal is paused"      "$(goal dirty-goal) | .bucket" paused
+check "done goal with worktree dangles"  "$(goal done-goal) | .reasons[0].code" done-worktree
+check "missing worktree is flagged"      "$(goal gone-goal) | .reasons[0].code" worktree-missing
+check "done goal, no worktree, archived" "$(goal old-goal) | .bucket" archived
+check "orphan worktree is listed"        "[.goals[] | select(.kind == \"orphan-worktree\") | .worktree_ids[0]] | index(\"demo/repo/orphan\") != null" true
+check "goal links every listed worktree" "$(goal multi-goal) | .worktree_ids | join(\",\")" "demo/repo/multi-a,demo/repo/multi-b"
+check "goal keeps the listed keys"       "$(goal multi-goal) | .worktree_keys | length" 3
+check "each listed worktree names the goal" "[.worktrees[] | select(.id | startswith(\"demo/repo/multi-\"))] | map(.goal_id) | join(\",\")" demo/multi-goal,demo/multi-goal
+check "a listed worktree not found is flagged" "$(goal multi-goal) | .reasons | map(select(.code == \"worktree-missing\")) | .[0].text" "Worktree code/repo/multi-gone not found"
+check "the old key worktree: is not read" "$(goal legacy-goal) | .worktree_ids | length" 0
+check "the old key worktree: is reported" "[.errors[] | select(contains(\"old key worktree:\"))] | length" 1
 
 echo "worktrees"
-check "merged wt state"                  "$(wtq merged-task) | .merge.state" merged
-check "merged wt is released in v1.0.0"  "$(wtq merged-task) | .released.tag" v1.0.0
-check "merged wt is suggested cleanup"   "$(wtq merged-task) | .cleanup.suggested" true
-check "pushed wt state"                  "$(wtq pushed-task) | .merge.state" pushed
-check "pushed wt is safe, not suggested" "$(wtq pushed-task) | [.cleanup.safe, .cleanup.suggested] | map(tostring) | join(\",\")" "true,false"
-check "local wt state"                   "$(wtq local-task) | .merge.state" local
-check "local wt is not safe"             "$(wtq local-task) | .cleanup.safe" false
-check "dirty wt is not safe"             "$(wtq dirty-task) | .cleanup.safe" false
+check "merged wt state"                  "$(wtq merged-goal) | .merge.state" merged
+check "merged wt is released in v1.0.0"  "$(wtq merged-goal) | .released.tag" v1.0.0
+check "merged wt is suggested cleanup"   "$(wtq merged-goal) | .cleanup.suggested" true
+check "pushed wt state"                  "$(wtq pushed-goal) | .merge.state" pushed
+check "pushed wt is safe, not suggested" "$(wtq pushed-goal) | [.cleanup.safe, .cleanup.suggested] | map(tostring) | join(\",\")" "true,false"
+check "local wt state"                   "$(wtq local-goal) | .merge.state" local
+check "local wt is not safe"             "$(wtq local-goal) | .cleanup.safe" false
+check "dirty wt is not safe"             "$(wtq dirty-goal) | .cleanup.safe" false
 check "orphan wt is fresh"               "$(wtq orphan) | .merge.state" fresh
-check "non-ASCII path is not merged"     "$(wtq quoted-task) | .merge.state" local
-check "vanished folder: unpushed branch" "$(wtq vanish-task) | .cleanup.safe" false
+check "non-ASCII path is not merged"     "$(wtq quoted-goal) | .merge.state" local
+check "vanished folder: unpushed branch" "$(wtq vanish-goal) | .cleanup.safe" false
 
 echo "releases"
 check "repo latest tag"                  ".repos[0].release.tag" v1.0.0
@@ -253,18 +268,18 @@ check "demo clone is in use"             ".projects[] | select(.slug == \"demo\"
 
 echo "sessions"
 check "live session waits on you"        ".sessions[] | select(.id == \"live-1\") | .state" waiting
-check "live session maps to worktree"    ".sessions[] | select(.id == \"live-1\") | .worktree_id" demo/repo/pushed-task
+check "live session maps to worktree"    ".sessions[] | select(.id == \"live-1\") | .worktree_id" demo/repo/pushed-goal
 check "v1 record keeps its state"        ".sessions[] | select(.id == \"codex-1\") | .state" needs-you
 check "v1 record keeps its agent"        ".sessions[] | select(.id == \"codex-1\") | .agent" codex
 check "v1 record keeps its resume"       ".sessions[] | select(.id == \"codex-1\") | .resume" "codex resume x1"
 check "dead session is lost"             ".sessions[] | select(.id == \"dead-1\") | .state" lost
 check "dispatch with a live lock works"   ".sessions[] | select(.id == \"disp-a\") | [.state, .mode, .dispatch.running, .dispatch.failed] | join(\"|\")" "working|dispatched|true|false"
-check "dispatch row keeps its worktree"  ".sessions[] | select(.id == \"disp-a\") | .worktree_id" demo/repo/pushed-task
+check "dispatch row keeps its worktree"  ".sessions[] | select(.id == \"disp-a\") | .worktree_id" demo/repo/pushed-goal
 check "finished dispatch waits"           ".sessions[] | select(.id == \"disp-b\") | [.state, .dispatch.running, .dispatch.failed, .dispatch.tokens.output] | join(\"|\")" "waiting|false|false|7"
-check "finished dispatch is not lost"     "[.tasks[].reasons[]? | select(.code == \"session-lost\") | .text | select(contains(\"disp-b\"))] | length" 0
+check "finished dispatch is not lost"     "[.goals[].reasons[]? | select(.code == \"session-lost\") | .text | select(contains(\"disp-b\"))] | length" 0
 check "dead lock needs you"               ".sessions[] | select(.id == \"disp-c\") | [.state, .dispatch.failed] | join(\"|\")" "needs-you|true"
 check "dispatch without a record is a row" "[.sessions[] | select(.id == \"$DD\")] | length" 1
-check "that row is dispatched"            ".sessions[] | select(.id == \"$DD\") | [.mode, .task, .project, .resume, .state, .dispatch.id] | map(tostring) | join(\"|\")" "dispatched|demo/pushed-task|demo|null|waiting|$DD"
+check "that row is dispatched"            ".sessions[] | select(.id == \"$DD\") | [.mode, .goal, .project, .resume, .state, .dispatch.id] | map(tostring) | join(\"|\")" "dispatched|demo/pushed-goal|demo|null|waiting|$DD"
 check "ordinary session has no dispatch"  ".sessions[] | select(.id == \"live-1\") | .dispatch" null
 check "hook wrote a record"              ".sessions[] | select(.id == \"hook-1\") | .project" demo
 check "hook ignores outside sessions"    "[.sessions[] | select(.id == \"out-1\")] | length" 0
@@ -272,7 +287,7 @@ hcheck() {  # name got expected
   if [ "$2" = "$3" ]; then echo "  ok      $1"
   else echo "  FAIL    $1 (expected '$3', got '$2')"; fail=1; fi
 }
-hcheck "hook writes a v1 record"         "$HK_START" "1|claude|working|1|build it|cd $HCWD && claude --resume hook-2|demo/pushed-task|dispatched"
+hcheck "hook writes a v1 record"         "$HK_START" "1|claude|working|1|build it|cd $HCWD && claude --resume hook-2|demo/pushed-goal|dispatched"
 hcheck "hook: permission ask needs you"  "$HK_ASK" "needs-you|Claude needs your permission to use Bash"
 hcheck "hook: idle reminder keeps state" "$HK_IDLE" "needs-you|Claude needs your permission to use Bash"
 hcheck "hook: stop waits"                "$HK_STOP" "waiting|null"
@@ -280,7 +295,7 @@ hcheck "hook: end is not revived"        "$HK_END" "true|exited|waiting"
 hcheck "hook: old record is upgraded"     "$HK_OLD" "1|working|4|2|old start|false"
 hcheck "hook: late event on old ended record writes nothing" "$HK_LATE" "same"
 hcheck "hook: upgraded old record keeps its state" "$HK_OLDSTATE" "1|waiting"
-hcheck "hook: resume without ACC_TASK keeps the task" "$HK_RESUME" "demo/pushed-task|interactive|null"
+hcheck "hook: resume without ACC_GOAL keeps the goal" "$HK_RESUME" "demo/pushed-goal|interactive|null"
 hcheck "hook: pid_started has no padding" "$HK_PID" "true"
 hcheck "hook: folder with a space is quoted" "$HK_QUOTE" "cd '$HCWD/my dir' && claude --resume hook-7"
 
@@ -300,41 +315,41 @@ scheck() {  # name got expected
   if [ "$2" = "$3" ]; then echo "  ok      $1"; else echo "  FAIL    $1 (expected '$3', got '$2')"; fail=1; fi
 }
 scheck "POST without token is refused"   "$(post wrong /api/refresh '{}')" 403
-scheck "remove refuses unsafe worktree"  "$(post "$TOKEN" /api/worktree/remove '{"id":"demo/repo/local-task"}')" 409
-scheck "unsafe worktree still exists"    "$([ -d "$C/projects/demo/code/repo/local-task" ] && echo yes)" yes
-scheck "remove merged worktree"          "$(post "$TOKEN" /api/worktree/remove '{"id":"demo/repo/merged-task"}')" 200
-scheck "merged worktree folder is gone"  "$([ -d "$C/projects/demo/code/repo/merged-task" ] && echo yes || echo no)" no
+scheck "remove refuses unsafe worktree"  "$(post "$TOKEN" /api/worktree/remove '{"id":"demo/repo/local-goal"}')" 409
+scheck "unsafe worktree still exists"    "$([ -d "$C/projects/demo/code/repo/local-goal" ] && echo yes)" yes
+scheck "remove merged worktree"          "$(post "$TOKEN" /api/worktree/remove '{"id":"demo/repo/merged-goal"}')" 200
+scheck "merged worktree folder is gone"  "$([ -d "$C/projects/demo/code/repo/merged-goal" ] && echo yes || echo no)" no
 scheck "its local branch is deleted"     "$(git -C "$MAIN" show-ref --verify --quiet refs/heads/merged-b && echo yes || echo no)" no
-scheck "remove refuses a live session"   "$(post "$TOKEN" /api/worktree/remove '{"id":"demo/repo/pushed-task"}')" 409
+scheck "remove refuses a live session"   "$(post "$TOKEN" /api/worktree/remove '{"id":"demo/repo/pushed-goal"}')" 409
 scheck "reason names the session"       "$(jq -r .error "$TMP/resp" | grep -c 'session is still open')" 1
-echo "secret=1" >"$C/projects/demo/code/repo/done-task/.env"
-mkdir -p "$C/projects/demo/code/repo/done-task/node_modules/x"
-scheck "remove refuses unique .env"     "$(post "$TOKEN" /api/worktree/remove '{"id":"demo/repo/done-task"}')" 409
+echo "secret=1" >"$C/projects/demo/code/repo/done-goal/.env"
+mkdir -p "$C/projects/demo/code/repo/done-goal/node_modules/x"
+scheck "remove refuses unique .env"     "$(post "$TOKEN" /api/worktree/remove '{"id":"demo/repo/done-goal"}')" 409
 scheck "reason names the .env file"     "$(jq -r .error "$TMP/resp" | grep -c '\.env')" 1
 echo "secret=1" >"$MAIN/.env"
-scheck "remove allows .env main also has" "$(post "$TOKEN" /api/worktree/remove '{"id":"demo/repo/done-task"}')" 200
-scheck "non-JSON-object body is refused" "$(post "$TOKEN" /api/task/status '[1]')" 400
-scheck "set status rejects bad value"    "$(post "$TOKEN" /api/task/status '{"id":"demo/pushed-task","status":"bogus"}')" 400
-scheck "set status to paused"            "$(post "$TOKEN" /api/task/status '{"id":"demo/pushed-task","status":"paused"}')" 200
-scheck "handoff frontmatter updated"     "$(sed -n 's/^status: //p' "$C/projects/demo/handoffs/pushed-task.md")" paused
-scheck "handoff body untouched"          "$(grep -c 'Next step of pushed-task' "$C/projects/demo/handoffs/pushed-task.md")" 1
-scheck "bad task id is refused"          "$(post "$TOKEN" /api/task/status '{"id":"../../etc/passwd","status":"done"}')" 400
+scheck "remove allows .env main also has" "$(post "$TOKEN" /api/worktree/remove '{"id":"demo/repo/done-goal"}')" 200
+scheck "non-JSON-object body is refused" "$(post "$TOKEN" /api/goal/status '[1]')" 400
+scheck "set status rejects bad value"    "$(post "$TOKEN" /api/goal/status '{"id":"demo/pushed-goal","status":"bogus"}')" 400
+scheck "set status to paused"            "$(post "$TOKEN" /api/goal/status '{"id":"demo/pushed-goal","status":"paused"}')" 200
+scheck "goal file frontmatter updated"     "$(sed -n 's/^status: //p' "$C/projects/demo/goals/pushed-goal.md")" paused
+scheck "goal file body untouched"          "$(grep -c 'Next step of pushed-goal' "$C/projects/demo/goals/pushed-goal.md")" 1
+scheck "bad goal id is refused"          "$(post "$TOKEN" /api/goal/status '{"id":"../../etc/passwd","status":"done"}')" 400
 
 get() { curl -s "http://127.0.0.1:$PORT$1"; }
 scheck "events stream sends a version"   "$(curl -s -N -m 2 "http://127.0.0.1:$PORT/api/events" | grep -c '^data: {"version": [0-9]*}$' | awk '{print ($1 > 0)}')" 1
 scheck "events stream checks Host"       "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.test' "http://127.0.0.1:$PORT/api/events")" 403
-scheck "page routes serve index.html"    "$(curl -s "http://127.0.0.1:$PORT/view/tasks" | grep -c 'name="cc-token"')" 1
+scheck "page routes serve index.html"    "$(curl -s "http://127.0.0.1:$PORT/view/goals" | grep -c 'name="cc-token"')" 1
 scheck "page path cannot escape web-src" "$(curl -s "http://127.0.0.1:$PORT/..%2fserver%2fmain.ts" | grep -c makeServer)" 0
 scheck "page server refuses other files" "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/@fs$C/dashboard/server/main.ts")" 403
 scheck "archive check lists blockers"    "$(get '/api/project/check?slug=demo' | jq '.blockers | length > 0')" true
 scheck "archive refuses unsafe project"  "$(post "$TOKEN" /api/project/archive '{"slug":"demo"}')" 409
-scheck "demo code is untouched"          "$([ -d "$C/projects/demo/code/repo/local-task" ] && echo yes)" yes
-scheck "archive check is clean for old"  "$(get '/api/project/check?slug=old' | jq -c '[.blockers, .ignored, .open_tasks]')" '[[],[],["t1"]]'
+scheck "demo code is untouched"          "$([ -d "$C/projects/demo/code/repo/local-goal" ] && echo yes)" yes
+scheck "archive check is clean for old"  "$(get '/api/project/check?slug=old' | jq -c '[.blockers, .ignored, .open_goals]')" '[[],[],["t1"]]'
 scheck "archive check streams its steps"  "$(get '/api/project/check?slug=old&stream=1' | jq -sc '[.[] | select(.state == "done") | .step]')" '["scan","sessions","worktrees","clones"]'
 scheck "archive old"                     "$(post "$TOKEN" /api/project/archive '{"slug":"old","ignored":[]}')" 200
 scheck "old code/ is deleted"            "$([ -e "$C/projects/old/code" ] && echo yes || echo no)" no
 scheck "old PROJECT.md is done"          "$(sed -n 's/^status: //p' "$C/projects/old/PROJECT.md")" done
-scheck "old handoff is done"             "$(sed -n 's/^status: //p' "$C/projects/old/handoffs/t1.md")" done
+scheck "old goal file is done"             "$(sed -n 's/^status: //p' "$C/projects/old/goals/t1.md")" done
 scheck "registry row is done"            "$(grep -c '| \[old\](old/PROJECT.md) | done |' "$C/projects/INDEX.md")" 1
 scheck "clone check lists the .env"      "$(get '/api/clone/check?project=spare&repo=repo' | jq -r '.ignored[0]')" repo/main/.env
 scheck "clone check streams each step"   "$(get '/api/clone/check?project=spare&repo=repo&stream=1' | jq -sc '[.[] | select(.state == "done") | .step]')" '["scan","worktrees","folder","commits","ignored"]'
@@ -358,7 +373,7 @@ scheck "the copy is still there"         "$([ -f "$C/projects/spare/code/stray/b
 scheck "missing main blocks a clone"     "$(get '/api/clone/check?project=spare&repo=nomain' | jq -r '.blockers | join(" ")' | grep -c 'not a git clone')" 1
 scheck "the folder step reports it"      "$(get '/api/clone/check?project=spare&repo=nomain&stream=1' | jq -sr '.[] | select(.step == "folder" and .state == "blocked") | .detail[0]' | grep -c 'not a git clone')" 1
 scheck "remove refuses it"               "$(post "$TOKEN" /api/clone/remove '{"project":"spare","repo":"nomain","ignored":[]}')" 409
-scheck "its work is still there"         "$([ -f "$C/projects/spare/code/nomain/task/notes.txt" ] && echo yes)" yes
+scheck "its work is still there"         "$([ -f "$C/projects/spare/code/nomain/goal/notes.txt" ] && echo yes)" yes
 scheck "finish refuses the project"      "$(post "$TOKEN" /api/project/archive '{"slug":"spare","ignored":[]}')" 409
 
 scheck "set project icon and color"     "$(post "$TOKEN" /api/project/appearance '{"slug":"spare","icon":"folder-git-2","color":"teal"}')" 200
@@ -379,6 +394,6 @@ scheck "no path out of icons/"           "$(curl -s -o /dev/null -w '%{http_code
 scheck "set a custom icon"               "$(post "$TOKEN" /api/project/appearance '{"slug":"spare","icon":"brand/logo","color":"blue"}')" 200
 scheck "PROJECT.md has the custom icon"  "$(sed -n 's/^icon: //p' "$C/projects/spare/PROJECT.md")" brand/logo
 scheck "missing custom icon is refused"  "$(post "$TOKEN" /api/project/appearance '{"slug":"spare","icon":"brand/nope","color":"blue"}')" 409
-scheck "a page path serves the app"      "$(curl -s -o /dev/null -w '%{content_type}' "http://127.0.0.1:$PORT/projects/spare?task=x")" "text/html; charset=utf-8"
+scheck "a page path serves the app"      "$(curl -s -o /dev/null -w '%{content_type}' "http://127.0.0.1:$PORT/projects/spare?goal=x")" "text/html; charset=utf-8"
 
 [ "$fail" = 0 ] && echo "PASS" || { echo "FAIL"; exit 1; }

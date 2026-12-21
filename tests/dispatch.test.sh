@@ -12,20 +12,20 @@ C="$TMP/center"
 trap '[ -n "${KEEP-}" ] || rm -rf "$TMP"' EXIT
 command -v jq >/dev/null 2>&1 || { echo "  SKIP    jq missing"; exit 0; }
 
-mkdir -p "$C/bin" "$C/projects/demo/handoffs" "$C/dashboard" "$C/.state/sessions"
+mkdir -p "$C/bin" "$C/projects/demo/goals" "$C/dashboard" "$C/.state/sessions"
 cp -R "$ROOT/bin/." "$C/bin/"
 cp -R "$ROOT/dashboard/server" "$C/dashboard/"
 echo "name=sandbox" >"$C/.control-center"
 printf -- '---\nname: Demo\nslug: demo\nstatus: active\nrepos: []\n---\n' >"$C/projects/demo/PROJECT.md"
-# Each `acc dispatch <project>/<task>` starts its own one-task chat. Notes
+# Each `acc dispatch <project>/<goal>` starts its own one-goal chat. Notes
 # only list the sessions of one chat, so the groups that test notes add the
 # second session with `acc chat send`.
 for t in t1 nomsg cx model notes iso idle par stop cstop; do
-  printf -- '---\nstatus: active\n---\nBody\n' >"$C/projects/demo/handoffs/$t.md"
+  printf -- '---\nstatus: active\n---\nBody\n' >"$C/projects/demo/goals/$t.md"
 done
-# A task bound to a worktree: its dispatches still run in the project folder.
+# A goal bound to a worktree: its dispatches still run in the project folder.
 mkdir -p "$C/projects/demo/code/repo/wt"
-printf -- '---\nstatus: active\nworktree: code/repo/wt\n---\nBody\n' >"$C/projects/demo/handoffs/wt.md"
+printf -- '---\nstatus: active\nworktrees:\n  - code/repo/wt\n---\nBody\n' >"$C/projects/demo/goals/wt.md"
 
 ACC="$C/bin/acc"
 FIX="$ROOT/tests/fixtures/dispatch"
@@ -38,8 +38,8 @@ for agent in claude codex; do
 # One JSON line per run: the argv, the folder, and the dispatch env.
 # The argv goes through stdin: jq would read "-p" and similar as its own options.
 argv="\$(printf '%s\\0' "\$@" | jq -Rsc 'split("\\u0000")[:-1]')"
-jq -nc --arg name "$agent" --arg cwd "\$(pwd -P)" --arg mode "\${ACC_MODE-}" --arg task "\${ACC_TASK-}" \\
-  --argjson argv "\$argv" '{name: \$name, argv: \$argv, cwd: \$cwd, mode: \$mode, task: \$task}' >>"\$STUB_LOG"
+jq -nc --arg name "$agent" --arg cwd "\$(pwd -P)" --arg mode "\${ACC_MODE-}" --arg goal "\${ACC_GOAL-}" \\
+  --argjson argv "\$argv" '{name: \$name, argv: \$argv, cwd: \$cwd, mode: \$mode, goal: \$goal}' >>"\$STUB_LOG"
 echo "STUB_ARGV=\$*" >>"\$STUB_LOG.argv"
 fixture="\${STUB_FIXTURE-}"
 if [ -z "\$fixture" ]; then
@@ -104,11 +104,11 @@ export HOME="$H"
 export PATH="$STUBS:$PATH"
 
 DEMO="$(cd "$C/projects/demo" && pwd -P)"
-# The first prompt of a dispatch: the chat prompt with its one task.
+# The first prompt of a dispatch: the chat prompt with its one goal.
 prompt_for() {
-  printf 'You work in the control-center project demo, in %s.\nAttached tasks:\n- demo/%s: read %s first.\n' \
-    "$C/projects/demo" "$1" "$C/projects/demo/handoffs/$1.md"
-  printf '%s\n' 'When this chat starts work on a task, attach it with `acc chat attach <task>`. Detach a finished one with `acc chat detach <task>`. For new work, create the worktree and handoff with `wt-new <repo> <task>`, then attach the task.'
+  printf 'You work in the control-center project demo, in %s.\nGoal:\n- demo/%s: read %s first.\n' \
+    "$C/projects/demo" "$1" "$C/projects/demo/goals/$1.md"
+  printf '%s\n' 'When this chat starts work on a goal, attach it with `acc chat attach <goal>`. A chat has one goal: attaching a goal detaches the current one. Detach a finished one with `acc chat detach <goal>`. For new work, create the goal with `goal-new <goal>`, and its worktree with `wt-new <repo> <goal>` when you start to edit code, then attach the goal.'
 }
 PROMPT="$(prompt_for t1)"
 DD="$C/.state/dispatch"
@@ -142,7 +142,7 @@ disp demo/t1 --wait hello
 check "claude --wait exits 0" '[ $rc = 0 ]'
 check "prints one id line" '[ "$(wc -l <"$TMP/out" | tr -d " ")" = 1 ] && [[ "$id" =~ ^[0-9a-f-]{36}$ ]]'
 check "meta session_id is the dispatch id" '[ "$(jq -r .session_id "$DD/$id/meta.json")" = "$id" ]'
-check "meta agent, no task, and a chat with the task" '[ "$(jq -r "[.agent, has(\"task\")]|join(\",\")" "$DD/$id/meta.json")" = "claude,false" ] && [ "$(jq -c "[.events[].task]" "$C/.state/chat/$(jq -r .chat_id "$DD/$id/meta.json")/meta.json")" = "[\"demo/t1\"]" ]'
+check "meta agent, no goal, and a chat with the goal" '[ "$(jq -r "[.agent, has(\"goal\")]|join(\",\")" "$DD/$id/meta.json")" = "claude,false" ] && [ "$(jq -c "[.events[].goal]" "$C/.state/chat/$(jq -r .chat_id "$DD/$id/meta.json")/meta.json")" = "[\"demo/t1\"]" ]'
 check "items are user, tool, agent, turn_end" '[ "$(types "$id")" = "user,tool,agent,turn_end" ]'
 check "user item text is the message" '[ "$(jq -r "select(.type==\"user\").text" "$DD/$id/turns.jsonl")" = hello ]'
 check "items carry a time" '[ "$(jq -r "select(.at == null) | .type" "$DD/$id/turns.jsonl")" = "" ]'
@@ -150,7 +150,7 @@ check "turn_end ok with tokens" 'jq -e "select(.type==\"turn_end\") | .ok == tru
 want="$(jq -nc --arg id "$id" --arg p "$PROMPT"$'\n\nhello' '["-p","--session-id",$id,"--permission-mode","auto","--output-format","stream-json","--verbose","--",$p]')"
 check "stub argv is the first-turn line" '[ "$(jq -c .argv "$STUB_LOG")" = "$want" ]'
 check "harness runs in the project folder" '[ "$(jq -r .cwd "$STUB_LOG")" = "$DEMO" ]'
-check "env has ACC_MODE=dispatched and ACC_TASK" '[ "$(jq -r "[.mode,.task]|join(\",\")" "$STUB_LOG")" = "dispatched,demo/t1" ]'
+check "env has ACC_MODE=dispatched and ACC_GOAL" '[ "$(jq -r "[.mode,.goal]|join(\",\")" "$STUB_LOG")" = "dispatched,demo/t1" ]'
 check "sync log is pull then push" '[ "$(cat "$TMP/sync.log")" = "$(printf "pull\npush")" ]'
 check "no lock remains" 'unlocked "$id"'
 check "turn file is gone" '[ ! -e "$DD/$id/next-turn.json" ]'
@@ -169,16 +169,16 @@ disp --id "$first" --wait -- "- fix the tests"
 check "a message that starts with a dash: --wait exits 0" '[ $rc = 0 ]'
 check "a message that starts with a dash follows --" '[ "$(jq -c ".argv[-2:]" "$STUB_LOG")" = "[\"--\",\"- fix the tests\"]" ]'
 
-# --- a task with a worktree ----------------------------------------------------------
+# --- a goal with a worktree ----------------------------------------------------------
 reset
 disp demo/wt --wait hello
-check "a task with a worktree still runs in the project folder" '[ $rc = 0 ] && [ "$(jq -r .cwd "$STUB_LOG")" = "$DEMO" ]'
+check "a goal with a worktree still runs in the project folder" '[ $rc = 0 ] && [ "$(jq -r .cwd "$STUB_LOG")" = "$DEMO" ]'
 
 # --- no message --------------------------------------------------------------------
 reset
 disp demo/nomsg --wait
 check "no message: exit 0" '[ $rc = 0 ]'
-check "no message: user item is Started from the handoff" '[ "$(jq -r "select(.type==\"user\").text" "$DD/$id/turns.jsonl")" = "Started from the handoff" ]'
+check "no message: user item is Started from the goal file" '[ "$(jq -r "select(.type==\"user\").text" "$DD/$id/turns.jsonl")" = "Started from the goal file" ]'
 check "no message: prompt is the chat prompt only" '[ "$(jq -r ".argv[-1]" "$STUB_LOG")" = "$(prompt_for nomsg)" ]'
 
 # --- model --------------------------------------------------------------------------
@@ -214,7 +214,7 @@ check "untrusted codex --id exits 2 with the trust line" '[ $rc = 2 ] && [ "$(ca
 
 # --- errors ---------------------------------------------------------------------------
 disp demo/nope hi
-check "unknown task exits 2 with one line" '[ $rc = 2 ] && [ "$(cat "$TMP/err")" = "acc: no handoff projects/demo/handoffs/nope.md" ]'
+check "unknown goal exits 2 with one line" '[ $rc = 2 ] && [ "$(cat "$TMP/err")" = "acc: no goal file projects/demo/goals/nope.md" ]'
 disp demo/t1 --agent nope
 check "unknown agent exits 2" '[ $rc = 2 ] && grep -q "unknown agent" "$TMP/err" && [ "$(wc -l <"$TMP/err" | tr -d " ")" = 1 ]'
 disp
@@ -412,7 +412,7 @@ csend() { "$ACC" chat send "$(jq -r .chat_id "$DD/$1/meta.json")" --agent "$2" -
 csend "$na" codex two
 nb="$id"
 want="$(note1 Claude "$na" "1 new turn since your last message")"
-check "a first turn puts the note between the task prompt and the message" '[ "$(jq -r ".argv[-1]" "$STUB_LOG")" = "$(prompt_for notes)"$'"'"'\n\n'"'"'"$want"$'"'"'\n\ntwo'"'"' ]'
+check "a first turn puts the note between the goal prompt and the message" '[ "$(jq -r ".argv[-1]" "$STUB_LOG")" = "$(prompt_for notes)"$'"'"'\n\n'"'"'"$want"$'"'"'\n\ntwo'"'"' ]'
 check "the first turn stores the note on the user item" '[ "$(jq -r "select(.type==\"user\").note" "$DD/$nb/turns.jsonl")" = "$want" ]'
 reset
 disp --id "$na" --wait three
@@ -474,7 +474,7 @@ check "--wait-idle an unknown id exits 2" '[ $rc = 2 ] && [ "$(cat "$TMP/err")" 
 "$ACC" dispatch --wait-idle "$idle" --timeout x 2>"$TMP/err"; rc=$?
 check "--wait-idle with a bad timeout exits 2 with usage" '[ $rc = 2 ] && grep -q "^usage: acc dispatch" "$TMP/err"'
 
-# --- two sessions of one task run at once -------------------------------------------------------
+# --- two sessions of one goal run at once -------------------------------------------------------
 reset
 disp demo/par --wait one
 pa="$id"

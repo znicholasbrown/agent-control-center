@@ -1,26 +1,30 @@
 <script setup lang="ts">
 // The chat page's right panel: an icon rail on the right edge that always
-// shows, and a content column beside it. The rail has Context and Files
-// (which has the file search), then one icon per open file (its path in a
-// tooltip, a dot for unsaved edits; a middle click closes it). The content column shows
-// Context, Files, or one open file, each under a header row of the same
-// height. A click on the rail item that already shows closes the column;
-// any other rail item opens it (v-model:open). The column's height is the
-// page's: each view scrolls inside it.
+// shows, and a content column beside it. The rail has Goal, Context, and
+// Files (which has the file search), then one icon per open file (its path in
+// a tooltip, a dot for unsaved edits; a middle click closes it). The content
+// column shows Goal, Context, Files, or one open file, each under a header row
+// of the same height. Goal (ChatGoal.vue) shows the goal the goal list picked
+// (?goal=), else the chat's goal; leaving the tab drops ?goal=. A click on the
+// rail item that already shows closes the column; any other rail item opens
+// it (v-model:open). The column's height is the page's: each view scrolls
+// inside it.
 // Drag the column's left edge (or focus it and press Left or Right) to
 // resize; the width is kept for every chat (lib/open-files.ts), and a double
 // click resets it. The chat keeps at least CHAT_MIN px. Below 1024px the chat
 // page shows the panel in a sheet (overlay): then the column always shows,
 // fills the sheet, never resizes, and leaves room for the sheet's close button.
-import { computed, defineAsyncComponent, type Component } from "vue"
+import { computed, defineAsyncComponent, watch, type Component } from "vue"
 import { useWindowSize } from "@vueuse/core"
-import { Files, ListChecks } from "@lucide/vue"
+import { Files, ListChecks, ListTodo } from "@lucide/vue"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import ChatContext from "./ChatContext.vue"
 import ChatFiles from "./ChatFiles.vue"
+import ChatGoal from "./ChatGoal.vue"
 import FileIcon from "./files/FileIcon.vue"
 import { fileName, locate } from "@/lib/files"
-import { PANEL_DEFAULT, PANEL_MIN, closeFile, isEdited, openFile, panelFiles, panelWidth, type OpenFile } from "@/lib/open-files"
+import { PANEL_DEFAULT, PANEL_MIN, closeFile, isEdited, openFile, panelFiles, panelWidth, type OpenFile, type PanelTab } from "@/lib/open-files"
+import { panelGoalId, router, withQuery } from "@/lib/ui"
 import { confirm } from "@/lib/ui"
 import type { ChatLog } from "@/lib/types"
 
@@ -36,6 +40,8 @@ const project = computed(() => props.log.chat.project)
 const panel = computed(() => panelFiles(chatId.value))
 const shown = computed(() => panel.value.files.find((f) => f.path === panel.value.active) ?? null)
 const showing = computed(() => props.overlay || open.value)
+const goalId = computed(() => panelGoalId.value ?? props.log.goals[0]?.goal ?? null)
+watch(() => panel.value.tab, (t) => { if (t !== "goal" && panelGoalId.value) void router.replace(withQuery({ goal: null })) })
 
 const { width: windowWidth } = useWindowSize()
 const maxWidth = computed(() => Math.max(PANEL_MIN, windowWidth.value - CHAT_MIN))
@@ -66,7 +72,7 @@ async function close(f: OpenFile) {
 }
 
 // What the column shows: a view, or an open file.
-const current = (tab: "context" | "files") => !shown.value && panel.value.tab === tab
+const current = (tab: PanelTab) => !shown.value && panel.value.tab === tab
 /** A rail click: shows the item, or closes the column when it already shows it. */
 function pick(isCurrent: boolean, show: () => void) {
   if (showing.value && isCurrent && !props.overlay) open.value = false
@@ -75,7 +81,7 @@ function pick(isCurrent: boolean, show: () => void) {
     open.value = true
   }
 }
-const showTab = (tab: "context" | "files") => pick(current(tab), () => {
+const showTab = (tab: PanelTab) => pick(current(tab), () => {
   panel.value.tab = tab
   panel.value.active = null
 })
@@ -85,10 +91,12 @@ const railTip = (p: string) => {
   const w = locate(p, project.value)
   return w.worktree ? `${w.repo} / ${w.worktree} / ${w.rel}` : w.rel
 }
-const VIEWS: { tab: "context" | "files"; label: string; icon: Component }[] = [
+const VIEWS: { tab: PanelTab; label: string; icon: Component }[] = [
+  { tab: "goal", label: "Goal", icon: ListTodo },
   { tab: "context", label: "Context", icon: ListChecks },
   { tab: "files", label: "Files", icon: Files },
 ]
+const TAB_LABEL: Record<PanelTab, string> = { goal: "Goal", context: "Context", files: "Files" }
 const railButton = "relative inline-flex size-8 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
 const railCurrent = "bg-muted text-foreground ring-1 ring-border"
 </script>
@@ -108,11 +116,12 @@ const railCurrent = "bg-muted text-foreground ring-1 ring-border"
       <FileView v-if="shown" :key="shown.path" class="min-h-0 flex-1" :chat="chatId" :project="project" :file="shown" @close="close(shown)" />
       <template v-else>
         <div class="flex h-12 shrink-0 items-center gap-2 border-b px-4" :class="overlay && 'pr-12'">
-          <h2 class="text-sm font-medium">{{ panel.tab === "files" ? "Files" : "Context" }}</h2>
+          <h2 class="text-sm font-medium">{{ TAB_LABEL[panel.tab] }}</h2>
           <span v-if="panel.tab === 'files' && panel.files.length" class="text-xs text-muted-foreground tabular-nums">{{ panel.files.length }} open</span>
         </div>
         <div class="min-h-0 flex-1 overflow-y-auto">
-          <ChatContext v-if="panel.tab === 'context'" :log="log" @changed="emit('changed')" @error="(m) => emit('error', m)" />
+          <ChatGoal v-if="panel.tab === 'goal'" :goal-id="goalId" :log="log" @changed="emit('changed')" @error="(m) => emit('error', m)" />
+          <ChatContext v-else-if="panel.tab === 'context'" :log="log" @changed="emit('changed')" @error="(m) => emit('error', m)" />
           <ChatFiles v-else :log="log" :open="panel.files" :active="panel.active" @open="(p) => openFile(chatId, p)" @close="close" />
         </div>
       </template>
@@ -124,7 +133,7 @@ const railCurrent = "bg-muted text-foreground ring-1 ring-border"
           <button type="button" :class="[railButton, showing && current(v.tab) && railCurrent]" :aria-label="v.label"
             :aria-current="showing && current(v.tab) ? 'true' : undefined" @click="showTab(v.tab)">
             <component :is="v.icon" class="size-4" aria-hidden="true" />
-            <span v-if="v.tab === 'files' && panel.files.length" class="absolute -top-0.5 -right-0.5 min-w-3.5 rounded-full bg-muted px-0.5 text-center text-[9px] leading-3.5 tabular-nums text-muted-foreground ring-1 ring-border" aria-hidden="true">{{ panel.files.length }}</span>
+            <span v-if="v.tab === 'files' && panel.files.length" class="absolute -top-0.5 -right-0.5 min-w-3.5 rounded-full bg-muted px-0.5 text-center text-[11px] leading-3.5 tabular-nums text-muted-foreground ring-1 ring-border" aria-hidden="true">{{ panel.files.length }}</span>
           </button>
         </TooltipTrigger>
         <TooltipContent side="left">{{ v.label }}</TooltipContent>

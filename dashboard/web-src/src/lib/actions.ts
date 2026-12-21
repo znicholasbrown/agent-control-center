@@ -4,10 +4,11 @@
 // a toast reports the result, and the item flashes once the page has the new state.
 import { toast } from "vue-sonner"
 import { flash, pending } from "./feedback"
-import { ApiError, fetchState, patchSnapshot, post, projectName, projects, streamCheck, taskById } from "./store"
-import { confirm, ui, type StepControl } from "./ui"
+import { ApiError, fetchState, patchSnapshot, post, projectName, projects, streamCheck, goalById } from "./store"
+import { chatTo, confirm, router, ui, type StepControl } from "./ui"
+import { adoptSession } from "./chats"
 import { plain, plural } from "./format"
-import type { ChatSummary, CheckResult, Session, Worktree } from "./types"
+import type { CheckResult, Session, Worktree } from "./types"
 import { sessionTitle } from "./sessions"
 
 const done = () => fetchState()
@@ -76,38 +77,23 @@ export async function removeSessions(ss: Session[]): Promise<boolean> {
   return ok > 0
 }
 
-/** Archives a chat (the sidebar hides it) or brings it back. The message after an archive has Undo. */
-export async function setChatArchived(c: Pick<ChatSummary, "id" | "title">, archived: boolean): Promise<void> {
-  try {
-    await pending(`chat:${c.id}`, async () => {
-      await post("/api/chat/archive", { id: c.id, archived })
-      await done()
-    })
-  } catch (e) {
-    toast.error(`Could not ${archived ? "archive" : "unarchive"} the chat: ${(e as Error).message}`)
-    return
-  }
-  flash(`chat:${c.id}`)
-  if (archived) toast.success(`Archived “${c.title}”.`, { action: { label: "Undo", onClick: () => void setChatArchived(c, false) } })
-}
-
-export async function setTaskStatus(id: string, status: string) {
-  const t = taskById.value.get(id)
+export async function setGoalStatus(id: string, status: string) {
+  const t = goalById.value.get(id)
   if (!t) return
   const before = t.status_raw
-  const key = `task:${id}`
+  const key = `goal:${id}`
   try {
-    await pending(key, async () => { await post("/api/task/status", { id, status }); await done() })
+    await pending(key, async () => { await post("/api/goal/status", { id, status }); await done() })
     flash(key)
-    toast.success(`Marked ${t.task} ${status}.`, {
+    toast.success(`Marked ${t.goal} ${status}.`, {
       duration: 8000,
       action: {
         label: "Undo",
         onClick: async () => {
           try {
-            await pending(key, async () => { await post("/api/task/status", { id, status: before, restore: true }); await done() })
+            await pending(key, async () => { await post("/api/goal/status", { id, status: before, restore: true }); await done() })
             flash(key)
-            toast.success(`Restored ${t.task} to ${before}.`)
+            toast.success(`Restored ${t.goal} to ${before}.`)
           } catch (e) { toast.error((e as Error).message) }
         },
       },
@@ -115,25 +101,25 @@ export async function setTaskStatus(id: string, status: string) {
   } catch (e) { toast.error((e as Error).message); done() }
 }
 
-/** Resolves true when the user confirmed and at least one task changed. */
-export async function bulkTaskStatus(ids: string[], status: string): Promise<boolean> {
-  const ts = ids.map((id) => taskById.value.get(id)).filter((t) => !!t)
+/** Resolves true when the user confirmed and at least one goal changed. */
+export async function bulkGoalStatus(ids: string[], status: string): Promise<boolean> {
+  const ts = ids.map((id) => goalById.value.get(id)).filter((t) => !!t)
   let ok = 0
   const r = await confirm({
-    title: `Mark ${plural(ts.length, "task")} ${status}?`,
-    groups: [{ title: "Tasks", items: ts.map((t) => ({ id: t.id, label: plain(t.title), detail: t.id })) }],
-    ok: `Mark ${plural(ts.length, "task")} ${status}`,
-    run: (checked, ctl) => pending(checked.map((id) => `task:${id}`), async () => {
+    title: `Mark ${plural(ts.length, "goal")} ${status}?`,
+    groups: [{ title: "Goals", items: ts.map((t) => ({ id: t.id, label: plain(t.title), detail: t.id })) }],
+    ok: `Mark ${plural(ts.length, "goal")} ${status}`,
+    run: (checked, ctl) => pending(checked.map((id) => `goal:${id}`), async () => {
       for (const id of checked) {
         if (ctl.signal.aborted) break
         ctl.set(id, "running")
-        try { await post("/api/task/status", { id, status }); ok++; ctl.set(id, "done"); flash(`task:${id}`) }
+        try { await post("/api/goal/status", { id, status }); ok++; ctl.set(id, "done"); flash(`goal:${id}`) }
         catch (e) { ctl.set(id, "failed", [(e as Error).message]) }
       }
       await done()
     }),
   })
-  if (r.ok && ok) toast.success(`Marked ${plural(ok, "task")} ${status}.`)
+  if (r.ok && ok) toast.success(`Marked ${plural(ok, "goal")} ${status}.`)
   return r.ok && ok > 0
 }
 
@@ -217,10 +203,10 @@ export async function finishProject(slug: string) {
       chk = await streamCheck(`/api/project/check?slug=${encodeURIComponent(slug)}`, (...a) => { reported = true; ctl.set(...a) }, ctl.signal)
       const list = settle(ctl, PROJECT_STEPS, chk, reported)
       if (chk.blockers.length) return { title: `${name} cannot be finished yet`, paragraphs: ["Push or remove this work first."], list, ok: undefined }
-      const open = chk.open_tasks ?? []
+      const open = chk.open_goals ?? []
       return {
         paragraphs: [
-          `Deletes ${plural(chk.worktrees?.length ?? 0, "worktree")} and ${plural(chk.clones?.length ?? 0, "clone")}. Marks ${plural(open.length, "open task")} done and the project finished.`,
+          `Deletes ${plural(chk.worktrees?.length ?? 0, "worktree")} and ${plural(chk.clones?.length ?? 0, "clone")}. Marks ${plural(open.length, "open goal")} done and the project finished.`,
           "Run /finish-project afterward to write the outcome and update the tracker.",
         ],
         ...ignoredNote(chk.ignored),
@@ -271,6 +257,21 @@ export async function setCenterAppearance(icon: string, color: string) {
   try { await post("/api/center/appearance", { icon, color }) }
   catch (e) { toast.error((e as Error).message) }
   done()
+}
+
+/**
+ * Continue in chat: open the chat for a session that started in a terminal.
+ * The server makes the chat the first time (POST /api/chat/adopt); the chat
+ * shows the session's earlier turns from its transcript.
+ */
+export async function continueInChat(session: Pick<Session, "id">) {
+  try {
+    const id = await adoptSession(session.id)
+    await fetchState()
+    await router.push(chatTo(id))
+  } catch (e) {
+    toast.error((e as Error).message)
+  }
 }
 
 export async function copy(text: string) {

@@ -1,15 +1,15 @@
 // Files for a chat: which project files the agents touched, which ones to
 // offer, and safe read and save paths. Every path here is relative to the
-// center root, for example projects/demo/handoffs/t1.md. A path is usable
+// center root, for example projects/demo/goals/t1.md. A path is usable
 // only when its real location (symlinks resolved) is inside the chat's
 // project, so neither ".." nor a symlink can reach another project.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { attachedTasks, readChat } from "./chat.ts";
+import { attachedGoals, readChat } from "./chat.ts";
 import type { ChatMeta } from "./chat.ts";
 import { chatDispatches, readItems } from "./dispatch.ts";
-import { isDir, isFile, parseFrontmatter, pyStr, realpath } from "./util.ts";
+import { goalWorktrees, isDir, isFile, parseFrontmatter, realpath } from "./util.ts";
 
 const SLUG = /^[a-z0-9][a-z0-9._-]*$/i;
 const MAX_RESULTS = 50;
@@ -95,14 +95,14 @@ export function recentFiles(root: string, chatId: string): RecentFile[] {
   return out;
 }
 
-/** Attached tasks' handoffs, then the project's notes (newest first), then PROJECT.md. */
+/** Attached goals' goal files, then the project's notes (newest first), then PROJECT.md. */
 export function projectDocs(root: string, chat: ChatMeta): string[] {
   const base = `projects/${chat.project}`;
   const out: string[] = [];
-  for (const { task } of attachedTasks(chat)) {
-    const [project, name] = task.split("/");
+  for (const { goal } of attachedGoals(chat)) {
+    const [project, name] = goal.split("/");
     if (project !== chat.project || !SLUG.test(name ?? "")) continue;
-    if (isFile(path.join(root, base, "handoffs", `${name}.md`))) out.push(`${base}/handoffs/${name}.md`);
+    if (isFile(path.join(root, base, "goals", `${name}.md`))) out.push(`${base}/goals/${name}.md`);
   }
   const notesDir = path.join(root, base, "notes");
   if (isDir(notesDir)) {
@@ -126,35 +126,36 @@ function git(cwd: string, args: string[]): string | null {
   }
 }
 
-/** The worktrees of the attached tasks (from each handoff's `worktree:`) that exist on disk. */
+/** The worktrees of the attached goals (from each goal file's `worktrees:`) that exist on disk. */
 function worktreeDirs(root: string, chat: ChatMeta): { dir: string; rel: string; id: string }[] {
   const proj = projectDir(root, chat.project);
   if (!proj) return [];
   const out: { dir: string; rel: string; id: string }[] = [];
   const seen = new Set<string>();
-  for (const { task } of attachedTasks(chat)) {
-    const [project, name] = task.split("/");
+  for (const { goal } of attachedGoals(chat)) {
+    const [project, name] = goal.split("/");
     if (project !== chat.project || !SLUG.test(name ?? "")) continue;
     let text: string;
     try {
-      text = fs.readFileSync(path.join(root, "projects", project, "handoffs", `${name}.md`), "utf8");
+      text = fs.readFileSync(path.join(root, "projects", project, "goals", `${name}.md`), "utf8");
     } catch {
       continue;
     }
-    const key = pyStr(parseFrontmatter(text).worktree ?? "");
-    if (!key || key === "none" || path.isAbsolute(key)) continue;
-    const dir = path.join(root, "projects", project, key);
-    let real: string;
-    try {
-      real = fs.realpathSync.native(dir);
-    } catch {
-      continue;
+    for (const key of goalWorktrees(parseFrontmatter(text))) {
+      if (path.isAbsolute(key)) continue;
+      const dir = path.join(root, "projects", project, key);
+      let real: string;
+      try {
+        real = fs.realpathSync.native(dir);
+      } catch {
+        continue;
+      }
+      if (!inside(proj, real) || !isDir(real) || seen.has(real)) continue;
+      const parts = path.relative(proj, real).split(path.sep);
+      if (parts[0] !== "code" || parts.length !== 3) continue;
+      seen.add(real);
+      out.push({ dir: real, rel: `projects/${project}/${parts.join("/")}`, id: `${project}/${parts[1]}/${parts[2]}` });
     }
-    if (!inside(proj, real) || !isDir(real) || seen.has(real)) continue;
-    const parts = path.relative(proj, real).split(path.sep);
-    if (parts[0] !== "code" || parts.length !== 3) continue;
-    seen.add(real);
-    out.push({ dir: real, rel: `projects/${project}/${parts.join("/")}`, id: `${project}/${parts[1]}/${parts[2]}` });
   }
   return out;
 }

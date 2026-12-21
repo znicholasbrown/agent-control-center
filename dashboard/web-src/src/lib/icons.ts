@@ -1,7 +1,7 @@
-// One icon per task status and per action, used by every menu, tab, button,
+// One icon per goal status and per action, used by every menu, tab, button,
 // and status control, so a status looks the same wherever it appears.
 import type { Component } from "vue"
-import { Activity, Archive, ArchiveRestore, MessageSquareText, MessagesSquare, Settings, Bell, Bot, Broom, CircleCheck, CirclePause, CircleQuestionMark, Copy, FilePen, House, FolderGit2, Keyboard, Monitor, Moon, RefreshCw, Sun, FolderKanban, FolderPlus, Folders, ListTodo, MessageSquare, MessageSquarePlus, PanelRight, Pencil, Tag, Trash2 } from "@lucide/vue"
+import { Activity, Archive, ArchiveRestore, MessageSquareText, MessagesSquare, Settings, Bell, Bot, Broom, CircleCheck, CirclePause, CircleQuestionMark, Copy, FilePen, House, FolderGit2, Keyboard, Monitor, Moon, RefreshCw, Sun, FolderKanban, FolderPlus, Folders, ListPlus, ListTodo, MessageSquare, MessageSquarePlus, PanelRight, Pencil, Tag, Trash2, Undo2, Link, Search, Unlink, X } from "@lucide/vue"
 import CircleCheckSolid from "@/components/icons/CircleCheckSolid.vue"
 import TriangleAlertSolid from "@/components/icons/TriangleAlertSolid.vue"
 
@@ -11,15 +11,15 @@ import TriangleAlertSolid from "@/components/icons/TriangleAlertSolid.vue"
 // attention: a session waiting on you (a bell) and the Needs attention section
 // (the filled warning triangle).
 
-/** A task's status in its handoff file. A project's "finished" uses the done icon. */
+/** A goal's status in its goal file. A project's "finished" uses the done icon. */
 export const STATUS_ICON: Record<string, Component> = {
   active: Activity, paused: CirclePause, done: CircleCheckSolid, finished: CircleCheckSolid, abandoned: Archive,
 }
-/** The Tasks page sections. Finished covers done and abandoned, so it uses the done icon. */
+/** The Goals page sections. Finished covers done and abandoned, so it uses the done icon. */
 export const TAB_ICON: Record<string, Component> = {
   active: Activity, paused: CirclePause, cleanup: Broom, finished: CircleCheckSolid,
 }
-/** A task's group (lib/format BUCKET), the same icons as the matching tabs. */
+/** A goal's group (lib/format BUCKET), the same icons as the matching tabs. */
 export const BUCKET_ICON: Record<string, Component> = {
   inflight: Activity, paused: CirclePause, dangling: Broom, archived: CircleCheckSolid,
 }
@@ -34,14 +34,14 @@ export const SESSION_ICON: Record<string, Component> = {
 /** A session waiting on you: the one row state that asks for attention. */
 export const WAITING_ICON = Bell
 export const ACTION_ICON = {
-  details: PanelRight, task: ListTodo, worktree: FolderGit2, project: FolderKanban, copy: Copy, remove: Trash2,
-  refresh: RefreshCw, shortcuts: Keyboard, newProject: FolderPlus, newChat: MessageSquarePlus, chat: MessageSquare, rename: Pencil,
-  archive: Archive, unarchive: ArchiveRestore,
+  details: PanelRight, goal: ListTodo, worktree: FolderGit2, project: FolderKanban, copy: Copy, remove: Trash2,
+  refresh: RefreshCw, shortcuts: Keyboard, newProject: FolderPlus, newGoal: ListPlus, newChat: MessageSquarePlus, chat: MessageSquare, rename: Pencil, autoTitle: Undo2,
+  attach: Link, detach: Unlink, archive: Archive, unarchive: ArchiveRestore, close: X, searchChats: Search,
 } satisfies Record<string, Component>
 
 /** Each page's icon: the sidebar and the page title both use it. */
 export const VIEW_ICON: Record<string, Component> = {
-  home: House, attention: TriangleAlertSolid, tasks: ListTodo, worktrees: FolderGit2, releases: Tag, sessions: Bot, projects: Folders, settings: Settings,
+  home: House, attention: TriangleAlertSolid, goals: ListTodo, worktrees: FolderGit2, releases: Tag, sessions: Bot, projects: Folders, settings: Settings,
   chats: MessagesSquare, chat: MessageSquare, "chat-new": MessageSquarePlus,
 }
 /** Sections of the Settings page. */

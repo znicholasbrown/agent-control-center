@@ -19,7 +19,7 @@ import { elapsed, useSecondClock } from "@/lib/clock"
 import { isWaiting, sessionNeeds, sessionTitle } from "@/lib/sessions"
 import { flashOf, isPending } from "@/lib/feedback"
 import { itemTo, open, ui } from "@/lib/ui"
-import { tasks } from "@/lib/store"
+import { goals } from "@/lib/store"
 import { copy, removeSessions } from "@/lib/actions"
 import type { Session } from "@/lib/types"
 
@@ -31,7 +31,7 @@ const waiting = computed(() => isWaiting(s.value))
 const title = computed(() => sessionTitle(s.value))
 const needs = computed(() => sessionNeeds(s.value))
 const prompt = computed(() => typed(s.value.last_prompt))
-const task = computed(() => tasks.value.find((t) => t.task && t.sessions.includes(s.value.id)))
+const goal = computed(() => goals.value.find((t) => t.goal && t.sessions.includes(s.value.id)))
 const selected = computed(() => ui.selected?.kind === "session" && ui.selected?.id === s.value.id)
 const busy = computed(() => isPending(`session:${s.value.id}`))
 const flashN = computed(() => flashOf(`session:${s.value.id}`))
@@ -39,7 +39,7 @@ const flashN = computed(() => flashOf(`session:${s.value.id}`))
 const clock = useSecondClock()
 const menu = computed(() => [
   { label: "Open details", run: () => open("session", s.value.id) },
-  ...(task.value ? [{ label: "Open task", run: () => open("task", task.value!.id) }] : []),
+  ...(goal.value ? [{ label: "Open goal", run: () => open("goal", goal.value!.id) }] : []),
   ...(s.value.resume ? [{ label: "Copy resume command", run: () => copy(s.value.resume!) }] : []),
   ...(s.value.state !== "working" ? [{ label: "Remove session", danger: true, run: () => removeSessions([s.value]) }] : []),
 ])
@@ -70,7 +70,7 @@ const menu = computed(() => [
       <IconTip v-if="waiting" :icon="Bell" label="Needs you" icon-class="size-4 text-state-cleanup-foreground" class="relative z-10 mt-0.5 shrink-0" />
       <IconTip v-else-if="desk" :icon="WorkingRing" label="Working" icon-class="size-4" class="relative z-10 mt-0.5 shrink-0" />
       <RouterLink :to="itemTo('session', s.id)" data-row-open
-        :class="desk ? 'text-base' : 'text-[15px]'" class="line-clamp-3 leading-snug font-semibold outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring"
+        :class="desk ? 'text-base' : 'text-[17px]'" class="line-clamp-3 leading-snug font-semibold outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring"
         :aria-current="selected ? 'true' : undefined">
         {{ waiting ? needs ?? title : title }}
       </RouterLink>
@@ -91,7 +91,7 @@ const menu = computed(() => [
       <!-- Records from before the hook kept turn_started: the last update instead. -->
       <IconTip v-else :icon="WorkingRing" :label="`Working, last update ${ago(s.last_activity)}`" icon-class="size-3.5"
         class="relative z-10 shrink-0 font-medium whitespace-nowrap text-state-active-foreground">{{ ago(s.last_activity) }}</IconTip>
-      <RefBadge v-if="task" size="sm" class="relative z-10 min-w-0" :to="itemTo('task', task.id)">{{ task.task }}</RefBadge>
+      <RefBadge v-if="goal" size="sm" class="relative z-10 min-w-0" :to="itemTo('goal', goal.id)">{{ goal.goal }}</RefBadge>
       <RefBadge v-else-if="s.worktree_id" size="sm" class="relative z-10 min-w-0" :to="itemTo('worktree', s.worktree_id)">{{ s.worktree_id.split("/").slice(1).join("/") }}</RefBadge>
     </div>
   </article>

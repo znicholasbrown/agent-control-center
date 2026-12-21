@@ -2,12 +2,18 @@
 // Run: tests/web-chat.test.sh (node --test tests/web-chat.test.ts)
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { STALE_ERROR, agentLabel, pendingTaskStep, chatEntries, chatTurns, findSession, lastSent, logLoader, logTurns, modelSuggestions, newestDispatch, newestTaskChat, recentChats, relatedSessions, sessionTokens, showTurns, targetSession, taskChat } from "../dashboard/web-src/src/lib/chat.ts";
+import { STALE_ERROR, agentLabel, chatTitle, pendingGoalStep, chatEntries, chatTurns, findSession, lastSent, logLoader, logTurns, modelSuggestions, newestDispatch, newestGoalChat, relatedSessions, sessionTokens, showTurns, targetSession, goalChat } from "../dashboard/web-src/src/lib/chat.ts";
+import { SESSION_GLYPH, chatGlyph, isUnread } from "../dashboard/web-src/src/lib/chat-state.ts";
+import { STAGE_LABEL, asksOnRow, chatsByGoal, filterPicksBucket, goalGlyph, listedByDefault, newest, sessionGlyph, worktreeGroups } from "../dashboard/web-src/src/lib/goal-list.ts";
+import { matchItem, parse } from "../dashboard/web-src/src/lib/query.ts";
+import { CHAT, SEARCH_PAGE, SEARCH_SESSION, chatFacts, excerptOf, freeWords, markWords, sessionFacts, wantedWords } from "../dashboard/web-src/src/lib/chat-search.ts";
 import { centerPath, fileKind, locate, openTab, splitMatch } from "../dashboard/web-src/src/lib/files.ts";
 import { renderDoc } from "../dashboard/web-src/src/lib/markdown-view.ts";
+import { moveTab, startingTabs, stepTab, tabHotkey, withTab, withoutTab } from "../dashboard/web-src/src/lib/tabs.ts";
 import { renderMarkdown } from "../dashboard/web-src/src/lib/markdown.ts";
 import { parseDiff } from "../dashboard/web-src/src/lib/diff.ts";
 import type { ChatItem } from "../dashboard/web-src/src/lib/types.ts";
+import { canContinueInChat } from "../dashboard/web-src/src/lib/chat-search.ts";
 
 const at = "2026-12-14T10:00:00Z";
 const tokens = { input: 10, output: 5, cache_read: 2 };
@@ -60,13 +66,13 @@ test("a log that is not running fails an open last turn with the stale error", (
   assert.deepEqual(logTurns(null), []);
 });
 
-test("newestDispatch picks the task's latest dispatched session", () => {
+test("newestDispatch picks the goal's latest dispatched session", () => {
   const d = { id: "x", running: false, failed: false, tokens };
   const rows = [
-    { id: "old", task: "p/t", started_at: "2026-12-01T00:00:00Z", dispatch: d },
-    { id: "plain", task: "p/t", started_at: "2026-12-10T00:00:00Z", dispatch: null },
-    { id: "new", task: "p/t", started_at: "2026-12-05T00:00:00Z", dispatch: d },
-    { id: "other", task: "p/u", started_at: "2026-12-09T00:00:00Z", dispatch: d },
+    { id: "old", goal: "p/t", started_at: "2026-12-01T00:00:00Z", dispatch: d },
+    { id: "plain", goal: "p/t", started_at: "2026-12-10T00:00:00Z", dispatch: null },
+    { id: "new", goal: "p/t", started_at: "2026-12-05T00:00:00Z", dispatch: d },
+    { id: "other", goal: "p/u", started_at: "2026-12-09T00:00:00Z", dispatch: d },
   ];
   assert.equal(newestDispatch(rows, "p/t")?.id, "new");
   assert.equal(newestDispatch(rows, "p/none"), undefined);
@@ -140,56 +146,56 @@ const u = (text: string, t: string, extra: { model?: string | null; note?: strin
 const a = (text: string, t: string): ChatItem => ({ type: "agent", text, at: t });
 const e = (t: string, ok = true): ChatItem => ({ type: "turn_end", at: t, ok, exit_code: ok ? 0 : 1, tokens: ok ? tokens : null });
 const meta = (id: string, agent: string, created: string, model: string | null = null) =>
-  ({ dispatch_id: id, agent, model, task: "p/t", cwd: "/x", session_id: null, created_at: created });
+  ({ dispatch_id: id, agent, model, goal: "p/t", cwd: "/x", session_id: null, created_at: created });
 const claude = { meta: meta("c1", "claude", "2026-12-15T09:00:00Z"), running: false, stale: false, items: [
   u("first", "2026-12-15T09:00:01Z", { model: null }), a("one", "2026-12-15T09:00:02Z"), e("2026-12-15T09:00:03Z"),
-  u("third", "2026-12-15T09:02:00Z", { model: "opus", note: "Other sessions on this task:\n- Codex session x1: 1 new turn" }), a("three", "2026-12-15T09:02:01Z"), e("2026-12-15T09:02:02Z"),
+  u("third", "2026-12-15T09:02:00Z", { model: "opus", note: "Other sessions in this chat:\n- Codex session x1: 1 new turn" }), a("three", "2026-12-15T09:02:01Z"), e("2026-12-15T09:02:02Z"),
 ] };
 const codex = { meta: meta("x1", "codex", "2026-12-15T09:01:00Z", "gpt-5"), running: false, stale: false, items: [
   u("second", "2026-12-15T09:01:01Z", { model: "gpt-5" }), a("two", "2026-12-15T09:01:02Z"), e("2026-12-15T09:01:03Z"),
   u("fourth", "2026-12-15T09:03:00Z", { model: "gpt-5-mini" }), a("half", "2026-12-15T09:03:01Z"),
 ] };
 
-test("taskChat merges every session's turns in the time order of their messages", () => {
-  const turns = taskChat([claude, codex]);
+test("goalChat merges every session's turns in the time order of their messages", () => {
+  const turns = goalChat([claude, codex]);
   assert.deepEqual(turns.map((t) => [t.user, t.agent, t.dispatchId]), [
     ["first", ["one"], "c1"], ["second", ["two"], "x1"], ["third", ["three"], "c1"], ["fourth", ["half"], "x1"],
   ]);
 });
 
-test("taskChat carries each turn's harness, model, and note", () => {
-  const turns = taskChat([claude, codex]);
+test("goalChat carries each turn's harness, model, and note", () => {
+  const turns = goalChat([claude, codex]);
   const third = turns[2];
   assert.equal(third.harness, "claude");
   assert.equal(third.model, "opus");
-  assert.equal(third.note, "Other sessions on this task:\n- Codex session x1: 1 new turn");
+  assert.equal(third.note, "Other sessions in this chat:\n- Codex session x1: 1 new turn");
   assert.equal(turns[0].note, null);
   assert.equal(turns[0].model, null);
   assert.equal(turns[1].harness, "codex");
 });
 
-test("taskChat shows the model the harness reports for a running turn", () => {
+test("goalChat shows the model the harness reports for a running turn", () => {
   const running = { meta: { ...meta("x9", "claude", "2026-12-15T10:00:00Z"), turn_model: { at: "2026-12-15T10:00:01Z", model: "claude-haiku-5-5" } },
     running: true, stale: false, items: [u("go", "2026-12-15T10:00:01Z", { model: null })] };
-  assert.equal(taskChat([running])[0].model, "claude-haiku-5-5");
+  assert.equal(goalChat([running])[0].model, "claude-haiku-5-5");
   // meta.turn_model of an older turn does not name this one
   const older = { ...running, meta: { ...running.meta, turn_model: { at: "2026-12-15T09:00:00Z", model: "claude-haiku-5-5" } } };
-  assert.equal(taskChat([older])[0].model, null);
+  assert.equal(goalChat([older])[0].model, null);
 });
 
-test("taskChat fails an open last turn only in the session that is not running", () => {
-  const ended = taskChat([claude, codex]);
+test("goalChat fails an open last turn only in the session that is not running", () => {
+  const ended = goalChat([claude, codex]);
   assert.deepEqual(ended[3].end, { ok: false, error: STALE_ERROR, tokens: null });
-  const running = taskChat([claude, { ...codex, running: true }]);
+  const running = goalChat([claude, { ...codex, running: true }]);
   assert.equal(running[3].end, null);
-  const both = taskChat([{ ...claude, items: [...claude.items, u("fifth", "2026-12-15T09:04:00Z")] }, { ...codex, running: true }]);
+  const both = goalChat([{ ...claude, items: [...claude.items, u("fifth", "2026-12-15T09:04:00Z")] }, { ...codex, running: true }]);
   assert.deepEqual(both.map((t) => [t.user, t.end === null ? null : t.end === "stopped" ? "stopped" : t.end.ok]),
     [["first", true], ["second", true], ["third", true], ["fourth", null], ["fifth", false]]);
-  assert.deepEqual(taskChat([]), []);
+  assert.deepEqual(goalChat([]), []);
 });
 
 test("a filter by harness keeps only that harness's turns", () => {
-  const turns = taskChat([claude, codex]);
+  const turns = goalChat([claude, codex]);
   assert.deepEqual(showTurns(turns, "codex").map((t) => t.user), ["second", "fourth"]);
   assert.deepEqual(showTurns(turns, "claude").map((t) => t.user), ["first", "third"]);
   assert.deepEqual(showTurns(turns, "all"), turns);
@@ -235,52 +241,31 @@ test("sessionTokens sums the token counts of a session's turns", () => {
 });
 
 test("a turn's key stays the same when an earlier running turn gains items", () => {
-  const before = taskChat([claude, { ...codex, running: true }]);
+  const before = goalChat([claude, { ...codex, running: true }]);
   const grown = { ...codex, running: true, items: [...codex.items, a("more", "2026-12-15T09:03:30Z")] };
-  const after = taskChat([{ ...claude, items: [...claude.items, u("fifth", "2026-12-15T09:04:00Z")] }, grown]);
+  const after = goalChat([{ ...claude, items: [...claude.items, u("fifth", "2026-12-15T09:04:00Z")] }, grown]);
   const keyOf = (ts: typeof before, user: string) => ts.find((t) => t.user === user)?.key;
   for (const user of ["first", "second", "third", "fourth"]) assert.equal(keyOf(after, user), keyOf(before, user));
   assert.equal(new Set(after.map((t) => t.key)).size, after.length);
 });
 
 test("chatEntries orders an attach between two turns by time", () => {
-  const attach = { type: "attach" as const, task: "p/t", by: "user", at: "2026-12-15T09:00:30Z" };
-  const late = { type: "detach" as const, task: "p/t", by: "claude", at: "2026-12-15T09:10:00Z" };
+  const attach = { type: "attach" as const, goal: "p/t", by: "user", at: "2026-12-15T09:00:30Z" };
+  const late = { type: "detach" as const, goal: "p/t", by: "claude", at: "2026-12-15T09:10:00Z" };
   const entries = chatEntries([claude, codex], [late, attach]);
-  assert.deepEqual(entries.map((e) => (e.kind === "turn" ? e.turn.user : `${e.event.type} ${e.event.task}`)),
+  assert.deepEqual(entries.map((e) => (e.kind === "turn" ? e.turn.user : `${e.event.type} ${e.event.goal}`)),
     ["first", "attach p/t", "second", "third", "fourth", "detach p/t"]);
   assert.deepEqual(chatEntries([], [attach]).map((e) => e.kind), ["event"]);
 });
 
-test("recentChats returns 10 when the query is empty and every match when it is not", () => {
-  const chats = Array.from({ length: 14 }, (_, i) => ({ id: `c${i}`, title: i % 2 ? `Fix the build ${i}` : `Other ${i}`, state: "waiting", archived: false }));
-  assert.deepEqual(recentChats(chats, "").map((c) => c.id), chats.slice(0, 10).map((c) => c.id));
-  assert.deepEqual(recentChats(chats, "  ", 3).map((c) => c.id), ["c0", "c1", "c2"]);
-  const fix = recentChats(chats, "FIX the");
-  assert.equal(fix.length, 7);
-  assert.ok(fix.every((c) => c.title.startsWith("Fix")));
-  assert.deepEqual(recentChats(chats, "nothing"), []);
-});
-
-test("recentChats leaves out archived chats and keeps every later chat that works or needs you", () => {
-  const chats = Array.from({ length: 14 }, (_, i) => ({ id: `c${i}`, title: `Chat ${i}`, state: "waiting", archived: false }));
-  chats[1].archived = true;
-  chats[12].state = "working";
-  chats[13].state = "needs-you";
-  chats[11].archived = true;
-  chats[11].state = "working";
-  assert.deepEqual(recentChats(chats, "").map((c) => c.id), ["c0", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9", "c10", "c12", "c13"]);
-  assert.deepEqual(recentChats(chats, "chat 1").map((c) => c.id), ["c10", "c12", "c13"]);
-});
-
-test("relatedSessions drops the chat's own sessions and keeps one on an attached task's worktree", () => {
+test("relatedSessions drops the chat's own sessions and keeps one on an attached goal's worktree", () => {
   const rows = [
-    { id: "own", task: "p/t", worktree_id: "p/r/t", last_activity: "2026-12-15T10:00:00Z" },
-    { id: "on-task", task: "p/t", worktree_id: null, last_activity: "2026-12-15T08:00:00Z" },
-    { id: "on-worktree", task: null, worktree_id: "p/r/t", last_activity: "2026-12-15T09:00:00Z" },
-    { id: "elsewhere", task: "p/u", worktree_id: "p/r/u", last_activity: "2026-12-15T11:00:00Z" },
+    { id: "own", goal: "p/t", worktree_id: "p/r/t", last_activity: "2026-12-15T10:00:00Z" },
+    { id: "on-goal", goal: "p/t", worktree_id: null, last_activity: "2026-12-15T08:00:00Z" },
+    { id: "on-worktree", goal: null, worktree_id: "p/r/t", last_activity: "2026-12-15T09:00:00Z" },
+    { id: "elsewhere", goal: "p/u", worktree_id: "p/r/u", last_activity: "2026-12-15T11:00:00Z" },
   ];
-  assert.deepEqual(relatedSessions(rows, ["p/t"], ["p/r/t"], ["own"]).map((s) => s.id), ["on-worktree", "on-task"]);
+  assert.deepEqual(relatedSessions(rows, ["p/t"], ["p/r/t"], ["own"]).map((s) => s.id), ["on-worktree", "on-goal"]);
   assert.deepEqual(relatedSessions(rows, [], [], []), []);
 });
 
@@ -318,12 +303,12 @@ test("openTab keeps at most 5 tabs and closes the oldest unedited one first", ()
 test("centerPath turns an absolute or cwd-relative tool path into a project path", () => {
   const cwd = "/home/u/acc/projects/demo/code/r/t1";
   assert.equal(centerPath("src/a.ts", cwd, "demo"), "projects/demo/code/r/t1/src/a.ts");
-  assert.equal(centerPath("../../../handoffs/t1.md", cwd, "demo"), "projects/demo/handoffs/t1.md");
+  assert.equal(centerPath("../../../goals/t1.md", cwd, "demo"), "projects/demo/goals/t1.md");
   assert.equal(centerPath("/home/u/acc/projects/demo/notes/n.md", cwd, "demo"), "projects/demo/notes/n.md");
   assert.equal(centerPath("/etc/passwd", cwd, "demo"), null);
   assert.equal(centerPath("/home/u/acc/projects/other/x.md", cwd, "demo"), null);
   // A repo that itself holds projects/demo/...: the file stays in the worktree.
-  assert.equal(centerPath("projects/demo/handoffs/t1.md", cwd, "demo"), "projects/demo/code/r/t1/projects/demo/handoffs/t1.md");
+  assert.equal(centerPath("projects/demo/goals/t1.md", cwd, "demo"), "projects/demo/code/r/t1/projects/demo/goals/t1.md");
   assert.equal(centerPath("x.md", "/home/u/acc/projects/demo", "demo"), "projects/demo/x.md");
   assert.equal(centerPath("x.md", "/home/u/elsewhere", "demo"), null);
 });
@@ -335,23 +320,23 @@ test("a turn lists the files its edit tools changed, once each", () => {
   assert.deepEqual(turns.map((t) => t.edits), [["x.ts", "y.ts"], []]);
 });
 
-test("pendingTaskStep waits for a ?task= that the snapshot lacks, applies it once present, and drops it after a pick", () => {
-  assert.equal(pendingTaskStep(false, "a", "a"), "wait");
-  assert.equal(pendingTaskStep(true, "a", "a"), "apply");
-  assert.equal(pendingTaskStep(true, "b", "a"), "drop");
-  assert.equal(pendingTaskStep(false, "b", "a"), "drop");
+test("pendingGoalStep waits for a ?goal= that the snapshot lacks, applies it once present, and drops it after a pick", () => {
+  assert.equal(pendingGoalStep(false, "a", "a"), "wait");
+  assert.equal(pendingGoalStep(true, "a", "a"), "apply");
+  assert.equal(pendingGoalStep(true, "b", "a"), "drop");
+  assert.equal(pendingGoalStep(false, "b", "a"), "drop");
 });
 
-test("newestTaskChat: the first chat (newest first) that has the task attached", () => {
+test("newestGoalChat: the first chat (newest first) that has the goal attached", () => {
   const chats = [
-    { id: "c3", tasks: ["p/b"] },
-    { id: "c2", tasks: ["p/a", "p/b"] },
-    { id: "c1", tasks: ["p/a"] },
+    { id: "c3", goals: ["p/b"] },
+    { id: "c2", goals: ["p/a", "p/b"] },
+    { id: "c1", goals: ["p/a"] },
   ];
-  assert.equal(newestTaskChat(chats, "p/a")?.id, "c2");
-  assert.equal(newestTaskChat(chats, "p/b")?.id, "c3");
-  assert.equal(newestTaskChat(chats, "p/none"), undefined);
-  assert.equal(newestTaskChat([], "p/a"), undefined);
+  assert.equal(newestGoalChat(chats, "p/a")?.id, "c2");
+  assert.equal(newestGoalChat(chats, "p/b")?.id, "c3");
+  assert.equal(newestGoalChat(chats, "p/none"), undefined);
+  assert.equal(newestGoalChat([], "p/a"), undefined);
 });
 
 test("modelChoices lists each model once: used, then the catalog, then typed names", async () => {
@@ -404,7 +389,7 @@ test("a turn keeps its texts and tool calls in order; the last text is the reply
 
 test("locate splits a project file into repo, worktree, and the path inside", () => {
   assert.deepEqual(locate("projects/demo/code/acc/t1/dashboard/a.ts", "demo"), { repo: "acc", worktree: "t1", rel: "dashboard/a.ts" });
-  assert.deepEqual(locate("projects/demo/handoffs/t1.md", "demo"), { repo: null, worktree: null, rel: "handoffs/t1.md" });
+  assert.deepEqual(locate("projects/demo/goals/t1.md", "demo"), { repo: null, worktree: null, rel: "goals/t1.md" });
   // A file directly under code/<repo> is not in a worktree.
   assert.deepEqual(locate("projects/demo/code/acc", "demo"), { repo: null, worktree: null, rel: "code/acc" });
 });
@@ -419,13 +404,260 @@ test("fileKind and splitMatch", () => {
   assert.deepEqual(splitMatch("a.ts", ""), ["a.ts", "", ""]);
 });
 
+test("attachGroups lists Active, Paused, and Needs cleanup goals of the project, newest first", async () => {
+  const { attachGroups } = await import("../dashboard/web-src/src/lib/chat.ts");
+  const t = (id: string, bucket: string, last: string, goal: string | null = id.split("/")[1]) =>
+    ({ id, project: id.split("/")[0], goal, bucket, last_activity: last }) as any;
+  const goals = [
+    t("demo/p1", "paused", "2026-12-01"), t("demo/a1", "inflight", "2026-12-02"), t("demo/a2", "inflight", "2026-12-05"),
+    t("demo/s1", "dangling", "2026-10-01"), t("demo/f1", "archived", "2026-12-10"), t("other/a9", "inflight", "2026-12-09"),
+    t("demo/att", "inflight", "2026-12-11"), t("demo/orphan", "dangling", "2026-12-11", null),
+  ];
+  const groups = attachGroups(goals, "demo", ["demo/att"]);
+  assert.deepEqual(groups.map((g) => [g.title, g.goals.map((x) => x.id)]), [
+    ["Active", ["demo/a2", "demo/a1"]],
+    ["Paused", ["demo/p1"]],
+    ["Needs cleanup", ["demo/s1"]],
+  ]);
+  assert.deepEqual(attachGroups(goals, "demo", ["demo/p1"]).map((g) => g.title), ["Active", "Needs cleanup"]);
+});
+
+test("a waiting chat is unread when its last activity came after it was last seen", () => {
+  const since = "2026-12-20T00:00:00Z";
+  assert.equal(chatGlyph({ state: "waiting", last_at: "2026-12-21T10:00:00Z" }, "2026-12-21T09:00:00Z", since), "unread");
+  assert.equal(chatGlyph({ state: "waiting", last_at: "2026-12-21T10:00:00Z" }, "2026-12-21T11:00:00Z", since), "idle");
+  // Offsets compare as times, not as text.
+  assert.equal(isUnread("2026-12-21T10:00:00+02:00", "2026-12-21T09:00:00Z", since), false);
+});
+
+test("a chat this browser never saw counts from the time it started keeping last-seen times", () => {
+  const since = "2026-12-20T00:00:00Z";
+  assert.equal(chatGlyph({ state: "waiting", last_at: "2026-12-19T10:00:00Z" }, undefined, since), "idle");
+  assert.equal(chatGlyph({ state: "waiting", last_at: "2026-12-20T10:00:00Z" }, undefined, since), "unread");
+});
+
+test("working, needs-you, and lost chats keep their state whatever was seen", () => {
+  const seen = "2030-01-01T00:00:00Z", since = "2026-12-20T00:00:00Z";
+  for (const state of ["working", "needs-you", "lost"] as const) {
+    assert.equal(chatGlyph({ state, last_at: "2026-12-21T10:00:00Z" }, seen, since), state);
+  }
+  assert.equal(SESSION_GLYPH.ended, "idle");
+  assert.equal(SESSION_GLYPH.waiting, "unread");
+});
+
+test("chatTitle: the renamed title, else the automatic one, else the first message line", () => {
+  assert.equal(chatTitle({ title: "First line" }), "First line");
+  assert.equal(chatTitle({ title: "First line", auto_title: null, title_source: "auto" }), "First line");
+  assert.equal(chatTitle({ title: "First line", auto_title: "Auto", title_source: "auto" }), "Auto");
+  assert.equal(chatTitle({ title: "Mine", auto_title: "Auto", title_source: "user" }), "Mine");
+});
+
+test("a goal shows its most urgent glyph, and idle with nothing live", () => {
+  assert.equal(goalGlyph(["idle", "working", "unread"]), "working");
+  assert.equal(goalGlyph(["unread", "terminal", "needs-you"]), "needs-you");
+  assert.equal(goalGlyph(["lost", "working"]), "lost");
+  assert.equal(goalGlyph([]), "idle");
+});
+
+test("a goal's session counts as a terminal unless a chat stands for it", () => {
+  const s = (state: string, mode: string, chat_id: string | null = null) => ({ state, mode, dispatch: chat_id ? { chat_id } : null }) as Parameters<typeof sessionGlyph>[0];
+  assert.equal(sessionGlyph(s("working", "interactive")), "terminal");
+  assert.equal(sessionGlyph(s("waiting", "interactive")), "terminal");
+  assert.equal(sessionGlyph(s("needs-you", "interactive")), "needs-you");
+  assert.equal(sessionGlyph(s("lost", "interactive")), "lost");
+  assert.equal(sessionGlyph(s("ended", "interactive")), null);
+  assert.equal(sessionGlyph(s("working", "dispatched", "c1")), null);
+  assert.equal(sessionGlyph(s("working", "dispatched")), "working");
+});
+
+test("the goal row shows a request for a permission prompt or a waiting terminal, not a waiting chat", () => {
+  assert.equal(asksOnRow({ state: "needs-you", mode: "dispatched" }), true);
+  assert.equal(asksOnRow({ state: "waiting", mode: "interactive" }), true);
+  assert.equal(asksOnRow({ state: "waiting", mode: "dispatched" }), false);
+  assert.equal(asksOnRow({ state: "working", mode: "interactive" }), false);
+});
+
+test("only a positive is: brings other goals than the active ones into the list", () => {
+  assert.equal(filterPicksBucket(parse("project:x fix")), false);
+  assert.equal(filterPicksBucket(parse("-is:paused")), false);
+  assert.equal(filterPicksBucket(parse("is:paused")), true);
+});
+
+test("the list shows active goals by default, also one that needs cleanup", () => {
+  assert.equal(listedByDefault({ bucket: "inflight", goal: "x", status: "active" }), true);
+  assert.equal(listedByDefault({ bucket: "dangling", goal: "x", status: "active" }), true);
+  assert.equal(listedByDefault({ bucket: "dangling", goal: "x", status: "done" }), false);
+  assert.equal(listedByDefault({ bucket: "dangling", goal: null, status: "none" }), false);
+  assert.equal(listedByDefault({ bucket: "paused", goal: "x", status: "paused" }), false);
+});
+
+test("newest picks the latest time and skips missing ones", () => {
+  assert.equal(newest([null, "2026-12-01T00:00:00Z", undefined, "2026-12-03T00:00:00Z", "2026-12-02T00:00:00Z"]), "2026-12-03T00:00:00Z");
+  assert.equal(newest([null, undefined]), null);
+});
+
+test("chatsByGoal lists each chat under every goal it has, in order", () => {
+  const m = chatsByGoal([{ id: "a", goals: ["p/x"] }, { id: "b", goals: ["p/x", "p/y"] }, { id: "c", goals: [] }]);
+  assert.deepEqual(m.get("p/x")?.map((c) => c.id), ["a", "b"]);
+  assert.deepEqual(m.get("p/y")?.map((c) => c.id), ["b"]);
+  assert.equal(m.size, 2);
+});
+
+test("worktreeGroups makes one group per repo with a count per stage, stage 0 last", () => {
+  const ws = [
+    { repo: "ui", s: 2 }, { repo: "api", s: 1 }, { repo: "ui", s: 2 }, { repo: "ui", s: 0 }, { repo: "ui", s: 4 },
+  ];
+  const gs = worktreeGroups(ws, (w) => w.s);
+  assert.deepEqual(gs.map((g) => g.repo), ["ui", "api"]);
+  assert.equal(gs[0].worktrees.length, 4);
+  assert.deepEqual(gs[0].counts, [{ stage: 4, count: 1 }, { stage: 2, count: 2 }, { stage: 0, count: 1 }]);
+  assert.deepEqual(gs[1].counts, [{ stage: 1, count: 1 }]);
+  assert.equal(STAGE_LABEL.length, 6);
+});
+
+test("a chat's tab is added at the end once and becomes active", () => {
+  assert.deepEqual(withTab({ open: ["a", "b"], active: "a" }, "c"), { open: ["a", "b", "c"], active: "c" });
+  assert.deepEqual(withTab({ open: ["a", "b"], active: "a" }, "b"), { open: ["a", "b"], active: "b" });
+});
+
+test("closing the active tab activates the tab to its right, else to its left", () => {
+  assert.deepEqual(withoutTab({ open: ["a", "b", "c"], active: "b" }, "b"), { open: ["a", "c"], active: "c" });
+  assert.deepEqual(withoutTab({ open: ["a", "b", "c"], active: "c" }, "c"), { open: ["a", "b"], active: "b" });
+  assert.deepEqual(withoutTab({ open: ["a"], active: "a" }, "a"), { open: [], active: null });
+  assert.deepEqual(withoutTab({ open: ["a", "b"], active: "a" }, "b"), { open: ["a"], active: "a" });
+  const t = { open: ["a"], active: "a" };
+  assert.equal(withoutTab(t, "x"), t);
+});
+
+test("a dragged tab takes the place of the tab under the pointer", () => {
+  assert.deepEqual(moveTab(["a", "b", "c", "d"], "a", "c"), ["b", "c", "a", "d"]);
+  assert.deepEqual(moveTab(["a", "b", "c", "d"], "d", "b"), ["a", "d", "b", "c"]);
+  const open = ["a", "b"];
+  assert.equal(moveTab(open, "a", "a"), open);
+  assert.equal(moveTab(open, "x", "a"), open);
+});
+
+test("previous and next tab wrap at the ends", () => {
+  assert.equal(stepTab(["a", "b", "c"], "c", 1), "a");
+  assert.equal(stepTab(["a", "b", "c"], "a", -1), "c");
+  assert.equal(stepTab(["a", "b", "c"], "b", 1), "c");
+  assert.equal(stepTab(["a", "b", "c"], null, 1), "a");
+  assert.equal(stepTab(["a", "b", "c"], "gone", -1), "c");
+  assert.equal(stepTab([], "a", 1), null);
+});
+
+test("tab hotkeys read the physical key with Option only", () => {
+  const key = (code: string, mods: Partial<Record<"altKey" | "metaKey" | "ctrlKey" | "shiftKey", boolean>> = {}) =>
+    tabHotkey({ code, altKey: true, metaKey: false, ctrlKey: false, shiftKey: false, ...mods });
+  assert.deepEqual(key("Digit1"), { index: 0 });
+  assert.deepEqual(key("Digit9"), { index: 8 });
+  assert.deepEqual(key("BracketLeft"), { step: -1 });
+  assert.deepEqual(key("BracketRight"), { step: 1 });
+  assert.equal(key("Digit0"), null);
+  assert.equal(key("KeyA"), null);
+  assert.equal(key("Digit1", { altKey: false }), null);
+  assert.equal(key("Digit1", { metaKey: true }), null);
+  assert.equal(key("Digit1", { shiftKey: true }), null);
+});
+
+test("a browser with no tabs opens the newest working and needs-you chats that are not archived", () => {
+  const c = (id: string, state: "working" | "needs-you" | "waiting" | "lost", last_at: string, archived = false) => ({ id, state, last_at, archived });
+  assert.deepEqual(startingTabs([
+    c("old", "working", "2026-12-20T10:00:00Z"),
+    c("idle", "waiting", "2026-12-21T12:00:00Z"),
+    c("new", "needs-you", "2026-12-21T11:00:00Z"),
+    c("lost", "lost", "2026-12-21T11:30:00Z"),
+    c("filed", "working", "2026-12-21T13:00:00Z", true),
+  ]), ["new", "old"]);
+  const many = Array.from({ length: 12 }, (_, i) => c(`w${i}`, "working", `2026-12-21T10:${String(i).padStart(2, "0")}:00Z`));
+  assert.deepEqual(startingTabs(many), ["w11", "w10", "w9", "w8", "w7", "w6", "w5", "w4", "w3"]);
+});
+
+test("chat search: is: values of a chat and a session", () => {
+  const chat = {
+    id: "c1", project: "acc", title: "Fix the tab bar", created_at: at, last_at: at, state: "waiting" as const, goals: ["acc/app-redesign"],
+    agents: ["claude"], auto_title: "Tab bar fix", title_source: "auto" as const, turns: 2, auto_title_turns: 1, archived: true,
+  };
+  const f = chatFacts(chat, { glyph: "unread", open: true, repos: ["web"], found: ["needle"] });
+  assert.deepEqual(f.is, ["waiting", "unread", "open", "archived"]);
+  assert.deepEqual(f.has, ["goal"]);
+  const ok = (q: string, facts = f, kind = CHAT) => matchItem(parse(q), facts, kind, SEARCH_PAGE, Date.parse(at));
+  assert.ok(ok("is:archived has:goal repo:web project:acc"));
+  assert.ok(ok("needle tab"));          // a word from the messages and one from the title
+  assert.ok(!ok("-is:archived"));
+  assert.ok(!ok("is:working"));
+  assert.ok(ok("is:working is:open"));  // repeated is: matches any
+  assert.ok(!ok("is:terminal"));        // a session value hides chats
+  const idle = chatFacts({ ...chat, archived: false, goals: [] }, { glyph: "idle", open: false, repos: [], found: [] });
+  assert.deepEqual([idle.is, idle.has], [["waiting", "idle"], []]);
+
+  const s = {
+    id: "s1", agent: "claude", state: "waiting" as const, cwd: "/x", project: "acc", worktree_id: "acc/web/t", started_at: at, last_activity: at,
+    ended_at: null, end_reason: null, notification: null, first_prompt: "Plan the release", last_prompt: null, compactions: 0, turns: 1,
+    mode: "interactive" as const, goal: "acc/t", resume: null,
+  };
+  const sf = sessionFacts(s);
+  assert.deepEqual([sf.is, sf.has, sf.repo], [["waiting", "terminal"], ["goal", "worktree"], ["web"]]);
+  assert.ok(ok("is:terminal release", sf, SEARCH_SESSION));
+  assert.ok(!ok("is:open", sf, SEARCH_SESSION));
+  assert.deepEqual(sessionFacts({ ...s, state: "ended" }).is, ["ended"]);
+});
+
+test("chat search: words, excerpts, and highlights", () => {
+  const q = parse("project:acc Run -draft run");
+  assert.deepEqual(freeWords(q), ["run", "draft"]);
+  assert.deepEqual(wantedWords(q), ["run"]);
+  assert.equal(excerptOf([null, "The graph run\n page"], ["run"]), "The graph run page");
+  assert.equal(excerptOf(["nothing here"], ["run"]), null);
+  const long = `${"alpha ".repeat(20)}needle ${"omega ".repeat(40)}`;
+  assert.match(excerptOf([long], ["needle"])!, /^\.\.\.alpha .*needle .*omega\.\.\.$/);
+  assert.deepEqual(markWords("Runs and run.", ["run"]), [
+    { text: "Run", hit: true }, { text: "s and ", hit: false }, { text: "run", hit: true }, { text: ".", hit: false },
+  ]);
+  assert.deepEqual(markWords("a (b)", ["(b"]), [{ text: "a ", hit: false }, { text: "(b", hit: true }, { text: ")", hit: false }]);
+  assert.deepEqual(markWords("plain", []), [{ text: "plain", hit: false }]);
+});
+
+test("terminal: a chat whose session runs in a terminal shows the terminal glyph and answers is:terminal", () => {
+  const since = "2026-12-20T00:00:00Z";
+  assert.equal(chatGlyph({ state: "terminal", last_at: "2026-12-21T10:00:00Z" }, "2030-01-01T00:00:00Z", since), "terminal");
+  const chat = {
+    id: "c1", project: "acc", title: "T", created_at: at, last_at: at, state: "terminal" as const, goals: [],
+    agents: ["claude"], auto_title: null, title_source: "auto" as const, turns: 1, auto_title_turns: null, archived: false,
+    resume: "cd /x && claude --resume s1", terminal: { session_id: "s1", agent: "claude", pid: 4, resume: null },
+  };
+  const f = chatFacts(chat, { glyph: "terminal", open: false, repos: [], found: [] });
+  assert.ok(matchItem(parse("is:terminal"), f, CHAT, SEARCH_PAGE, Date.parse(at)));
+  assert.ok(!matchItem(parse("-is:terminal"), f, CHAT, SEARCH_PAGE, Date.parse(at)));
+  assert.ok("terminal" in CHAT.is);
+});
+
+test("terminal: turns read from the transcript are marked, and only terminal sessions can continue in a chat", () => {
+  const items: ChatItem[] = [
+    { type: "user", text: "in the terminal", at: "2026-12-21T10:00:00Z", from: "terminal" },
+    { type: "agent", text: "ok", at: "2026-12-21T10:00:01Z" },
+    { type: "turn_end", at: "2026-12-21T10:00:01Z", ok: true, exit_code: 0, tokens: null },
+    { type: "user", text: "in the chat", at: "2026-12-21T11:00:00Z" },
+    { type: "turn_end", at: "2026-12-21T11:00:01Z", ok: true, exit_code: 0, tokens: null },
+  ];
+  const meta = { dispatch_id: "d1", agent: "claude", model: null, cwd: "/x", session_id: "s1", created_at: "2026-12-21T09:00:00Z" };
+  const turns = goalChat([{ meta, items, running: false, stale: false }]);
+  assert.deepEqual(turns.map((t) => [t.user, t.terminal]), [["in the terminal", true], ["in the chat", false]]);
+  const s = { dispatch: null, mode: "interactive" as const, project: "acc", agent: "claude" };
+  assert.ok(canContinueInChat(s));
+  assert.ok(!canContinueInChat({ ...s, project: null }));
+  assert.ok(!canContinueInChat({ ...s, agent: "opencode" }));
+  assert.ok(!canContinueInChat({ ...s, mode: "dispatched" }));
+  assert.ok(!canContinueInChat({ ...s, dispatch: { id: "d", running: false, failed: false, tokens: { input: 0, output: 0, cache_read: 0 }, chat_id: "c" } }));
+});
+
 test("a turn's model: the one the harness reported, else the one picked", () => {
   const log = (items: ChatItem[]) => ({ meta: { dispatch_id: "d", agent: "claude", model: null, created_at: at }, items, running: false, stale: false });
   const picked: ChatItem = { type: "user", text: "a", at, model: "opus" };
   const reported: ChatItem = { type: "turn_end", at, ok: true, exit_code: 0, tokens, model: "claude-opus-5-5" };
-  assert.equal(taskChat([log([picked, reported])])[0].model, "claude-opus-5-5");
-  assert.equal(taskChat([log([picked, end(true)])])[0].model, "opus");
-  assert.equal(taskChat([log([user("b"), end(true)])])[0].model, null);
+  assert.equal(goalChat([log([picked, reported])])[0].model, "claude-opus-5-5");
+  assert.equal(goalChat([log([picked, end(true)])])[0].model, "opus");
+  assert.equal(goalChat([log([user("b"), end(true)])])[0].model, null);
 });
 
 test("markdown links: web links open in a new tab, file links only with fileLinks", () => {

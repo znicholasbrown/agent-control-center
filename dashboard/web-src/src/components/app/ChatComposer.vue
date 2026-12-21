@@ -35,7 +35,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import FileIcon from "./files/FileIcon.vue"
 import FileSearch from "./files/FileSearch.vue"
 import ModelPicker from "./ModelPicker.vue"
-import { AGENTS, agentLabel, attachmentRefs, dropRef, insertRef, modelSuggestions, projectPathOf, refSpans, splitAttachments, lastSent, taskChat, type SessionLog } from "@/lib/chat"
+import { AGENTS, agentLabel, attachmentRefs, dropRef, insertRef, modelSuggestions, projectPathOf, refSpans, splitAttachments, lastSent, goalChat, type SessionLog } from "@/lib/chat"
 import { imageUrl, uploadAttachment, type Attachments } from "@/lib/chats"
 import { readDraft, writeDraft } from "@/lib/drafts"
 import { noteModels, recentModels } from "@/lib/recent-models"
@@ -80,7 +80,7 @@ const model = computed({
 const used = computed(() => Object.fromEntries(AGENTS.map((a) => [a, modelSuggestions(props.sessions, a)])))
 // The models this chat's turns ran with go into the picker's Recent group (lib/recent-models.ts).
 watch(() => props.sessions, (s) => {
-  noteModels(taskChat(s).flatMap((t) => (t.model ? [{ agent: t.harness, model: t.model, at: t.at }] : [])))
+  noteModels(goalChat(s).flatMap((t) => (t.model ? [{ agent: t.harness, model: t.model, at: t.at }] : [])))
 }, { immediate: true })
 const busy = computed(() => props.runningAgents.includes(agent.value))
 
@@ -375,10 +375,10 @@ const textClass = "px-2 py-1.5 text-sm leading-6 whitespace-pre-wrap [overflow-w
             </span>
             <span class="flex min-w-0 flex-col">
               <span class="truncate text-xs font-medium">{{ a.label }}</span>
-              <span class="truncate font-mono text-[11px] text-muted-foreground">{{ where(a) }}</span>
+              <span class="truncate font-mono text-[13px] text-muted-foreground">{{ where(a) }}</span>
             </span>
           </div>
-          <span class="pointer-events-none absolute bottom-0.5 left-0.5 rounded bg-background/85 px-1 font-mono text-[10px] leading-4 text-foreground">#{{ a.n }}</span>
+          <span class="pointer-events-none absolute bottom-0.5 left-0.5 rounded bg-background/85 px-1 font-mono text-[12px] leading-4 text-foreground">#{{ a.n }}</span>
           <LoaderCircle v-if="!ready(a) && !a.failed" class="absolute inset-0 m-auto size-4 animate-spin text-foreground" aria-label="Saving" />
           <Tooltip>
             <TooltipTrigger as-child>

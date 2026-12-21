@@ -1,9 +1,9 @@
 <script setup lang="ts">
 // The chat panel's Files tab: a search over the chat's worktrees and project
-// docs, then the open files (close one with its X), the attached tasks'
+// docs, then the open files (close one with its X), the attached goals'
 // worktrees as folder trees (FileTree), opened to the files the agents
 // touched, the files the chat's agents read or edited (newest first), and the
-// attached tasks' handoffs and the project's notes. A click opens the file
+// attached goals' goal files and the project's notes. A click opens the file
 // next to this list or in its place. Rows are buttons with a hover
 // background; no underlines.
 // The lists are fetched when the tab opens, when the chat changes, and when
@@ -79,7 +79,7 @@ const heading = "flex items-center gap-1.5 px-2 text-xs font-medium text-muted-f
       <template v-else>
         <section aria-labelledby="files-wt-h" class="flex flex-col gap-0.5">
           <h3 id="files-wt-h" :class="heading">Worktrees</h3>
-          <p v-if="!files.worktrees.length" class="px-2 text-muted-foreground">No worktrees on the attached tasks</p>
+          <p v-if="!files.worktrees.length" class="px-2 text-muted-foreground">No worktrees on the attached goals</p>
           <FileTree v-for="w in files.worktrees" :key="w.id" :chat="chatId" :project="project" :worktree="w" :recent="files.recent"
             :active="active" :open-at-start="files.worktrees.length === 1" @open="emit('open', $event)" />
         </section>
@@ -95,8 +95,8 @@ const heading = "flex items-center gap-1.5 px-2 text-xs font-medium text-muted-f
         </section>
 
         <section aria-labelledby="files-docs-h" class="flex flex-col gap-0.5">
-          <h3 id="files-docs-h" :class="heading">Handoffs and notes <span class="font-normal tabular-nums">{{ files.docs.length || "" }}</span></h3>
-          <p v-if="!files.docs.length" class="px-2 text-muted-foreground">No handoffs or notes</p>
+          <h3 id="files-docs-h" :class="heading">Goal files and notes <span class="font-normal tabular-nums">{{ files.docs.length || "" }}</span></h3>
+          <p v-if="!files.docs.length" class="px-2 text-muted-foreground">No goal files or notes</p>
           <FileRow v-for="p in files.docs" :key="p" :path="p" :project="project" :active="p === active" @open="emit('open', $event)" />
         </section>
 

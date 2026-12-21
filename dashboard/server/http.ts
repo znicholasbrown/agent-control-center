@@ -3,7 +3,7 @@
 // One process. A background loop keeps two caches warm:
 //   - the git pass (worktrees, merge state), every --local-every seconds
 //   - the network pass (git fetch, GitHub PRs and releases), every --network-every
-// Every page request re-reads handoffs and sessions, which is cheap, so a
+// Every page request re-reads goal files and sessions, which is cheap, so a
 // status change or a new session shows within a few seconds.
 //
 // Security: binds 127.0.0.1 only; rejects requests whose Host or Origin is
@@ -23,12 +23,18 @@ import { Center } from "./scan.ts";
 import * as actions from "./actions.ts";
 import { iconFile, readIndex } from "./icons.ts";
 import * as summarizer from "./summarizer.ts";
+import { ChatTitler } from "./chat-title.ts";
 import * as newProject from "./new-project.ts";
-import { attachedTasks, readChat } from "./chat.ts";
+import * as newGoal from "./new-goal.ts";
+import { attachedGoals, readChat } from "./chat.ts";
 import { IMAGE_MAX, imageDir, imageFile, saveImage, saveUpload, uploadFile, withAttachments, type FileRef } from "./chat-images.ts";
 import { chatWorktrees, decodeText, fileDiff, imageType, listDir, projectDocs, recentFiles, resolveChatPath, resolveProjectPath, searchFiles } from "./chat-files.ts";
+import { findInChats } from "./chat-find.ts";
+import { readTranscript, withTerminalTurns } from "./chat-transcript.ts";
+import { readRecord, takeOver } from "./terminal.ts";
 import { harnessModels } from "./models.ts";
-import { chatDispatches, dequeue, dispatchDir, isIsolated, lockState, readItems, readMeta, readQueue } from "./dispatch.ts";
+import { chatDispatches, dequeue, dispatchDir, type DispatchMeta, isIsolated, lockState, readItems, readMeta, readQueue } from "./dispatch.ts";
+import type { ChatItem } from "./dispatch-types.ts";
 import { fileURLToPath } from "node:url";
 import { ValueError, asciiJson, isFile, iso, now, pyStr, truthy } from "./util.ts";
 
@@ -42,7 +48,7 @@ const CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 's
 // origin, so it gets no script and no outside loads even if the import check missed one.
 const ICON_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox";
 const CHAT_ID = /^[0-9a-f-]{36}$/;
-const TASK_ID = /^([a-z0-9][a-z0-9._-]*)\/([A-Za-z0-9][A-Za-z0-9._-]*)$/;
+const GOAL_ID = /^([a-z0-9][a-z0-9._-]*)\/([A-Za-z0-9][A-Za-z0-9._-]*)$/;
 const FILE_MAX = 1 << 20;
 // The largest file /api/file/raw sends (images and downloads).
 const RAW_MAX = 50 << 20;
@@ -72,6 +78,7 @@ export class State {
   streams = new Set<ServerResponse>();
   version = 0;               // bumps when the snapshot changes; sent on /api/events
   summarizer: summarizer.Summarizer;
+  titler: ChatTitler;
   port = 0;
   startedAt = now();
   startErrors: string[] = []; // errors from start-up steps; the page lists them with the scan errors
@@ -88,6 +95,11 @@ export class State {
     this.wantNetwork = false; // no start-up fetch: the first visible tab asks for one
     // A new summary changes the page: rebuild the snapshot and tell viewers.
     this.summarizer = new summarizer.Summarizer(this.center.root, () => {
+      this.assembled = null;
+      void this.checkChanged();
+    });
+    // A new chat title changes the page the same way.
+    this.titler = new ChatTitler(this.center.root, () => {
       this.assembled = null;
       void this.checkChanged();
     });
@@ -200,6 +212,7 @@ export class State {
     snap.actions = this.log.slice(0, 20);
     this.assembled = { at: now(), snap };
     this.summarizer.consider(snap.sessions ?? []);
+    this.titler.consider(snap.chats ?? []);
     return snap;
   }
 
@@ -253,10 +266,20 @@ function settingsView(state: State): Obj {
         { label: "Stop the server", command: `${bin} stop` },
         { label: "Show whether it runs", command: `${bin} status` },
         { label: "Show the server log", command: `${bin} logs` },
-        { label: "Print task and session status in the terminal", command: path.join(root, "bin", "status") },
+        { label: "Print goal and session status in the terminal", command: path.join(root, "bin", "status") },
       ],
     },
   };
+}
+
+/**
+ * A chat session's items for the page: its own items, with the turns it ran in
+ * a terminal (read from the harness transcript) put in at their time.
+ */
+function chatItems(root: string, meta: DispatchMeta): ChatItem[] {
+  const own = readItems(root, meta.dispatch_id);
+  const file = meta.transcript_path ?? (meta.session_id ? readRecord(root, meta.session_id)?.transcript_path : null);
+  return withTerminalTurns(own, readTranscript(meta.agent, file));
 }
 
 function errText(e: unknown): string {
@@ -480,7 +503,7 @@ export function makeServer(state: State, token: string,
       return res.end(fs.readFileSync(f));
     }
     if (p === "/api/chat") {
-      // One chat: its attached tasks and the log of each of its sessions, oldest first. Read only.
+      // One chat: its attached goals and the log of each of its sessions, oldest first. Read only.
       const id = new URLSearchParams(query).get("id") ?? "";
       if (!CHAT_ID.test(id)) return send(res, 400, { error: "bad chat id" });
       const root = state.center.root;
@@ -488,8 +511,13 @@ export function makeServer(state: State, token: string,
       if (!chat) return send(res, 404, { error: "no such chat" });
       const sessions = chatDispatches(root, id)
         .sort((a, b) => (a.meta.created_at < b.meta.created_at ? -1 : a.meta.created_at > b.meta.created_at ? 1 : 0))
-        .map((v) => ({ meta: v.meta, items: readItems(root, v.id), running: v.running, stale: v.stale, queue: readQueue(root, v.id) }));
-      return send(res, 200, { chat, tasks: attachedTasks(chat), sessions });
+        .map((v) => ({ meta: v.meta, items: chatItems(root, v.meta), running: v.running, stale: v.stale, queue: readQueue(root, v.id) }));
+      return send(res, 200, { chat, goals: attachedGoals(chat), sessions });
+    }
+    if (p === "/api/chat/find") {
+      // Chat search: for each chat whose messages contain some of the words (w, repeated), which ones and an excerpt. Read only.
+      const words = new URLSearchParams(query).getAll("w");
+      return send(res, 200, { hits: findInChats(state.center.root, words) });
     }
     if (p === "/api/chat/files" || p === "/api/chat/search" || p === "/api/chat/resolve" || p === "/api/chat/diff" || p === "/api/chat/dir") {
       // What a chat can open: files its agents touched, its project docs, its worktrees. Read only.
@@ -584,17 +612,17 @@ export function makeServer(state: State, token: string,
       res.setHeader("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'");
       return void fs.createReadStream(real).on("error", () => res.destroy()).pipe(res);
     }
-    if (p === "/api/handoff") {
+    if (p === "/api/goal/file") {
       const q: Record<string, string> = {};
       for (const part of query.split("&")) {
         const i = part.indexOf("=");
         if (i >= 0) q[part.slice(0, i)] = part.slice(i + 1);
       }
       const tid = unquote(q.id ?? "");
-      const m = TASK_ID.exec(tid);
-      if (!m) return send(res, 400, { error: "bad task id" });
-      const f = path.join(state.center.root, "projects", m[1], "handoffs", `${m[2]}.md`);
-      if (!isFile(f)) return send(res, 404, { error: "no such handoff" });
+      const m = GOAL_ID.exec(tid);
+      if (!m) return send(res, 400, { error: "bad goal id" });
+      const f = path.join(state.center.root, "projects", m[1], "goals", `${m[2]}.md`);
+      if (!isFile(f)) return send(res, 404, { error: "no such goal file" });
       return send(res, 200, { id: tid, text: fs.readFileSync(f, "utf8") });
     }
     if (p.startsWith("/api/")) return send(res, 404, { error: "not found" });
@@ -705,7 +733,7 @@ export function makeServer(state: State, token: string,
     // so drop the variables that make acc record that agent as the actor.
     // Run the acc of this server's own checkout against the served center. The center's
     // bin/acc can run other code (another branch), and the two must agree on arguments.
-    const { ACC_AGENT: _a, ACC_CHAT: _c, ACC_TASK: _t, ...rest } = process.env;
+    const { ACC_AGENT: _a, ACC_CHAT: _c, ACC_GOAL: _t, ...rest } = process.env;
     const pageEnv = { ...rest, ACC_CENTER_ROOT: state.center.root };
     // input goes to the command's stdin. Text the user wrote goes that way, with "-" in
     // its place in args, never on the command line: some endpoint security tools
@@ -792,10 +820,10 @@ export function makeServer(state: State, token: string,
       const agent = str("agent");
       const model = str("model");
       const message = str("message");
-      const tasks = body.tasks === undefined ? [] : body.tasks;
+      const goals = body.goals === undefined ? [] : body.goals;
       if (!project || project.startsWith("-")) return send(res, 400, { error: "project is required" });
-      if (!Array.isArray(tasks) || tasks.some((t) => typeof t !== "string" || !t || t.startsWith("-"))) {
-        return send(res, 400, { error: "bad task" });
+      if (!Array.isArray(goals) || goals.some((t) => typeof t !== "string" || !t || t.startsWith("-"))) {
+        return send(res, 400, { error: "bad goal" });
       }
       if (!agent || agent.startsWith("-") || model.startsWith("-")) return send(res, 400, { error: "bad agent or model" });
       if (!message.trim()) return send(res, 400, { error: "message is required" });
@@ -803,7 +831,7 @@ export function makeServer(state: State, token: string,
       if ("error" in full) return send(res, 400, { error: full.error });
       const created = await new Promise<{ id: string } | { code: number; error: string }>((resolve) => {
         const bin = ACC_BIN;
-        execFile(bin, ["chat", "new", project, ...tasks.flatMap((t: string) => ["--task", t])],
+        execFile(bin, ["chat", "new", project, ...goals.flatMap((t: string) => ["--goal", t])],
           { timeout: 15000, encoding: "utf8", env: pageEnv }, (err, stdout, stderr) => {
             if (!err) return resolve({ id: String(stdout).trim() });
             const line = String(stderr).trim().split("\n").filter(Boolean).pop() ?? "";
@@ -835,17 +863,37 @@ export function makeServer(state: State, token: string,
       return accCmd("chat", 409, "chat-send", id,
         ["send", id, "--agent", agent, ...(model ? ["--model", model] : []), "--", "-"], () => ({ id }), undefined, {}, full.message);
     }
+    if (p === "/api/chat/takeover") {
+      // Take over here: stop the terminal process of the chat's session (terminal.ts), so the chat can send.
+      const id = chatId();
+      if (!id) return send(res, 400, { error: "bad chat id" });
+      if (!readChat(state.center.root, id)) return send(res, 404, { error: "no such chat" });
+      const r = await takeOver(state.center.root, id);
+      state.record("chat-takeover", id, r.ok, r.ok ? `chat-takeover ${id}: stopped pid ${r.pid}` : r.error);
+      state.assembled = null;
+      state.wake();
+      void state.checkChanged();
+      return r.ok ? send(res, 200, { ok: true }) : send(res, r.code, { error: r.error });
+    }
+    if (p === "/api/chat/adopt") {
+      // Continue in chat: a chat for a session that started in a terminal. Returns the chat id.
+      const session = str("session");
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(session)) return send(res, 400, { error: "bad session id" });
+      return accCmd("chat", 400, "chat-adopt", session, ["adopt", session], (out) => ({ id: out.split("\n")[0] }));
+    }
     if (p === "/api/chat/attach" || p === "/api/chat/detach") {
       const id = chatId();
       if (!id) return send(res, 400, { error: "bad chat id" });
-      const task = str("task");
-      if (!task || task.startsWith("-")) return send(res, 400, { error: "task is required" });
+      const goal = str("goal");
+      if (!goal || goal.startsWith("-")) return send(res, 400, { error: "goal is required" });
       const verb = p === "/api/chat/attach" ? "attach" : "detach";
-      return accCmd("chat", 400, `chat-${verb}`, id, [verb, id, task], () => ({ ok: true }));
+      return accCmd("chat", 400, `chat-${verb}`, id, [verb, id, goal], () => ({ ok: true }));
     }
     if (p === "/api/chat/rename") {
       const id = chatId();
       if (!id) return send(res, 400, { error: "bad chat id" });
+      // auto: true goes back to the automatic title ("Use automatic title"); else title is the new title.
+      if (body.auto === true) return accCmd("chat", 400, "chat-rename", id, ["rename", id, "--auto"], () => ({ ok: true }));
       const title = str("title").trim();
       if (!title) return send(res, 400, { error: "title is required" });
       return accCmd("chat", 400, "chat-rename", id, ["rename", id, "--", "-"], () => ({ ok: true }), undefined, {}, title);
@@ -854,6 +902,13 @@ export function makeServer(state: State, token: string,
       // archived: true archives the chat, false brings it back.
       const id = chatId();
       if (!id) return send(res, 400, { error: "bad chat id" });
+      if (typeof body.archived !== "boolean") return send(res, 400, { error: "archived must be true or false" });
+      return accCmd("chat", 404, "chat-archive", id, [body.archived ? "archive" : "unarchive", id], () => ({ ok: true }));
+    }
+    if (p === "/api/chat/archive") {
+      const id = chatId();
+      if (!id) return send(res, 400, { error: "bad chat id" });
+      // archived: true archives the chat, false brings it back.
       if (typeof body.archived !== "boolean") return send(res, 400, { error: "archived must be true or false" });
       return accCmd("chat", 404, "chat-archive", id, [body.archived ? "archive" : "unarchive", id], () => ({ ok: true }));
     }
@@ -957,6 +1012,32 @@ export function makeServer(state: State, token: string,
       void state.checkChanged();
       return res.end();
     }
+    if (p === "/api/goal/create") {
+      // As /api/project/create: 400 with a message for a refused form, then one
+      // JSON object per line for each step, then {"result"} or {"error"}.
+      try {
+        newGoal.validate(state.center, body);
+      } catch (e) {
+        if (e instanceof ValueError) return send(res, 400, { error: e.message });
+        throw e;
+      }
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+      const line = (o: unknown) => { res.write(asciiJson(JSON.stringify(o)) + "\n"); };
+      try {
+        const r = await newGoal.createGoal(state.center, body,
+          (step, st, detail) => line(detail ? { step, state: st, detail } : { step, state: st }));
+        state.record("create-goal", r.id, true, `created goal ${r.id}`);
+        line({ result: r });
+      } catch (e) {
+        state.record("create-goal", `${String(body.project ?? "")}/${String(body.slug ?? "")}`, false, errText(e));
+        line({ error: errText(e) });
+      }
+      state.assembled = null;
+      state.wake();
+      void state.checkChanged();
+      return res.end();
+    }
     if (p === "/api/session/remove") {
       const sid = str("id");
       return act("remove-session", sid, () => actions.removeSession(state.center, sid));
@@ -977,15 +1058,15 @@ export function makeServer(state: State, token: string,
       const st = str("status");
       return act("project-status", pj, () => actions.setProjectStatus(state.center, pj, st));
     }
-    if (p === "/api/task/status") {
+    if (p === "/api/goal/status") {
       const tid = str("id");
       const status = str("status");
-      const m = TASK_ID.exec(tid);
-      if (!m) return send(res, 400, { error: "bad task id" });
-      const f = path.join(state.center.root, "projects", m[1], "handoffs", `${m[2]}.md`);
-      if (!isFile(f)) return send(res, 404, { error: "no such handoff" });
+      const m = GOAL_ID.exec(tid);
+      if (!m) return send(res, 400, { error: "bad goal id" });
+      const f = path.join(state.center.root, "projects", m[1], "goals", `${m[2]}.md`);
+      if (!isFile(f)) return send(res, 404, { error: "no such goal file" });
       try {
-        actions.setTaskStatus(f, status, truthy(body.restore));
+        actions.setGoalStatus(f, status, truthy(body.restore));
       } catch (e) {
         if (e instanceof ValueError) return send(res, 400, { error: e.message });
         throw e;

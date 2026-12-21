@@ -4,17 +4,17 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   addToken, matchItem, parse, serialize, setProject, suggest, usedOn,
-  type Facts, type Kind, type Page,
+  type Facts, type Kind, type Page, type Token,
 } from "../dashboard/web-src/src/lib/query.ts";
 import { renderMarkdown } from "../dashboard/web-src/src/lib/markdown.ts";
 
-const WT: Kind = { name: "worktree", is: { merged: "", open: "", local: "" }, has: { pr: "", task: "" } };
+const WT: Kind = { name: "worktree", is: { merged: "", open: "", local: "" }, has: { pr: "", goal: "" } };
 const SESSION: Kind = { name: "session", is: { working: "" }, has: {} };
 const page: Page = { kinds: [WT] };
 const NOW = Date.parse("2026-12-08T12:00:00Z");
 const facts = (o: Partial<Facts>): Facts => ({ project: [], repo: [], is: [], has: [], updated: null, text: [], ...o });
 const a = facts({ project: ["billing"], repo: ["web-app"], is: ["open"], has: ["pr"], updated: "2026-12-07T12:00:00Z", text: ["invoices"] });
-const b = facts({ project: ["docs"], repo: ["web"], is: ["merged"], has: ["task"], updated: "2026-10-01T00:00:00Z", text: ["changelog"] });
+const b = facts({ project: ["docs"], repo: ["web"], is: ["merged"], has: ["goal"], updated: "2026-10-01T00:00:00Z", text: ["changelog"] });
 const m = (q: string, f: Facts, k = WT, p = page) => matchItem(parse(q), f, k, p, NOW);
 
 test("parse reads qualifiers, negation, quotes, and free text", () => {
@@ -43,8 +43,8 @@ test("matchItem: any of for repeated project/repo/is, all of across keys", () =>
   assert.equal(m("repo:web-app repo:web", b), true);
   assert.equal(m("repo:web-app is:merged", a), false);
   assert.equal(m("-is:merged", b), false);
-  assert.equal(m("no:task", a), true);
-  assert.equal(m("no:task", b), false);
+  assert.equal(m("no:goal", a), true);
+  assert.equal(m("no:goal", b), false);
   assert.equal(m("INVOICES", a), true);
   assert.equal(m("-invoices", a), false);
   assert.equal(m("updated:<7d", a), true);
@@ -76,7 +76,14 @@ test("suggest lists values with counts and qualifiers", () => {
   assert.deepEqual(word[0].items.map((s) => s.insert), ["project:docs"]);
 });
 
-test("handoff view drops headings with no content", () => {
+test("suggest counts with the list's own match rule when given one", () => {
+  const items = [{ facts: a, kind: WT }, { facts: b, kind: WT }];
+  const onlyA = (q: Token[], i: { facts: typeof a }) => i.facts === a && matchItem(q, i.facts, WT, page, NOW);
+  const repos = suggest("repo:", [], items, page, NOW, undefined, onlyA);
+  assert.deepEqual(repos[0].items.map((s) => s.count), [1]);
+});
+
+test("goal file view drops headings with no content", () => {
   const md = "# t\n\n## Goal\n\n## Current state\n\n<!-- fill in -->\n\n## Done\n\nShipped.\n\n### Notes\n\n## Parent\n\n### Empty child\n";
   assert.equal(renderMarkdown(md).html, "<h3>t</h3><h4>Done</h4><p>Shipped.</p>");
 });

@@ -35,7 +35,7 @@ const parts = computed(() => splitMatch(fileName(props.path), props.query?.trim(
           <span v-if="edited" class="size-1.5 shrink-0 rounded-full bg-foreground/70" aria-hidden="true" />
           <span v-if="edited" class="sr-only">(edited)</span>
         </span>
-        <span v-if="!compact" class="flex min-w-0 items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
+        <span v-if="!compact" class="flex min-w-0 items-center gap-1.5 font-mono text-[13px] text-muted-foreground">
           <span v-if="place && where.worktree" class="inline-flex shrink-0 items-center gap-0.5 rounded-sm bg-ref px-1 text-ref-foreground">
             <GitBranch class="size-2.5" aria-hidden="true" />{{ where.worktree }}
           </span>

@@ -1,5 +1,5 @@
 // The chat API: read a chat, start one, send a message, attach or detach a
-// task, rename it, and delete it. A refusal comes back as the CLI's one error line,
+// goal, rename it (or go back to its automatic title), archive it, and delete it. A refusal comes back as the CLI's one error line,
 // which the rejected promise carries. Stop and the notes switch act on one
 // dispatch (lib/dispatch.ts).
 import { getJSON, post } from "./store"
@@ -20,7 +20,7 @@ export type MessageFile = { n: number; name: string } | { n: number; path: strin
 /** What a send carries besides the text. */
 export interface Attachments { images: MessageImage[]; files: MessageFile[] }
 
-export async function newChat(b: { project: string; tasks: string[]; agent: string; model?: string; message: string } & Partial<Attachments>): Promise<string> {
+export async function newChat(b: { project: string; goals: string[]; agent: string; model?: string; message: string } & Partial<Attachments>): Promise<string> {
   return (await post<{ id: string }>("/api/chat/new", b)).id
 }
 
@@ -60,19 +60,40 @@ export async function uploadAttachment(file: File): Promise<{ kind: "image" | "f
   return post<{ kind: "image" | "file"; name: string }>("/api/chat/upload", { data: btoa(bin), filename: file.name })
 }
 
-export async function attachTask(id: string, task: string): Promise<void> {
-  await post("/api/chat/attach", { id, task })
+export async function attachGoal(id: string, goal: string): Promise<void> {
+  await post("/api/chat/attach", { id, goal })
 }
 
-export async function detachTask(id: string, task: string): Promise<void> {
-  await post("/api/chat/detach", { id, task })
+export async function detachGoal(id: string, goal: string): Promise<void> {
+  await post("/api/chat/detach", { id, goal })
 }
 
+/** Renames the chat. Automatic titles stop for it until revertToAutoTitle. */
 export async function renameChat(id: string, title: string): Promise<void> {
   await post("/api/chat/rename", { id, title })
 }
 
+/** Goes back to the automatic title ("Use automatic title"). */
+export async function revertToAutoTitle(id: string): Promise<void> {
+  await post("/api/chat/rename", { id, auto: true })
+}
+
+/** Archives the chat (archived: true) or brings it back. The chat and its sessions stay. */
+export async function archiveChat(id: string, archived: boolean): Promise<void> {
+  await post("/api/chat/archive", { id, archived })
+}
+
 /** Deletes the chat and its sessions. Refused (409) while a turn runs in it. */
+/** Take over here: stop the terminal process of the chat's session. Waits until it exits (up to 10 s). */
+export async function takeOverChat(id: string): Promise<void> {
+  await post("/api/chat/takeover", { id })
+}
+
+/** Continue in chat: the chat for a session that started in a terminal (made when it has none). Returns its id. */
+export async function adoptSession(session: string): Promise<string> {
+  return (await post<{ id: string }>("/api/chat/adopt", { session })).id
+}
+
 export async function deleteChat(id: string): Promise<void> {
   await post("/api/chat/delete", { id })
 }

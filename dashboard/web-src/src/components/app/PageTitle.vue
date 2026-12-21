@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // The page heading, with the page's sidebar icon. On a project's pages it
 // starts with the project's icon,
-// which opens the icon and color picker. A project's own Tasks, Worktrees,
+// which opens the icon and color picker. A project's own Goals, Worktrees,
 // and Sessions pages show a breadcrumb: the project (a link to its page),
 // then the page.
 import RefBadge from "@/components/app/RefBadge.vue"
@@ -11,7 +11,7 @@ import { ChevronRight } from "@lucide/vue"
 import IconPicker from "./IconPicker.vue"
 import ProjectIcon from "./ProjectIcon.vue"
 import { projectName, projects } from "@/lib/store"
-import { VIEW_TITLE, pageTaskId, projectTo, tasksTo, ui } from "@/lib/ui"
+import { VIEW_TITLE, pageGoalId, projectTo, goalsTo, ui } from "@/lib/ui"
 import { STATUS_ICON, VIEW_ICON } from "@/lib/icons"
 
 const slug = computed(() => ui.scope)
@@ -37,12 +37,12 @@ const project = computed(() => projects.value.find((p) => p.slug === slug.value)
       <template v-else>
         <RouterLink :to="projectTo(slug)" class="truncate rounded-sm text-muted-foreground underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring">{{ projectName(slug) }}</RouterLink>
         <ChevronRight class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-        <template v-if="ui.view === 'task'">
-          <RouterLink :to="tasksTo('active', slug)" class="flex shrink-0 items-center gap-2 rounded-sm text-muted-foreground underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring">
-            <component :is="VIEW_ICON.tasks" class="size-5" aria-hidden="true" />Tasks
+        <template v-if="ui.view === 'goal'">
+          <RouterLink :to="goalsTo('active', slug)" class="flex shrink-0 items-center gap-2 rounded-sm text-muted-foreground underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+            <component :is="VIEW_ICON.goals" class="size-5" aria-hidden="true" />Goals
           </RouterLink>
           <ChevronRight class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-          <RefBadge size="lg" aria-current="page">{{ pageTaskId?.split("/").slice(1).join("/") }}</RefBadge>
+          <RefBadge size="lg" aria-current="page">{{ pageGoalId?.split("/").slice(1).join("/") }}</RefBadge>
         </template>
         <span v-else class="flex min-w-0 items-center gap-2" aria-current="page">
           <component :is="VIEW_ICON[ui.view]" class="size-5 shrink-0 text-muted-foreground" aria-hidden="true" /><span class="truncate">{{ VIEW_TITLE[ui.view] }}</span>

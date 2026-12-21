@@ -9,10 +9,10 @@ export type MergeState =
 
 export interface Reason { code: string; text: string }
 
-export interface Task {
+export interface Goal {
   id: string
   project: string
-  task: string | null
+  goal: string | null
   kind?: "orphan-worktree"
   title: string
   next_step?: string
@@ -26,11 +26,14 @@ export interface Task {
   ticket?: string | null
   /** Each ticket in `ticket`, placed by the project's tracker (server tickets.ts); empty for none. */
   ticket_links?: { url: string | null; label: string; kind: "linear" | "github" | "jira" | "link" | null }[]
-  worktree_id: string | null
+  /** The goal file's `worktrees:` list as written; orphan worktree rows have none. */
+  worktree_keys?: string[]
+  /** The listed worktrees found on this machine, in the listed order (an orphan row: its own). */
+  worktree_ids: string[]
   updated?: string | null
   last_activity: string | null
   sessions: string[]
-  handoff_rel?: string
+  goal_rel?: string
 }
 
 export interface PullRequest {
@@ -69,8 +72,8 @@ export interface Worktree {
   merge?: { state: MergeState; label: string; into?: string; via?: string }
   released?: { state: "released" | "unreleased" | "unknown" | "no-releases"; tag?: string | null }
   cleanup?: { safe: boolean; suggested: boolean; reason: string }
-  task_id: string | null
-  task_status: string | null
+  goal_id: string | null
+  goal_status: string | null
   last_activity: string | null
 }
 
@@ -121,12 +124,14 @@ export interface Session {
   /** When the current turn started (the last prompt you sent); missing in records from before. */
   turn_started?: string | null
   mode: "interactive" | "dispatched"
-  /** "project/task" when the agent was started for a task. */
-  task: string | null
+  /** "project/goal" when the agent was started for a goal. */
+  goal: string | null
   /** Null when the agent has no resume command. */
   resume: string | null
   /** Set when the page started the session without a terminal (a dispatch). */
   dispatch?: { id: string; running: boolean; failed: boolean; tokens: Tokens; agent?: string; isolated?: boolean; chat_id?: string | null } | null
+  /** Set when a chat's session runs in a terminal now (mode is then interactive). */
+  terminal?: { pid: number }
 }
 
 /** Token counts of a dispatched session, summed over its turns. */
@@ -136,7 +141,8 @@ export interface Tokens { input: number; output: number; cache_read: number }
 export type ChatItem =
   // model: the model the turn ran with (null: the harness default).
   // note: the notes about other sessions that went to the agent before the text.
-  | { type: "user"; text: string; at: string; model?: string | null; note?: string }
+  // from: "terminal" on a message sent in the terminal (read from the harness transcript).
+  | { type: "user"; text: string; at: string; model?: string | null; note?: string; from?: "terminal" }
   | { type: "agent"; text: string; at: string }
   // paths and action: the files a Read or edit tool touched (other tools have neither).
   | { type: "tool"; name: string; summary: string; at: string; paths?: string[]; action?: "read" | "edit" }
@@ -145,7 +151,7 @@ export type ChatItem =
 
 /** GET /api/dispatch/log: the chat of one dispatch. */
 export interface DispatchLog {
-  meta: { dispatch_id: string; agent: string; model: string | null; task?: string; chat_id?: string; cwd: string; session_id: string | null; created_at: string; isolated?: boolean; turn_model?: { at: string; model: string } }
+  meta: { dispatch_id: string; agent: string; model: string | null; goal?: string; chat_id?: string; cwd: string; session_id: string | null; created_at: string; isolated?: boolean; adopted_at?: string; turn_model?: { at: string; model: string } }
   items: ChatItem[]
   running: boolean
   /** The turn's runner died: a last turn without an end failed. */
@@ -159,7 +165,7 @@ export interface DirEntry { name: string; dir: boolean }
 export interface ChatFiles {
   /** Files the chat's agents read or edited, newest first. */
   recent: { path: string; action: "read" | "edit"; agent: string; at: string }[]
-  /** Attached tasks' handoffs, the project's notes (newest first), PROJECT.md. */
+  /** Attached goals' goal files, the project's notes (newest first), PROJECT.md. */
   docs: string[]
   /** id: "project/repo/name". dirty: changed files, untracked not counted. */
   worktrees: { id: string; path: string; dirty: number }[]
@@ -177,21 +183,37 @@ export interface ChatSummary {
   created_at: string
   /** The newest dispatch activity, else created_at. */
   last_at: string
-  state: "working" | "needs-you" | "waiting"
-  /** "project/task" ids now attached. */
-  tasks: string[]
+  /** lost: the runner of a dispatch died mid-turn. terminal: one of its sessions runs in a terminal. */
+  state: "working" | "needs-you" | "lost" | "waiting" | "terminal"
+  /** "project/goal" ids now attached. */
+  goals: string[]
   agents: string[]
-  /** The user archived the chat: the sidebar hides it. */
+  /** title is the one to show; auto_title is the summarizer's, null until it gives one. */
+  auto_title: string | null
+  /** "user": the chat was renamed, and automatic titles stop. */
+  title_source: "auto" | "user"
+  /** Finished turns, and their count at the last automatic title run. */
+  turns: number
+  auto_title_turns: number | null
+  /** The user archived the chat (acc chat archive). */
   archived: boolean
+  /** The command that continues the chat's newest session in a terminal; null before it has a session id. */
+  resume: string | null
+  /** The session that runs in a terminal now: the chat does not send until it ends or you take it over. */
+  terminal: { session_id: string; agent: string; pid: number; resume: string | null } | null
 }
 
 /** An attach or detach, as stored in the chat (server chat.ts). */
-export interface ChatEvent { type: "attach" | "detach"; task: string; by: string; at: string }
+export interface ChatEvent { type: "attach" | "detach"; goal: string; by: string; at: string }
 
-/** GET /api/chat?id=: one chat, its attached tasks, and the log of each session, oldest first. */
+/** GET /api/chat?id=: one chat, its attached goals, and the log of each session, oldest first. */
 export interface ChatLog {
-  chat: { chat_id: string; project: string; title: string; created_at: string; events: ChatEvent[] }
-  tasks: { task: string; by: string; at: string }[]
+  chat: {
+    chat_id: string; project: string; title: string; created_at: string; events: ChatEvent[]
+    /** Missing in chats from before automatic titles: missing means null and "auto". */
+    auto_title?: string | null; title_source?: "auto" | "user"
+  }
+  goals: { goal: string; by: string; at: string }[]
   /** Each session's log, with the messages queued for its running turn. */
   sessions: (DispatchLog & { queue?: { qid: string; message: string; model: string | null; at: string }[] })[]
 }
@@ -201,7 +223,7 @@ export interface Clone {
   in_manifest: boolean
   cloned: boolean
   worktrees: number
-  open_tasks: number
+  open_goals: number
   size_kb: number | null
   last_activity: string | null
   flags: Reason[]
@@ -219,7 +241,7 @@ export interface Project {
   clones: Clone[]
   flags: Reason[]
   size_kb: number | null
-  tasks: Record<Bucket, number>
+  goals: Record<Bucket, number>
 }
 
 export interface Snapshot {
@@ -236,7 +258,7 @@ export interface Snapshot {
   projects: Project[]
   repos: Repo[]
   worktrees: Worktree[]
-  tasks: Task[]
+  goals: Goal[]
   sessions: Session[]
   chats: ChatSummary[]
   counts: Record<string, number>
@@ -247,6 +269,6 @@ export interface CheckResult {
   ignored: string[]
   worktrees?: string[]
   clones?: string[]
-  open_tasks?: string[]
+  open_goals?: string[]
   outcome_missing?: boolean
 }

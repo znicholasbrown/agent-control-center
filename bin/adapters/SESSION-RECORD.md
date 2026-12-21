@@ -16,7 +16,7 @@ The shared writer fills each field that the adapter does not set.
 | `session_id` | string | The agent's own session id. Also the file name. | adapter |
 | `agent` | string | Agent name, for example `claude` or `codex`. Required. | adapter |
 | `mode` | `interactive` or `dispatched` | How the session started. Default `interactive`. | adapter |
-| `task` | string or null | `project/task` when the session runs for a task. A resume without `ACC_TASK` keeps it. | adapter |
+| `goal` | string or null | `project/goal` when the session runs for a goal. A resume without `ACC_GOAL` keeps it. | adapter |
 | `state` | state | Current state (see "State rules"). | shared writer |
 | `cwd` | string | Working directory of the session. | adapter |
 | `transcript_path` | string or null | Path of the agent's transcript file. | adapter |

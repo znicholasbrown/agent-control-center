@@ -1,37 +1,46 @@
 <script setup lang="ts">
-// One chat (/chats/<id>): a header (the title, which you click to rename; the
-// project; the Show filter by harness; the panel toggle; More actions with
-// Rename, Archive chat, and Delete chat), the conversation
+// One chat (/chats/<id>): the tab bar (TabBar), a header (the glyph and the
+// title; a pencil after a rename, whose tooltip shows the automatic title; the
+// project color and the goal, which opens the panel's Goal tab; the Show filter by
+// harness; the panel toggle; More actions with the tab menu's items), the conversation
 // in a centered column, the message box under it, and the panel on the
 // right. The page fills the window: the conversation scrolls, the box stays.
 // The chat is fetched from /api/chat and fetched again when the snapshot
 // shows new activity in it (its row in the chat list, or one of its session
 // rows). A first message that failed on the New chat screen arrives in the
 // history state (chatError) and shows under the box. Messages queued for a
-// running turn show above the box. Below 1024px the panel
+// running turn show above the box. While the chat's session runs in a
+// terminal, a banner with the resume command and Take over here stands in for
+// the box; otherwise the header can copy the resume command. Below 1024px the panel
 // is a sheet over the page instead of a column, and starts closed.
 import { computed, nextTick, ref, watch } from "vue"
 import { RouterLink } from "vue-router"
 import { useMediaQuery } from "@vueuse/core"
-import { Ellipsis, ListEnd, PanelRight, Paperclip, X } from "@lucide/vue"
+import { Ellipsis, ListEnd, Loader2, PanelRight, Paperclip, Terminal, X } from "@lucide/vue"
 import { Button } from "@/components/ui/button"
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import ChatComposer from "@/components/app/ChatComposer.vue"
+import ChatMenu, { type MenuChat } from "@/components/app/ChatMenu.vue"
 import ChatPanel from "@/components/app/ChatPanel.vue"
 import ChatThread from "@/components/app/ChatThread.vue"
-import ProjectIcon from "@/components/app/ProjectIcon.vue"
-import { AGENTS, agentLabel, logLoader, splitAttachments } from "@/lib/chat"
+import IconTip from "@/components/app/IconTip.vue"
+import StateGlyph from "@/components/app/StateGlyph.vue"
+import TabBar from "@/components/app/TabBar.vue"
+import { AGENTS, agentLabel, chatTitle, logLoader, splitAttachments } from "@/lib/chat"
 import { stopTurn, unqueue } from "@/lib/dispatch"
-import { deleteChat, fetchChat, renameChat, sendChat, type Attachments } from "@/lib/chats"
+import { focusRename, renamingTab } from "@/lib/chat-tabs"
+import { fetchChat, sendChat, takeOverChat, type Attachments } from "@/lib/chats"
+import { copy } from "@/lib/actions"
 import { ACTION_ICON } from "@/lib/icons"
-import { setChatArchived } from "@/lib/actions"
-import { openFile } from "@/lib/open-files"
-import { chats, projectName, projects, sessions } from "@/lib/store"
-import { confirm, newChatTo, pageChatId, projectTo, router } from "@/lib/ui"
+import { glyphOf, seeWhileOpen } from "@/lib/last-seen"
+import { openFile, panelFiles } from "@/lib/open-files"
+import { colorVar, projectColor } from "@/lib/projectLook"
+import { chats, fetchState, projectName, projects, sessions } from "@/lib/store"
+import { open, pageChatId, panelGoalId, projectTo, router, withQuery } from "@/lib/ui"
 import type { ChatLog } from "@/lib/types"
 
 const id = computed(() => pageChatId.value ?? "")
@@ -47,15 +56,13 @@ const loader = logLoader(async (cid: string) => {
     throw e
   }
 }, (l) => { log.value = l })
-// True from a delete's success until the route changes: the chat is gone,
-// so a reload would fail and flash "Could not load this chat".
-const deleting = ref(false)
-const reload = () => (deleting.value ? Promise.resolve() : loader.load(id.value || null))
+const reload = () => loader.load(id.value || null)
 
 const summary = computed(() => chats.value.find((c) => c.id === id.value))
+seeWhileOpen(id, computed(() => summary.value?.last_at))
 const rows = computed(() => sessions.value.filter((s) => s.dispatch?.chat_id === id.value))
 const activity = computed(() => [
-  summary.value ? `${summary.value.last_at}:${summary.value.state}:${summary.value.tasks.join(",")}:${summary.value.title}` : "",
+  summary.value ? `${summary.value.last_at}:${summary.value.state}:${summary.value.goals.join(",")}:${summary.value.title}` : "",
   ...rows.value.map((r) => `${r.dispatch?.id}:${r.last_activity}:${r.dispatch?.running}`),
 ].join("|"))
 watch(id, () => { loadError.value = null })
@@ -65,7 +72,22 @@ const project = computed(() => {
   const slug = log.value?.chat.project ?? summary.value?.project
   return slug ? projects.value.find((p) => p.slug === slug) ?? { slug, name: slug, icon: null, color: null } : null
 })
-const title = computed(() => log.value?.chat.title ?? summary.value?.title ?? "Chat")
+const title = computed(() => (log.value ? chatTitle(log.value.chat) : summary.value?.title ?? "Chat"))
+// A rename stops automatic titles. The pencil marks it; Use automatic title shows only when there is one to go back to.
+const renamed = computed(() => (log.value?.chat.title_source ?? summary.value?.title_source) === "user")
+const autoTitle = computed(() => (log.value ? log.value.chat.auto_title : summary.value?.auto_title) ?? null)
+const renamedLabel = computed(() => (autoTitle.value ? `Renamed. Automatic title: ${autoTitle.value}` : "Renamed. No automatic title yet"))
+const goal = computed(() => summary.value?.goals[0] ?? log.value?.goals[0]?.goal ?? null)
+// The menu's chat: the snapshot row, else (a chat just made) the loaded chat.
+const menuChat = computed<MenuChat | null>(() => summary.value ?? (log.value
+  ? { id: id.value, project: log.value.chat.project, goals: log.value.goals.map((a) => a.goal), title_source: renamed.value ? "user" : "auto", auto_title: autoTitle.value, archived: false }
+  : null))
+// Rename from More actions edits the title in the tab; the menu holds the focus until it closes.
+function onMenuClosed(e: Event) {
+  if (!renamingTab.value) return
+  e.preventDefault()
+  focusRename()
+}
 const chatSessions = computed(() => log.value?.sessions ?? [])
 const runningIds = computed(() => rows.value.filter((r) => r.dispatch?.running).map((r) => r.dispatch!.id))
 const runningAgents = computed(() => chatSessions.value
@@ -94,8 +116,53 @@ const panelOpen = computed({
   get: () => (wide.value ? columnOpen.value : sheetOpen.value),
   set: (v: boolean) => { if (wide.value) columnOpen.value = v; else sheetOpen.value = v },
 })
+// ?goal= (a goal list row, the header's goal chip) opens the panel on its Goal
+// tab. Hiding the panel drops ?goal=, so the same row opens it again.
+watch([panelGoalId, id], ([g]) => {
+  if (!g) return
+  const p = panelFiles(id.value)
+  p.tab = "goal"
+  p.active = null
+  panelOpen.value = true
+}, { immediate: true })
+watch(panelOpen, (v) => { if (!v && panelGoalId.value) void router.replace(withQuery({ goal: null })) })
 
-// The error under the message box: a failed send, Stop, notes switch, attach, or rename.
+// The chat's session runs in a terminal (T10c): the banner with the resume
+// command and Take over here stands in for the message box, so the chat does
+// not send while the terminal holds the session. Take over stops the terminal's
+// process (POST /api/chat/takeover waits up to 10 s for it to exit); the button
+// spins meanwhile (T10d). Once it exits, the banner stays hidden for that
+// process even before the next snapshot says so.
+const takenPid = ref<number | null>(null)
+const terminal = computed(() => {
+  const t = summary.value?.terminal
+  return t && t.pid !== takenPid.value ? t : null
+})
+const terminalCommand = computed(() => terminal.value?.resume ?? summary.value?.resume ?? null)
+const takeOverLabel = computed(() => (terminal.value
+  ? `Stops ${terminal.value.agent} in the terminal (pid ${terminal.value.pid}), then continues the session here`
+  : ""))
+const takingOver = ref(false)
+async function takeOver() {
+  const t = terminal.value
+  if (!t || takingOver.value) return
+  takingOver.value = true
+  error.value = null
+  try {
+    await takeOverChat(id.value)
+    takenPid.value = t.pid
+    await fetchState()
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    takingOver.value = false
+  }
+}
+watch(id, () => { takenPid.value = null })
+// Back in the chat (T10b): the header copies the command that continues the session in a terminal.
+const resumeCommand = computed(() => (terminal.value ? null : summary.value?.resume ?? null))
+
+// The error under the message box: a failed send, Stop, notes switch, or attach.
 const error = ref<string | null>(null)
 watch(id, () => {
   const e = (window.history.state as { chatError?: unknown } | null)?.chatError
@@ -103,60 +170,6 @@ watch(id, () => {
   // Shown once: the state survives a reload, which would show the error again.
   if (e !== undefined) window.history.replaceState({ ...window.history.state, chatError: undefined }, "")
 }, { immediate: true })
-
-// Rename in place: click the title, Enter saves, Escape cancels.
-const editing = ref(false)
-const draft = ref("")
-const titleInput = ref<HTMLInputElement | null>(null)
-async function startRename() {
-  draft.value = title.value
-  editing.value = true
-  await nextTick()
-  titleInput.value?.select()
-}
-async function saveRename() {
-  if (!editing.value) return
-  editing.value = false
-  const t = draft.value.trim()
-  if (!t || t === title.value) return
-  try {
-    await renameChat(id.value, t)
-    await reload()
-  } catch (e) {
-    error.value = (e as Error).message
-  }
-}
-watch(id, () => { editing.value = false })
-// Rename from the menu: the menu holds the focus until it closes, so the
-// title box takes it then, instead of the menu's button.
-function onMenuClosed(e: Event) {
-  if (!editing.value) return
-  e.preventDefault()
-  titleInput.value?.select()
-}
-
-// Archive hides the chat from the sidebar; the Chats page lists it, and a message brings it back.
-const archiveChat = () => { if (summary.value) void setChatArchived(summary.value, !summary.value.archived) }
-
-// Delete asks first. A refusal (a turn runs in the chat) shows under the message box.
-async function removeChat() {
-  const r = await confirm({
-    title: "Delete this chat?",
-    paragraphs: ["This deletes the chat and its sessions' transcripts. Files and tasks stay."],
-    ok: "Delete",
-    danger: true,
-  })
-  if (!r.ok) return
-  deleting.value = true
-  try {
-    await deleteChat(id.value)
-  } catch (e) {
-    deleting.value = false
-    error.value = (e as Error).message
-    return
-  }
-  await router.push(newChatTo())
-}
 
 async function send(b: { agent: string; model?: string; message: string } & Attachments) {
   const cid = id.value
@@ -239,25 +252,39 @@ watch(log, async (l, old) => {
 
 <template>
   <div class="chat-page flex h-svh min-h-0 flex-col">
-    <header class="flex shrink-0 items-center gap-3 border-b px-5 py-3 md:px-6">
+    <TabBar />
+    <header class="flex h-14 shrink-0 items-center gap-2.5 border-b px-5 md:px-6">
       <SidebarTrigger class="-ml-1" />
-      <input v-if="editing" ref="titleInput" v-model="draft" aria-label="Chat title"
-        class="min-w-0 flex-1 rounded-md border bg-background px-2 py-1 text-lg font-semibold tracking-tight outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        @keydown.enter.prevent="saveRename" @keydown.escape.prevent="editing = false" @blur="saveRename" />
-      <h1 v-else class="min-w-0 text-lg font-semibold tracking-tight">
+      <StateGlyph v-if="summary" :glyph="glyphOf(summary)" />
+      <h1 class="min-w-0 truncate text-[15px] font-semibold tracking-tight">{{ title }}</h1>
+      <IconTip v-if="renamed" :icon="ACTION_ICON.rename" :label="renamedLabel" class="shrink-0 text-muted-foreground" />
+      <span v-if="project" class="ml-auto flex min-w-0 items-center gap-2">
+        <Tooltip v-if="resumeCommand">
+          <TooltipTrigger as-child>
+            <Button variant="outline" size="icon-sm" aria-label="Copy resume command" @click="copy(resumeCommand)"><Terminal /></Button>
+          </TooltipTrigger>
+          <TooltipContent>Copy resume command</TooltipContent>
+        </Tooltip>
         <Tooltip>
           <TooltipTrigger as-child>
-            <button type="button" class="block max-w-full truncate rounded-md px-1 text-left outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
-              @click="startRename">{{ title }}</button>
+            <RouterLink :to="projectTo(project.slug)" :aria-label="projectName(project.slug)"
+              class="size-3 shrink-0 rounded-[3px] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+              :style="{ background: colorVar(projectColor(project)) }" />
           </TooltipTrigger>
-          <TooltipContent>Rename</TooltipContent>
+          <TooltipContent>{{ projectName(project.slug) }}</TooltipContent>
         </Tooltip>
-      </h1>
-      <RouterLink v-if="project" :to="projectTo(project.slug)"
-        class="inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
-        <ProjectIcon :project="project" />{{ projectName(project.slug) }}
-      </RouterLink>
-      <span class="ml-auto flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+        <Tooltip v-if="goal">
+          <TooltipTrigger as-child>
+            <button type="button" class="min-w-0 truncate rounded-sm bg-muted px-1.5 py-0.5 font-mono text-xs outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+              @click="open('goal', goal)">{{ goal.slice(goal.indexOf("/") + 1) }}</button>
+          </TooltipTrigger>
+          <TooltipContent>Goal details</TooltipContent>
+        </Tooltip>
+        <RouterLink v-else :to="projectTo(project.slug)" class="truncate text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
+          {{ projectName(project.slug) }}
+        </RouterLink>
+      </span>
+      <span class="flex shrink-0 items-center gap-2 text-xs text-muted-foreground" :class="!project && 'ml-auto'">
         <label for="chat-show">Show</label>
         <Select v-model="show">
           <SelectTrigger id="chat-show" variant="ghost" size="sm" class="min-w-20 text-xs"><SelectValue /></SelectTrigger>
@@ -282,13 +309,8 @@ watch(log, async (l, old) => {
           </TooltipTrigger>
           <TooltipContent>More actions</TooltipContent>
         </Tooltip>
-        <DropdownMenuContent align="end" class="min-w-44 p-1.5" @close-auto-focus="onMenuClosed">
-          <DropdownMenuItem class="px-2.5 py-2" @select="startRename"><component :is="ACTION_ICON.rename" aria-hidden="true" />Rename</DropdownMenuItem>
-          <DropdownMenuItem v-if="summary" class="px-2.5 py-2" @select="archiveChat">
-            <component :is="summary.archived ? ACTION_ICON.unarchive : ACTION_ICON.archive" aria-hidden="true" />{{ summary.archived ? "Unarchive chat" : "Archive chat" }}
-          </DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem variant="destructive" class="px-2.5 py-2" @select="removeChat"><component :is="ACTION_ICON.remove" aria-hidden="true" />Delete chat</DropdownMenuItem>
+        <DropdownMenuContent align="end" class="min-w-52 p-1.5" @close-auto-focus="onMenuClosed">
+          <ChatMenu v-if="menuChat" :chat="menuChat" />
         </DropdownMenuContent>
       </DropdownMenu>
     </header>
@@ -300,7 +322,7 @@ watch(log, async (l, old) => {
         <!-- relative: absolute children (sr-only labels) then scroll with the conversation, instead of making the page taller. -->
         <div ref="scroller" class="relative min-h-0 flex-1 overflow-y-auto" @scroll.passive="onScroll">
           <div class="mx-auto w-full max-w-[780px] px-5 py-6">
-            <p v-if="loadError && !log && !deleting" class="text-sm text-destructive" role="alert">Could not load this chat: {{ loadError }}</p>
+            <p v-if="loadError && !log" class="text-sm text-destructive" role="alert">Could not load this chat: {{ loadError }}</p>
             <p v-else-if="!log" class="text-sm text-muted-foreground">Loading…</p>
             <ChatThread v-else :chat-id="id" :project="log.chat.project" :sessions="chatSessions" :events="log.chat.events" :show="show" :running-ids="runningIds"
               @changed="reload" @error="onError" @open-file="onOpenFile" />
@@ -322,8 +344,30 @@ watch(log, async (l, old) => {
               </Tooltip>
             </li>
           </ul>
-          <ChatComposer ref="composer" v-model:error="error" :draft-key="id" :chat="id" :project="log?.chat.project" :sessions="chatSessions" :running-agents="runningAgents"
-            :send="send" :stop="stop" :disabled="!log" />
+          <template v-if="terminal">
+            <section aria-label="Running in a terminal" class="flex items-center gap-2.5 rounded-[14px] border bg-muted/40 py-3 pr-3 pl-3.5 text-[13px]">
+              <IconTip :icon="Terminal" label="Running in a terminal" icon-class="size-4" class="shrink-0" />
+              <Tooltip v-if="terminalCommand">
+                <TooltipTrigger as-child>
+                  <code tabindex="0" class="min-w-0 flex-1 truncate rounded-sm font-mono text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring">{{ terminalCommand }}</code>
+                </TooltipTrigger>
+                <TooltipContent class="max-w-[min(42rem,90vw)] font-mono [overflow-wrap:anywhere]">{{ terminalCommand }}</TooltipContent>
+              </Tooltip>
+              <span v-else class="min-w-0 flex-1 truncate text-muted-foreground">This session runs in a terminal.</span>
+              <Button v-if="terminalCommand" variant="outline" size="sm" class="shrink-0" @click="copy(terminalCommand)">Copy resume command</Button>
+              <Tooltip>
+                <TooltipTrigger as-child>
+                  <Button size="sm" class="shrink-0" :aria-busy="takingOver || undefined" @click="takeOver">
+                    <Loader2 v-if="takingOver" class="animate-spin" aria-hidden="true" />Take over here
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>{{ takeOverLabel }}</TooltipContent>
+              </Tooltip>
+            </section>
+            <p v-if="error" class="mt-2 text-sm text-destructive" role="alert">{{ error }}</p>
+          </template>
+          <ChatComposer v-show="!terminal" ref="composer" v-model:error="error" :draft-key="id" :chat="id" :project="log?.chat.project" :sessions="chatSessions" :running-agents="runningAgents"
+            :send="send" :stop="stop" :disabled="!log || !!terminal" />
         </div>
       </div>
       <ChatPanel v-if="wide && log" v-model:open="columnOpen" :log="log" @changed="reload" @error="onError" />
@@ -331,7 +375,7 @@ watch(log, async (l, old) => {
     <Sheet v-if="!wide" v-model:open="sheetOpen">
       <SheetContent side="right" class="gap-0 p-0 data-[side=right]:w-[min(480px,calc(100vw-3rem))] data-[side=right]:sm:max-w-none">
         <SheetTitle class="sr-only">Chat details</SheetTitle>
-        <SheetDescription class="sr-only">The chat's tasks, sessions, and files</SheetDescription>
+        <SheetDescription class="sr-only">The chat's goals, sessions, and files</SheetDescription>
         <ChatPanel v-if="log" overlay :log="log" @changed="reload" @error="onError" />
       </SheetContent>
     </Sheet>

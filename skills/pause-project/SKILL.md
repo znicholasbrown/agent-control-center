@@ -26,30 +26,30 @@ The order matters. Every local save happens before the one question
 to the user, so nothing is lost if the user leaves before answering.
 
 1. **Identify the project** (same as /resume-project step 1). List
-   every task this session touched. Use the conversation, not only
-   the handoffs marked active.
-2. **Update each touched handoff.** Re-read it first, then make
+   every goal this session touched. Use the conversation, not only
+   the goals marked active.
+2. **Update each touched goal file.** Re-read it first, then make
    line-level edits, even to a small file: another session may have
    changed it, and a whole-file write erases those changes. Edit the
-   sections in `$CC/templates/handoff.md`:
+   sections in `$CC/templates/goal.md`:
    current state (include uncommitted work and where it is),
    decisions with their reasons, dead ends, and concrete next steps.
    Set `updated:` to today. Set `status: done` only for work that is
    verified finished, and say how it was verified. If real work has
-   no handoff yet, create one from the template.
-3. **Save durable facts.** Facts that outlive the task go to
+   no goal file yet, create one from the template.
+3. **Save durable facts.** Facts that outlive the goal go to
    `notes/` and `notes/INDEX.md`. Facts that apply beyond this
    project go to `$CC/memory/global/`.
 4. **Check repo state.** Run `$CC/bin/wt-ls`. Record dirty or
-   unpushed worktrees in their handoffs. Do not commit, stash, or
+   unpushed worktrees in their goal files. Do not commit, stash, or
    push inside `code/`; that is the user's decision.
 5. **Draft the tracker batch.** Skip this step and step 7 when
    PROJECT.md has `tracker: none` or the session has no tracker
    tooling. If PROJECT.md has no `tracker:` key, mention that once in
    the report. Otherwise list one write per touched ticket: finished
    work moves to Done with the PR link; in-flight work gets a
-   progress comment only when its handoff gained a decision or a
-   status change. Add the list to each affected handoff's Next steps
+   progress comment only when its goal file gained a decision or a
+   status change. Add the list to each affected goal file's Next steps
    as `Pending tracker update (not approved): <write>`.
 6. **Push the docs.** Run `$CC/bin/sync.sh push` as its own command,
    never chained with a tracker call. Do not rely on the session-end
@@ -75,4 +75,4 @@ not count as approval, because the user has not yet seen the writes:
 | The write is obvious (PR merged) | Obvious writes still need one yes. |
 
 If the user does not answer, the pending lines from step 5 are the
-record. The next session finds them in the handoff.
+record. The next session finds them in the goal file.

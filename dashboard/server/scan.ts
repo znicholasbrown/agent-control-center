@@ -1,9 +1,9 @@
 // One snapshot of everything in a control center.
 //
-// Reads the durable record (PROJECT.md, handoffs), the machine state (git
+// Reads the durable record (PROJECT.md, goal files), the machine state (git
 // worktrees under code/), the session registry (.state/sessions/, written
 // by bin/adapters/claude-session.sh), and optionally the network (git
-// fetch, GitHub PRs and releases through `gh`). It classifies every task
+// fetch, GitHub PRs and releases through `gh`). It classifies every goal
 // as active, paused, needing cleanup, or finished, and every worktree by how
 // far its work has travelled: local, pushed, PR open, merged, released.
 //
@@ -15,20 +15,21 @@ import path from "node:path";
 import type { Obj } from "./util.ts";
 import { readSummary } from "./summarizer.ts";
 import { readSessionRecord } from "./session-record.ts";
-import { attachedTasks, listChats } from "./chat.ts";
-import { type DispatchView, listDispatches } from "./dispatch.ts";
+import { readRecord, resumeCommand } from "./terminal.ts";
+import { attachedGoals, displayTitle, listChats } from "./chat.ts";
+import { type DispatchView, dispatchIds, listDispatches, readMeta } from "./dispatch.ts";
 import {
   attachClone, cacheAttached, cachePath, ensureCache, fetchCache, lastCacheFetch, listCaches, updateFromCache,
 } from "./git-cache.ts";
 import { linearWorkspace, ticketLinks } from "./tickets.ts";
 import {
   cmpStr, escapeRe, exists, firstLine, firstParagraph, get, gh, gitOffline as git, githubSlug, globSuffix, isDir, iso, listDir, mtime,
-  netLimit, normalizeStatus, now, or, parseFrontmatter, parseTime, pmap, pyInt, pyLstrip, pySlice,
+  goalWorktrees, netLimit, normalizeStatus, now, or, parseFrontmatter, parseTime, pmap, pyInt, pyLstrip, pySlice,
   pySplitLines, pySplitWs, pyStr, pyStrip, readText, realpath, run, runRaw, section, sortedStrs, stem,
   subdirs, truthy, zipObj, gitLimit, noAutoMaintenance, GIT_OFFLINE_ENV,
 } from "./util.ts";
 
-export const STALE_DAYS = 14;          // an active task untouched this long needs cleanup
+export const STALE_DAYS = 14;          // an active goal untouched this long needs cleanup
 export const SESSION_KEEP_DAYS = 14;   // sessions older than this are dropped from views
 export const ENDED_KEEP_DAYS = 3;      // ended sessions stay visible this long
 
@@ -80,6 +81,15 @@ export interface GitScan {
 }
 
 type Reason = { code: string; text: string };
+
+/**
+ * A goal's title: the first paragraph of its Goal section, else the "# " heading when it is
+ * not just the slug (a goal made with a name on the status page), else the slug.
+ */
+export function goalTitle(text: string, slug: string): string {
+  const heading = /^# +(.+?)\s*$/m.exec(text.replace(/^---\n[\s\S]*?\n---\n/, ""))?.[1] ?? "";
+  return firstParagraph(section(text, "Goal")) || (heading && heading !== slug ? heading : slug);
+}
 
 export class Center {
   root: string;
@@ -615,18 +625,18 @@ export class Center {
     };
   }
 
-  /** The fast pass: re-read handoffs and sessions, classify, count. */
+  /** The fast pass: re-read goal files and sessions, classify, count. */
   async assemble(g: GitScan, project: string | null = null): Promise<Obj> {
     let projects = this.projects();
     if (project) projects = projects.filter((p) => p.slug === project);
     const worktrees: Obj[] = structuredClone(g.worktrees);
     const sessions = await this.sessions(worktrees, projects);
-    const tasks = this.tasks(projects, worktrees, sessions);
-    this.attachTasks(worktrees, tasks);
+    const goals = this.goals(projects, worktrees, sessions);
+    this.attachGoals(worktrees, goals);
 
-    const projectReports = this.projectReports(projects, worktrees, tasks);
+    const projectReports = this.projectReports(projects, worktrees, goals);
     const counts: Obj = {};
-    for (const b of BUCKETS) counts[b] = tasks.filter((t) => t.bucket === b).length;
+    for (const b of BUCKETS) counts[b] = goals.filter((t) => t.bucket === b).length;
     counts.clone_cleanup = projectReports.reduce((n, p) => n + p.clones.filter((c: Obj) => truthy(c.flags)).length, 0);
     counts.waiting_sessions = sessions.filter((s) => ["waiting", "needs-you"].includes(s.state)).length;
     counts.live_sessions = sessions.filter((s) => ["working", "waiting", "needs-you", "idle"].includes(s.state)).length;
@@ -638,16 +648,54 @@ export class Center {
       assembled_at: iso(now()),
       scan_seconds: g.seconds,
       network: { at: iso(this.net.at), running: this.net.running, gh_ok: this.net.ghOk, errors: this.net.errors },
-      errors: g.errors,
+      errors: [...g.errors, ...this.oldDataErrors(projects)],
       stale_days: STALE_DAYS,
       projects: projectReports,
       repos: g.repos,
       worktrees: worktrees.sort((a, b) => cmpTuple(wkey(a), wkey(b))),
-      tasks,
+      goals,
       sessions,
-      chats: this.chats(),
+      chats: this.chats(sessions),
       counts,
     };
+  }
+
+  /**
+   * Folders and records from before the rename to goals. The page would show
+   * them as empty, so each kind is one error that names the fix.
+   */
+  oldDataErrors(projects: Obj[]): string[] {
+    const old = "from before the rename to goals; run bin/migrate-goals";
+    const out: string[] = [];
+    for (const pr of projects) {
+      if (isDir(path.join(pr.dir, "handoffs"))) out.push(`projects/${pr.slug}/handoffs/: a folder ${old}`);
+      // The single key worktree: became the list worktrees:, which the scan reads alone.
+      const n = globSuffix(path.join(pr.dir, "goals"), ".md").filter((f) => {
+        try {
+          return "worktree" in parseFrontmatter(readText(f));
+        } catch {
+          return false;
+        }
+      }).length;
+      if (n) out.push(`projects/${pr.slug}/goals/: ${n} goal ${n === 1 ? "file uses" : "files use"} the old key worktree:, from before a goal had a list of worktrees; run bin/migrate-goals`);
+    }
+    const hasTask = (o: unknown) => typeof o === "object" && o !== null && "task" in o;
+    const sdir = path.join(this.root, ".state", "sessions");
+    let sessions = 0;
+    for (const n of isDir(sdir) ? fs.readdirSync(sdir) : []) {
+      if (!n.endsWith(".json")) continue;
+      try {
+        if (hasTask(JSON.parse(fs.readFileSync(path.join(sdir, n), "utf8")))) sessions++;
+      } catch {
+        // a torn record: sessions() skips it too
+      }
+    }
+    const dispatches = dispatchIds(this.root).filter((id) => hasTask(readMeta(this.root, id))).length;
+    const chats = listChats(this.root).filter((m) => Array.isArray(m.events) && m.events.some(hasTask)).length;
+    for (const [where, n] of [[".state/sessions/", sessions], [".state/dispatch/", dispatches], [".state/chat/", chats]] as const) {
+      if (n) out.push(`${where}: ${n} ${n === 1 ? "record" : "records"} ${old}`);
+    }
+    return out;
   }
 
   // ---- merge, release, cleanup for one worktree ---------------------------
@@ -875,7 +923,9 @@ export class Center {
       const ended = dv ? null : parseTime(s.ended_at);
       if (ended !== null && ended < now() - ENDED_KEEP_DAYS * DAY) return null;
       let alive: boolean | null = null;
-      if (!dv && s.pid !== null) {
+      // A chat's session that the user resumed in a terminal: its record says interactive, and it has not ended.
+      const resumed = dv !== null && s.mode === "interactive" && s.ended_at === null && s.pid_started !== null;
+      if ((!dv || resumed) && s.pid !== null) {
         const pp = await runRaw(["ps", "-o", "lstart=", "-p", String(s.pid)], { timeout: 5, env: process.env, limit: gitLimit });
         const outS = pyStrip(pp.stdout.toString("utf8"));
         if (pp.error === null && pp.code === 0 && outS) { // ps exits 1 with no output for a dead pid; anything else is unknown
@@ -884,8 +934,10 @@ export class Center {
           alive = false;
         }
       }
+      // terminal: the chat's session runs in a terminal now, so the record has its state.
+      const terminal = resumed && alive === true;
       let state: string;
-      if (dv) state = dispatchState(dv);
+      if (dv && !terminal) state = dispatchState(dv);
       else if (ended !== null) state = "ended";
       else if (alive === false) state = "lost";
       else if (alive === null && (last === null || last < now() - 12 * 3600)) state = "lost";
@@ -893,7 +945,7 @@ export class Center {
       const { wt, project } = where(s.cwd);
       const id = s.session_id;
       return {
-        id, agent: s.agent, mode: dv ? "dispatched" : s.mode, task: s.task,
+        id, agent: s.agent, mode: dv && !terminal ? "dispatched" : s.mode, goal: s.goal,
         state, cwd: s.cwd, project,
         worktree_id: wt ? wt.id : null,
         started_at: s.started_at, last_activity: iso(last), ended_at: s.ended_at,
@@ -902,6 +954,7 @@ export class Center {
         title: s.title, last_message: s.last_message, summary: summaryOf(this.root, String(id)),
         compactions: s.compactions, turns: s.turns, turn_started: s.turn_started,
         resume: s.resume_command, dispatch: dv ? dispatchField(dv) : null,
+        ...(terminal ? { terminal: { pid: s.pid } } : {}),
       };
     }));
     const out = rows.filter((r): r is Obj => r !== null);
@@ -914,7 +967,7 @@ export class Center {
       if (named.has(id)) continue;
       const { wt, project } = where(v.meta.cwd);
       out.push({
-        id, agent: v.meta.agent, mode: "dispatched", task: v.meta.task ?? null,
+        id, agent: v.meta.agent, mode: "dispatched", goal: v.meta.goal ?? null,
         state: dispatchState(v), cwd: v.meta.cwd, project,
         worktree_id: wt ? wt.id : null,
         started_at: v.meta.created_at, last_activity: v.last_at, ended_at: null,
@@ -933,11 +986,14 @@ export class Center {
 
   /**
    * One summary per chat, newest activity first. State: working when any of its
-   * dispatches runs; needs-you when the newest turn of any dispatch failed;
-   * else waiting. Chats are not cut off by age, as sessions are. archived: the
-   * user archived the chat (acc chat archive).
+   * dispatches runs; lost when the runner of any dispatch died mid-turn;
+   * needs-you when the newest turn of any dispatch failed; terminal when one of
+   * its sessions runs in a terminal (a session row from sessions() with
+   * `terminal`); else waiting. Chats are not cut off by age, as sessions are.
+   * resume: the command that continues the newest session in a terminal.
+   * archived: the user archived the chat (acc chat archive).
    */
-  chats(): Obj[] {
+  chats(sessions: Obj[] = []): Obj[] {
     const byChat = new Map<string, DispatchView[]>();
     for (const v of listDispatches(this.root)) {
       if (v.meta.chat_id) byChat.set(v.meta.chat_id, [...(byChat.get(v.meta.chat_id) ?? []), v]);
@@ -946,16 +1002,27 @@ export class Center {
       const views = byChat.get(m.chat_id) ?? [];
       const lasts = views.map((v) => v.last_at).filter(Boolean).sort();
       const last_at = lasts.length ? lasts[lasts.length - 1] : m.created_at;
-      const state = views.some((v) => v.running) ? "working" : views.some((v) => v.failed) ? "needs-you" : "waiting";
+      const term = sessions.find((r) => r.terminal && get(r.dispatch, "chat_id") === m.chat_id) ?? null;
+      const state = views.some((v) => v.running) ? "working" : term ? "terminal" : views.some((v) => v.stale) ? "lost"
+        : views.some((v) => v.failed) ? "needs-you" : "waiting";
+      // The newest session: the one the chat continues, and the one a terminal resumes.
+      const newest = views[0];
+      const rec = newest?.meta.session_id ? readRecord(this.root, newest.meta.session_id) : null;
+      const resume = term ? term.resume ?? null : newest ? resumeCommand(newest.meta, rec) : null;
       const agents = [...new Set(views.slice().reverse().map((v) => v.meta.agent))];
-      return { id: m.chat_id, project: m.project, title: m.title, created_at: m.created_at, last_at, state,
-        tasks: attachedTasks(m).map((t) => t.task), agents, archived: !!m.archived_at };
+      // title: the one to show (displayTitle). turns and auto_title_turns: for the titler (chat-title.ts).
+      return { id: m.chat_id, project: m.project, title: displayTitle(m), created_at: m.created_at, last_at, state,
+        goals: attachedGoals(m).map((t) => t.goal), agents,
+        auto_title: m.auto_title ?? null, title_source: m.title_source === "user" ? "user" : "auto",
+        turns: views.reduce((n, v) => n + v.turns, 0), auto_title_turns: m.auto_title_turns ?? null,
+        archived: !!m.archived_at, resume,
+        terminal: term ? { session_id: term.id, agent: term.agent, pid: get(term.terminal, "pid"), resume: term.resume ?? null } : null };
     });
     return out.sort((a, b) => cmpStr(b.last_at, a.last_at));
   }
 
-  // ---- tasks -------------------------------------------------------------------
-  tasks(projects: Obj[], worktrees: Obj[], sessions: Obj[]): Obj[] {
+  // ---- goals -------------------------------------------------------------------
+  goals(projects: Obj[], worktrees: Obj[], sessions: Obj[]): Obj[] {
     const byPath = new Map<string, Obj>();
     for (const w of worktrees) byPath.set(realpath(w.path), w);
     const byBranch = new Map<string, Obj>();
@@ -967,7 +1034,7 @@ export class Center {
     const workspaces = new Set(projects.map((p) => linearWorkspace(p.tracker)).filter(Boolean));
     const fallbackLinear = workspaces.size === 1 ? [...workspaces][0] : null;
     for (const pr of projects) {
-      for (const f of globSuffix(path.join(pr.dir, "handoffs"), ".md")) {
+      for (const f of globSuffix(path.join(pr.dir, "goals"), ".md")) {
         let text: string;
         try {
           text = readText(f);
@@ -977,52 +1044,57 @@ export class Center {
         const fm = parseFrontmatter(text);
         const raw = or(get(fm, "status"), "active");
         const st = normalizeStatus(raw);
-        let wt: Obj | null = null;
-        const wtKey = get(fm, "worktree");
-        if (truthy(wtKey) && wtKey !== "none") {
-          const p = path.isAbsolute(String(wtKey)) ? String(wtKey) : path.join(pr.dir, String(wtKey));
-          wt = byPath.get(realpath(p)) ?? null;
+        // Every listed worktree that is on this machine, in the listed order.
+        // A goal file with no list falls back to its repo: and branch: keys.
+        const wtKeys = goalWorktrees(fm);
+        const wts: Obj[] = [];
+        const missing: string[] = [];
+        for (const k of wtKeys) {
+          const w = byPath.get(realpath(path.isAbsolute(k) ? k : path.join(pr.dir, k)));
+          if (!w) missing.push(k);
+          else if (!truthy(w.is_main) && !wts.includes(w)) wts.push(w);
         }
-        if (!wt && truthy(get(fm, "repo")) && fm.branch !== undefined && fm.branch !== null && fm.branch !== "none") {
-          wt = byBranch.get(JSON.stringify([pr.slug, fm.repo, fm.branch])) ?? null;
+        if (!wtKeys.length && truthy(get(fm, "repo")) && fm.branch !== undefined && fm.branch !== null && fm.branch !== "none") {
+          const w = byBranch.get(JSON.stringify([pr.slug, fm.repo, fm.branch]));
+          if (w && !truthy(w.is_main)) wts.push(w);
         }
-        if (wt && truthy(wt.is_main)) wt = null;
-        if (wt) claimed.add(wt.id);
+        for (const w of wts) claimed.add(w.id);
+        const ids = new Set(wts.map((w) => w.id));
         const tid = `${pr.slug}/${stem(f)}`;
-        const ss = sessions.filter((s) => wt && s.worktree_id === wt.id);
+        const ss = sessions.filter((s) => ids.has(s.worktree_id));
         const times = [parseTime(get(fm, "updated")), mtime(f)];
-        if (wt) times.push(parseTime(wt.last_activity));
+        for (const w of wts) times.push(parseTime(w.last_activity));
         for (const s of ss) times.push(parseTime(s.last_activity));
         const valid = times.filter((t): t is number => t !== null);
         const last = valid.length ? Math.max(...valid) : null;
         const t: Obj = {
-          id: tid, project: pr.slug, task: stem(f),
-          title: or(firstParagraph(section(text, "Goal")), stem(f)),
+          id: tid, project: pr.slug, goal: stem(f),
+          title: goalTitle(text, stem(f)),
           next_step: firstParagraph(section(text, "Next steps")),
           current_state: firstParagraph(section(text, "Current state")),
           status_raw: pyStr(raw), status: st,
           repo: get(fm, "repo"), branch: get(fm, "branch"), ticket: get(fm, "ticket"),
           ticket_links: ticketLinks(get(fm, "ticket"), pr.tracker, fallbackLinear),
-          worktree_key: wtKey, worktree_id: wt ? wt.id : null,
+          worktree_keys: wtKeys, worktree_ids: wts.map((w) => w.id),
           updated: get(fm, "updated"), last_activity: iso(last),
           sessions: ss.map((s) => s.id),
-          handoff_path: f, handoff_rel: `projects/${pr.slug}/handoffs/${path.basename(f)}`,
+          goal_path: f, goal_rel: `projects/${pr.slug}/goals/${path.basename(f)}`,
         };
-        [t.bucket, t.reasons] = this.classify(t, pr, wt, ss);
+        [t.bucket, t.reasons] = this.classify(t, pr, wts, missing, ss);
         out.push(t);
       }
     }
-    // worktrees that no handoff claims need cleanup, too
+    // worktrees that no goal file claims need cleanup, too
     for (const w of worktrees) {
       if (truthy(w.is_main) || claimed.has(w.id)) continue;
       const reasons: Reason[] = [];
       if (w.missing) reasons.push({ code: "worktree-missing-dir", text: "Folder is missing" });
-      else reasons.push({ code: "no-task", text: "No task" });
+      else reasons.push({ code: "no-goal", text: "No goal" });
       out.push({
-        id: `${w.project}/~${w.repo}/${w.name}`, project: w.project, task: null,
+        id: `${w.project}/~${w.repo}/${w.name}`, project: w.project, goal: null,
         kind: "orphan-worktree", title: `${w.repo}/${w.name}`,
         status: "none", status_raw: "", bucket: "dangling", reasons,
-        repo: w.repo, branch: get(w, "branch"), worktree_id: w.id,
+        repo: w.repo, branch: get(w, "branch"), worktree_ids: [w.id],
         last_activity: get(w, "last_activity"), sessions: [],
       });
     }
@@ -1032,7 +1104,8 @@ export class Center {
     return out;
   }
 
-  classify(t: Obj, project: Obj, wt: Obj | null, ss: Obj[]): [string, Reason[]] {
+  /** wts: the goal's worktrees on this machine; missing: listed keys that match none. */
+  classify(t: Obj, project: Obj, wts: Obj[], missing: string[], ss: Obj[]): [string, Reason[]] {
     const st: string = t.status;
     const reasons: Reason[] = [];
     const r = (code: string, text: string) => reasons.push({ code, text });
@@ -1047,22 +1120,28 @@ export class Center {
         r("unknown-status", `Unknown status "${t.status_raw}"`);
       }
     }
-    const merge: Obj = or(get(wt, "merge"), {});
-    const pr: Obj = or(get(wt, "pr"), {});
+    // With several worktrees, a reason about one of them names it.
+    const named = (w: Obj, text: string) => wts.length > 1 ? `${w.repo}/${w.name}: ${text}` : text;
     if (base === "archived") {
-      if (wt && !wt.missing) {
-        const cl: Obj = or(get(wt, "cleanup"), {});
-        if (truthy(get(cl, "safe"))) r("done-worktree", "Worktree still on disk");
-        else r("done-unsaved", `Worktree has work not on the remote: ${pyStr(get(cl, "reason"))}`);
+      for (const w of wts) {
+        if (w.missing) continue;
+        const cl: Obj = or(get(w, "cleanup"), {});
+        if (truthy(get(cl, "safe"))) r("done-worktree", named(w, "Worktree still on disk"));
+        else r("done-unsaved", named(w, `Worktree has work not on the remote: ${pyStr(get(cl, "reason"))}`));
       }
       return [base, reasons];
     }
-    const wk = get(t, "worktree_key");
-    if (truthy(wk) && wk !== "none" && !wt) r("worktree-missing", `Worktree ${pyStr(wk)} not found`);
-    if (get(merge, "state") === "merged") {
-      r("merged-not-done", `${pyStr(get(merge, "label"))}` + (truthy(pr) ? ` (PR #${pyStr(get(pr, "number"))})` : ""));
-    } else if (get(merge, "state") === "closed") {
-      r("pr-closed", `PR #${pyStr(get(pr, "number"))} closed without merging`);
+    for (const k of missing) r("worktree-missing", `Worktree ${k} not found`);
+    // Merged but not done only when every worktree is merged: the others still hold work.
+    const allMerged = wts.length > 0 && wts.every((w) => get(get(w, "merge"), "state") === "merged");
+    for (const w of wts) {
+      const merge: Obj = or(get(w, "merge"), {});
+      const pr: Obj = or(get(w, "pr"), {});
+      if (allMerged) {
+        r("merged-not-done", named(w, `${pyStr(get(merge, "label"))}` + (truthy(pr) ? ` (PR #${pyStr(get(pr, "number"))})` : "")));
+      } else if (get(merge, "state") === "closed") {
+        r("pr-closed", named(w, `PR #${pyStr(get(pr, "number"))} closed without merging`));
+      }
     }
     for (const s of ss) {
       if (s.state === "lost") r("session-lost", `Session ${pySlice(pyStr(s.id), 8)} stopped without saving`);
@@ -1077,7 +1156,7 @@ export class Center {
   }
 
   /** Per project: its clones on disk, their size, and what looks unused. */
-  projectReports(projects: Obj[], worktrees: Obj[], tasks: Obj[]): Obj[] {
+  projectReports(projects: Obj[], worktrees: Obj[], goals: Obj[]): Obj[] {
     const out: Obj[] = [];
     for (const pr of projects) {
       const code = path.join(pr.dir, "code");
@@ -1090,20 +1169,20 @@ export class Center {
       for (const name of names) {
         const d = path.join(code, name);
         const wts = worktrees.filter((w) => w.project === pr.slug && w.repo === name && !w.is_main);
-        const openTasks = tasks.filter((t) => t.project === pr.slug && get(t, "repo") === name
-          && truthy(get(t, "task")) && !ARCHIVED.has(t.status)).map((t) => t.id);
+        const openGoals = goals.filter((t) => t.project === pr.slug && get(t, "repo") === name
+          && truthy(get(t, "goal")) && !ARCHIVED.has(t.status)).map((t) => t.id);
         const acts = [...wts.map((w) => parseTime(get(w, "last_activity"))), mtime(path.join(d, "main", ".git", "index"))]
           .filter((t): t is number => t !== null);
         const last = acts.length ? Math.max(...acts) : null;
         const flags: Reason[] = [];
         if (finished) flags.push({ code: "finished-project", text: "Project is finished; its code is still on disk" });
         else if (!manifest.has(name)) flags.push({ code: "not-in-manifest", text: "Not listed in PROJECT.md" });
-        else if (!wts.length && !openTasks.length && !reference.has(name)) { // role: reference is kept on purpose
-          flags.push({ code: "unused", text: "No worktree or open task uses this repo" });
+        else if (!wts.length && !openGoals.length && !reference.has(name)) { // role: reference is kept on purpose
+          flags.push({ code: "unused", text: "No worktree or open goal uses this repo" });
         }
         clones.push({
           repo: name, in_manifest: manifest.has(name), cloned: exists(path.join(d, "main", ".git")),
-          worktrees: wts.length, open_tasks: openTasks.length, size_kb: get(this.net.du, d),
+          worktrees: wts.length, open_goals: openGoals.length, size_kb: get(this.net.du, d),
           last_activity: iso(last), flags,
         });
       }
@@ -1112,27 +1191,27 @@ export class Center {
       if (finished && clones.length) pflags.push({ code: "code-on-finished", text: "Finished, but code/ is still on disk" });
       if (finished && !pr.has_outcome) pflags.push({ code: "no-outcome", text: "Finished, but the Outcome section is empty" });
       const { dir: _dir, ...rest } = pr;
-      const taskCounts: Obj = {};
-      for (const b of BUCKETS) taskCounts[b] = tasks.filter((t) => t.project === pr.slug && t.bucket === b).length;
+      const goalCounts: Obj = {};
+      for (const b of BUCKETS) goalCounts[b] = goals.filter((t) => t.project === pr.slug && t.bucket === b).length;
       out.push({
         ...rest, clones, flags: pflags,
         size_kb: sizes.length && !sizes.includes(null) ? sizes.reduce((a, b) => a + b, 0) : null,
-        tasks: taskCounts,
+        goals: goalCounts,
       });
     }
     return out;
   }
 
-  attachTasks(worktrees: Obj[], tasks: Obj[]): void {
+  attachGoals(worktrees: Obj[], goals: Obj[]): void {
     const byWt = new Map<string, Obj>();
-    for (const t of tasks) if (truthy(get(t, "worktree_id")) && truthy(get(t, "task"))) byWt.set(t.worktree_id, t);
+    for (const t of goals) if (truthy(get(t, "goal"))) for (const id of t.worktree_ids) byWt.set(id, t);
     for (const w of worktrees) {
       const t = byWt.get(w.id);
-      w.task_id = t ? t.id : null;
-      w.task_status = t ? t.status : null;
+      w.goal_id = t ? t.id : null;
+      w.goal_status = t ? t.status : null;
       if (t && t.bucket === "archived" && truthy(get(w.cleanup, "safe"))) {
         w.cleanup.suggested = true;
-        w.cleanup.reason = "Task finished";
+        w.cleanup.reason = "Goal finished";
       }
     }
   }

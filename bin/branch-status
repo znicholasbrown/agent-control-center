@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# branch-status — report whether a task branch has moved (merged/closed).
+# branch-status — report whether a goal branch has moved (merged/closed).
 #
 # Usage: branch-status <repo> <branch> [--project <slug>]
 #   Run from anywhere inside a project directory, or pass --project.

@@ -18,17 +18,19 @@ import { Toaster } from "@/components/ui/sonner"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import AppSidebar from "@/components/app/AppSidebar.vue"
 import QueryInput from "@/components/app/QueryInput.vue"
+import ChatSearch from "@/components/app/ChatSearch.vue"
 import CommandPalette from "@/components/app/CommandPalette.vue"
 import ConfirmDialog from "@/components/app/ConfirmDialog.vue"
 import DetailSheet from "@/components/app/DetailSheet.vue"
 import ShortcutsDialog from "@/components/app/ShortcutsDialog.vue"
 import NewProjectDialog from "@/components/app/NewProjectDialog.vue"
+import NewGoalDialog from "@/components/app/NewGoalDialog.vue"
 import SelectionBar from "@/components/app/SelectionBar.vue"
 import PageTitle from "@/components/app/PageTitle.vue"
 import CenterFavicon from "@/components/app/CenterFavicon.vue"
 import HomeView from "@/views/HomeView.vue"
-import TasksView from "@/views/TasksView.vue"
-import TaskPage from "@/views/TaskPage.vue"
+import GoalsView from "@/views/GoalsView.vue"
+import GoalPage from "@/views/GoalPage.vue"
 import WorktreesView from "@/views/WorktreesView.vue"
 import ReleasesView from "@/views/ReleasesView.vue"
 import SessionsView from "@/views/SessionsView.vue"
@@ -40,17 +42,21 @@ import ChatPage from "@/views/ChatPage.vue"
 import NewChatPage from "@/views/NewChatPage.vue"
 import { ago } from "@/lib/format"
 import { connection, lastGood, now, refreshing, requestRefresh, snapshot, startLive } from "@/lib/store"
-import { newProjectOpen, pageChatId, paletteOpen, ui } from "@/lib/ui"
+import { newProjectOpen, openNewGoal, pageChatId, paletteOpen, ui } from "@/lib/ui"
 import { useShortcuts } from "@/lib/keyboard"
+import { useChatTabs } from "@/lib/chat-tabs"
 import { mode } from "@/lib/theme"
+import { keepAwakeWhileWorking } from "@/lib/wake-lock"
 
 onMounted(startLive)
+keepAwakeWhileWorking()
 // The header's height, for things that stick below it (the selection bar).
 const header = ref<HTMLElement | null>(null)
 const headerSize = new ResizeObserver(([e]) => document.documentElement.style.setProperty("--header-h", `${e.borderBoxSize[0].blockSize}px`))
 // The chat pages have no such header, so it comes and goes.
 watch(header, (el, old) => { if (old) headerSize.unobserve(old); if (el) headerSize.observe(el) })
 onBeforeUnmount(() => headerSize.disconnect())
+useChatTabs()
 useShortcuts(() => (document.getElementById("view-filter") as HTMLInputElement | null)?.focus())
 
 const PLACEHOLDER: Record<string, string> = {
@@ -61,7 +67,7 @@ const PLACEHOLDER: Record<string, string> = {
   projects: "Filter projects, or type is: or repo:",
   project: "Filter this project, or type is: or has:",
 }
-const placeholder = computed(() => PLACEHOLDER[ui.view] ?? (ui.scope ? "Filter tasks, or type is: or repo:" : "Filter tasks, or type project: or is:"))
+const placeholder = computed(() => PLACEHOLDER[ui.view] ?? (ui.scope ? "Filter goals, or type is: or repo:" : "Filter goals, or type project: or is:"))
 
 // The minute-by-minute worktree check runs quietly; the button reflects only a
 // GitHub check or one the user asked for.
@@ -91,7 +97,8 @@ const openPalette = () => { paletteOpen.value = true }
        or menu locks scrolling. Both together shifted the page by one scrollbar. -->
   <ConfigProvider :scroll-body="false">
   <TooltipProvider :delay-duration="300">
-    <SidebarProvider>
+    <!-- The sidebar holds the icon rail (3rem) and the goal list. -->
+    <SidebarProvider style="--sidebar-width: 24rem">
       <AppSidebar />
       <SidebarInset class="min-w-0">
         <!-- The chat pages fill the window with their own header. -->
@@ -108,6 +115,7 @@ const openPalette = () => { paletteOpen.value = true }
             <div class="ml-auto flex w-full min-w-0 items-center gap-2 sm:w-auto sm:shrink">
               <QueryInput v-if="ui.view !== 'settings'" :placeholder="placeholder" />
               <Button v-if="ui.view === 'projects'" @click="newProjectOpen = true"><Plus />New project</Button>
+              <Button v-if="ui.view === 'goals'" @click="openNewGoal({ project: ui.scope })"><Plus />New goal</Button>
               <Button variant="outline" :disabled="refreshing || connection === 'down'" :aria-busy="busy" @click="requestRefresh"
                 :title="updated ? `${updated.detail} Click to check again.` : undefined"
                 :aria-label="busy ? 'Checking' : updated ? `Refresh. ${updated.detail}` : 'Refresh'">
@@ -159,8 +167,8 @@ const openPalette = () => { paletteOpen.value = true }
           <template v-else>
             <SelectionBar />
             <HomeView v-if="ui.view === 'home'" />
-            <TasksView v-else-if="ui.view === 'tasks'" />
-            <TaskPage v-else-if="ui.view === 'task'" />
+            <GoalsView v-else-if="ui.view === 'goals'" />
+            <GoalPage v-else-if="ui.view === 'goal'" />
             <WorktreesView v-else-if="ui.view === 'worktrees'" />
             <ReleasesView v-else-if="ui.view === 'releases'" />
             <SessionsView v-else-if="ui.view === 'sessions'" />
@@ -176,8 +184,10 @@ const openPalette = () => { paletteOpen.value = true }
     <DetailSheet />
     <ConfirmDialog />
     <CommandPalette />
+    <ChatSearch />
     <ShortcutsDialog />
     <NewProjectDialog />
+    <NewGoalDialog />
     <CenterFavicon />
     <Toaster position="bottom-center" rich-colors />
   </TooltipProvider>

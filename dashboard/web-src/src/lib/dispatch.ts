@@ -7,8 +7,8 @@ import { getJSON, post } from "./store"
 import type { DispatchLog } from "./types"
 
 export {
-  AGENTS, agentLabel, chatEntries, chatTurns, findSession, lastSent, logLoader, logTurns, modelSuggestions, newestDispatch, recentChats,
-  relatedSessions, sessionTokens, showTurns, STALE_ERROR, targetSession, taskChat, type ChatEntry, type ChatTurn, type TaskTurn,
+  AGENTS, agentLabel, chatEntries, chatTurns, findSession, lastSent, logLoader, logTurns, modelSuggestions, newestDispatch,
+  relatedSessions, sessionTokens, showTurns, STALE_ERROR, targetSession, goalChat, type ChatEntry, type ChatTurn, type GoalTurn,
 } from "./chat"
 
 export const fetchLog = (id: string) => getJSON<DispatchLog>(`/api/dispatch/log?id=${encodeURIComponent(id)}`)

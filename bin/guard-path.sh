@@ -53,7 +53,7 @@ case "$CWD/" in
 esac
 
 # Check one absolute path under the given mode. Allows anything outside
-# projects/*/code/. Inside it, a task worktree is readable and writable
+# projects/*/code/. Inside it, a goal worktree is readable and writable
 # only within the session's current project; <repo>/main is a read-only
 # reference in any project.
 check_path() {
@@ -72,17 +72,17 @@ check_path() {
 
   # Path at or above the worktree level (e.g. listing code/<repo>/).
   if [ -z "$repo" ] || [ -z "$wt" ]; then
-    [ "$mode" = "write" ] && deny "cannot write at $abs — writes must target files inside a task worktree of your project."
+    [ "$mode" = "write" ] && deny "cannot write at $abs — writes must target files inside a goal worktree of your project."
     return 0
   fi
 
   # main is a read-only reference checkout, in any project.
   if [ "$wt" = "main" ]; then
-    [ "$mode" = "write" ] && deny "code/$repo/main is a read-only reference. Run bin/wt-new $repo <task> to make changes in a task worktree."
+    [ "$mode" = "write" ] && deny "code/$repo/main is a read-only reference. Run bin/wt-new $repo <goal> to make changes in a goal worktree."
     return 0
   fi
 
-  # A task worktree: readable and writable only within the current project.
+  # A goal worktree: readable and writable only within the current project.
   if [ -n "$CUR_PROJ" ] && [ "$proj" = "$CUR_PROJ" ]; then
     return 0
   fi

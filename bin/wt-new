@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
-# wt-new — create a task worktree and its handoff file.
+# wt-new — create a goal worktree and its goal file.
 #
-# Usage: wt-new <repo> <task-slug> [--project <slug>]
+# Usage: wt-new <repo> <goal-slug> [--project <slug>]
 #   Run from anywhere inside a project directory, or pass --project.
-#   Creates projects/<slug>/code/<repo>/<task-slug> on branch <task-slug>,
+#   Creates projects/<slug>/code/<repo>/<goal-slug> on branch <goal-slug>,
 #   copies untracked .env* files from main, and scaffolds
-#   handoffs/<task-slug>.md if missing and binds it to the worktree.
+#   goals/<goal-slug>.md with bin/goal-new if missing, and adds the worktree
+#   to the goal file's worktrees: list. A goal may have worktrees in several repos.
 set -euo pipefail
 
 CC_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
-usage() { echo "usage: wt-new <repo> <task-slug> [--project <slug>]" >&2; exit 1; }
+usage() { echo "usage: wt-new <repo> <goal-slug> [--project <slug>]" >&2; exit 1; }
 
-REPO="${1:-}"; TASK="${2:-}"; shift 2 2>/dev/null || usage
+REPO="${1:-}"; GOAL="${2:-}"; shift 2 2>/dev/null || usage
 PROJECT=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -20,7 +21,10 @@ while [ $# -gt 0 ]; do
     *) usage ;;
   esac
 done
-[ -z "$REPO" ] || [ -z "$TASK" ] && usage
+[ -z "$REPO" ] || [ -z "$GOAL" ] && usage
+# bin/goal-new writes the goal file and refuses other slugs; check first, so a
+# refused slug leaves no worktree or branch behind.
+[[ "$GOAL" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "error: goal slug must be letters, digits, '.', '_', or '-', and start with a letter or digit: $GOAL" >&2; exit 1; }
 
 # Locate the project root: --project flag, or walk up from cwd to PROJECT.md.
 if [ -n "$PROJECT" ]; then
@@ -41,7 +45,30 @@ if [ ! -d "$MAIN" ]; then
   exit 1
 fi
 
-WT="$PROJ_DIR/code/$REPO/$TASK"
+# The goal file's frontmatter lines, and the items of its worktrees: list.
+frontmatter() { awk 'NR == 1 && $0 != "---" {exit} /^---$/ {f++; next} f == 1 {print} f > 1 {exit}' "$1"; }
+listed() {
+  frontmatter "$1" | awk '
+    BEGIN { q = sprintf("%c", 39) }
+    /^worktrees:/ { inlist = 1; next }
+    inlist && /^[[:space:]]+-/ {
+      sub(/^[[:space:]]+-[[:space:]]*/, ""); sub(/[[:space:]]+$/, "")
+      c = substr($0, 1, 1)
+      if ((c == "\"" || c == q) && substr($0, length($0)) == c) $0 = substr($0, 2, length($0) - 2)
+      print; next
+    }
+    { inlist = 0 }'
+}
+
+# A goal file with the old single key worktree: is migrated first, so the
+# binding never mixes the two forms. Check before anything is created.
+GOAL_FILE="$PROJ_DIR/goals/$GOAL.md"
+if [ -f "$GOAL_FILE" ] && frontmatter "$GOAL_FILE" | grep '^worktree:' >/dev/null; then
+  echo "error: $GOAL_FILE uses the old key worktree:; run bin/migrate-goals, then re-run wt-new" >&2
+  exit 1
+fi
+
+WT="$PROJ_DIR/code/$REPO/$GOAL"
 [ -e "$WT" ] && { echo "error: $WT already exists" >&2; exit 1; }
 
 DEFAULT_BRANCH="$(git -C "$MAIN" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||' || true)"
@@ -52,17 +79,17 @@ DEFAULT_BRANCH="${DEFAULT_BRANCH:-main}"
 git -C "$MAIN" config maintenance.auto false
 git -C "$MAIN" fetch origin --quiet 2>/dev/null || echo "warn: fetch failed; branching from local $DEFAULT_BRANCH" >&2
 
-if git -C "$MAIN" show-ref --verify --quiet "refs/heads/$TASK"; then
-  git -C "$MAIN" worktree add "$WT" "$TASK"
-elif git -C "$MAIN" show-ref --verify --quiet "refs/remotes/origin/$TASK"; then
-  git -C "$MAIN" worktree add --track -b "$TASK" "$WT" "origin/$TASK"
+if git -C "$MAIN" show-ref --verify --quiet "refs/heads/$GOAL"; then
+  git -C "$MAIN" worktree add "$WT" "$GOAL"
+elif git -C "$MAIN" show-ref --verify --quiet "refs/remotes/origin/$GOAL"; then
+  git -C "$MAIN" worktree add --track -b "$GOAL" "$WT" "origin/$GOAL"
 elif git -C "$MAIN" show-ref --verify --quiet "refs/remotes/origin/$DEFAULT_BRANCH"; then
   # --no-track: an inherited origin/<default> upstream makes `git push`
   # fail under push.default=simple; with no upstream the first push can
   # target the same-name branch (push.autoSetupRemote).
-  git -C "$MAIN" worktree add --no-track -b "$TASK" "$WT" "origin/$DEFAULT_BRANCH"
+  git -C "$MAIN" worktree add --no-track -b "$GOAL" "$WT" "origin/$DEFAULT_BRANCH"
 else
-  git -C "$MAIN" worktree add -b "$TASK" "$WT" "$DEFAULT_BRANCH"
+  git -C "$MAIN" worktree add -b "$GOAL" "$WT" "$DEFAULT_BRANCH"
 fi
 
 # Untracked env files don't travel with worktrees; copy them from main.
@@ -70,45 +97,46 @@ for f in "$MAIN"/.env "$MAIN"/.env.*; do
   [ -f "$f" ] && cp "$f" "$WT/$(basename "$f")" && echo "copied $(basename "$f")"
 done
 
-HANDOFF="$PROJ_DIR/handoffs/$TASK.md"
-if [ ! -f "$HANDOFF" ]; then
-  mkdir -p "$PROJ_DIR/handoffs"
-  sed -e "s|{{TASK_SLUG}}|$TASK|g" \
-      -e "s|{{PROJECT_SLUG}}|$SLUG|g" \
-      -e "s|{{DATE}}|$(date +%F)|g" \
-      "$CC_ROOT/templates/handoff.md" >"$HANDOFF"
-  echo "created handoff: $HANDOFF"
+if [ ! -f "$GOAL_FILE" ]; then
+  "$CC_ROOT/bin/goal-new" "$GOAL" --project "$SLUG" >/dev/null
+  echo "created goal file: $GOAL_FILE"
 fi
 
-# Bind the handoff to this worktree. No worktree: key (or the legacy
-# `worktree: none`) means unbound; a handoff bound elsewhere is never
-# clobbered.
-WT_REL="code/$REPO/$TASK"
-if [ "$(head -1 "$HANDOFF")" != "---" ]; then
-  echo "warn: $HANDOFF has no frontmatter; handoff not bound" >&2
+# Bind the goal file to this worktree: append it to the frontmatter list
+# worktrees:, and create the list (with repo: and branch:) when there is none.
+WT_REL="code/$REPO/$GOAL"
+if [ "$(head -1 "$GOAL_FILE")" != "---" ]; then
+  echo "warn: $GOAL_FILE has no frontmatter; goal file not bound" >&2
+elif listed "$GOAL_FILE" | grep -xF "$WT_REL" >/dev/null; then
+  :  # already bound to this worktree
 else
-  bound="$(awk '/^---$/{f++; next} f>1{exit}
-    f==1 && sub(/^worktree:[[:space:]]*/, ""){print; exit}' "$HANDOFF")"
-  if [ "$bound" = "$WT_REL" ]; then
-    :  # already bound to this worktree
-  elif [ -n "$bound" ] && [ "$bound" != "none" ]; then
-    echo "warn: $HANDOFF is bound to '$bound'; handoff not rebound" >&2
-  else
-    awk -v repo="$REPO" -v branch="$TASK" -v wt="$WT_REL" '
-      /^---$/ {f++}
-      f==1 && /^(repo|branch|worktree):/ {next}
-      {print}
-      f==1 && /^project:/ {
+  haslist=0
+  frontmatter "$GOAL_FILE" | grep '^worktrees:' >/dev/null && haslist=1
+  if awk -v repo="$REPO" -v branch="$GOAL" -v wt="$WT_REL" -v haslist="$haslist" '
+      /^---$/ {
+        f++
+        if (f == 2 && inlist) { print "  - " wt; inlist = 0; added = 1 }
+        print; next
+      }
+      f == 1 && haslist && /^worktrees:/ { print "worktrees:"; inlist = 1; next }
+      f == 1 && inlist && /^[[:space:]]+-/ { print; next }
+      f == 1 && inlist { print "  - " wt; inlist = 0; added = 1 }
+      f == 1 && !haslist && /^(repo|branch):/ { next }
+      { print }
+      f == 1 && !haslist && /^project:/ {
         print "repo: " repo
         print "branch: " branch
-        print "worktree: " wt
+        print "worktrees:"
+        print "  - " wt
+        added = 1
       }
-    ' "$HANDOFF" >"$HANDOFF.tmp" && mv "$HANDOFF.tmp" "$HANDOFF"
-    if grep -q "^worktree: $WT_REL\$" "$HANDOFF"; then
-      echo "bound handoff: $HANDOFF"
-    else
-      echo "warn: could not bind $HANDOFF (no project: line)" >&2
-    fi
+      END { exit added ? 0 : 3 }
+    ' "$GOAL_FILE" >"$GOAL_FILE.tmp"; then
+    mv "$GOAL_FILE.tmp" "$GOAL_FILE"
+    echo "bound goal file: $GOAL_FILE"
+  else
+    rm -f "$GOAL_FILE.tmp"
+    echo "warn: could not bind $GOAL_FILE (no project: line)" >&2
   fi
 fi
 

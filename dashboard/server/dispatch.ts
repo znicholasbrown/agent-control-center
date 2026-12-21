@@ -9,14 +9,19 @@ import { isDir, iso, mtime, now, parseTime, ValueError } from "./util.ts";
 
 export interface DispatchMeta {
   dispatch_id: string; agent: string; model: string | null; cwd: string;
-  // project/task. Missing on a dispatch that belongs to a chat only.
-  task?: string;
+  // project/goal. Missing on a dispatch that belongs to a chat only.
+  goal?: string;
   chat_id?: string;
   session_id: string | null; created_at: string;
   // True: the turns of this dispatch get no notes about other sessions. Missing means false.
   // The `isolated` file holds this switch; only old folders have it in meta.json.
   // Views and the status page report the result of isIsolated here.
   isolated?: boolean;
+  // Set when the chat adopted a session that started in a terminal (acc chat adopt):
+  // the session exists already, so the first turn of the chat resumes it.
+  adopted_at?: string;
+  // The harness transcript of that session, for its earlier turns (chat-transcript.ts).
+  transcript_path?: string;
   // The model of the newest turn, as the harness reports it while the turn runs.
   // `at` is the time of that turn's user item. turn_end records it for good.
   turn_model?: { at: string; model: string };
@@ -24,6 +29,8 @@ export interface DispatchMeta {
 export interface Lock { pid: number; started: string; at: string }
 export interface DispatchView {
   id: string; meta: DispatchMeta; running: boolean; failed: boolean; stale: boolean; last_at: string; tokens: Tokens;
+  /** Finished turns: one turn_end or stopped item each. */
+  turns: number;
 }
 
 export const STALE_TURN_ERROR = "The turn stopped without finishing";
@@ -311,6 +318,7 @@ export function viewDispatch(root: string, id: string): DispatchView | null {
     stale: state === "stale",
     last_at: iso(Math.max(...times, 0)) as string,
     tokens,
+    turns: items.filter((i) => i.type === "turn_end" || i.type === "stopped").length,
   };
 }
 
@@ -327,11 +335,11 @@ export function listDispatches(root: string): DispatchView[] {
   return newestFirst(dispatchIds(root).map((id) => viewDispatch(root, id)).filter((v): v is DispatchView => v !== null));
 }
 
-/** The dispatches of one task, newest activity first. Reads only meta.json of the other tasks' dispatches. */
-export function taskDispatches(root: string, task: string): DispatchView[] {
-  if (!task) return [];
+/** The dispatches of one goal, newest activity first. Reads only meta.json of the other goals' dispatches. */
+export function goalDispatches(root: string, goal: string): DispatchView[] {
+  if (!goal) return [];
   return newestFirst(dispatchIds(root)
-    .filter((id) => readMeta(root, id)?.task === task)
+    .filter((id) => readMeta(root, id)?.goal === goal)
     .map((id) => viewDispatch(root, id))
     .filter((v): v is DispatchView => v !== null));
 }

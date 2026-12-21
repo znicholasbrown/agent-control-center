@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# wt-prune — remove finished task worktrees.
+# wt-prune — remove finished goal worktrees.
 #
 # Usage: wt-prune [--apply] [--force] [--project <slug>]
 #   Default is a dry run: lists candidates and what blocks them.

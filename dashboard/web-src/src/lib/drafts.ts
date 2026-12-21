@@ -1,10 +1,9 @@
 // Drafts kept in this browser's localStorage under acc.draft.<key>: the
 // message box of each chat (key: the chat id, or "new" for the New chat
-// screen) and the project and tasks of the New chat screen ("new-setup").
-// `drafts` holds every stored draft, so other parts of the page (the
-// sidebar's Draft row) update when one changes. It follows other tabs
-// through the storage event.
-import { computed, ref } from "vue"
+// screen) and the project and goals of the New chat screen ("new-setup").
+// `drafts` holds every stored draft, so the page updates when one changes.
+// It follows other tabs through the storage event.
+import { ref } from "vue"
 
 const PREFIX = "acc.draft."
 
@@ -44,16 +43,5 @@ export function writeDraft(key: string, value: unknown) {
   drafts.value = next
 }
 
-/** The New chat screen's project and attached tasks. */
-export interface NewChatSetup { project: string; tasks: string[] }
-
-/** The New chat draft for the sidebar: its first line and its project. Null when the New chat box is empty. */
-export const newChatDraft = computed(() => {
-  const d = drafts.value.new as { text?: unknown } | undefined
-  if (!d || typeof d.text !== "string") return null
-  const s = drafts.value["new-setup"] as Partial<NewChatSetup> | undefined
-  return {
-    title: d.text.split("\n").find((l) => l.trim())?.trim() ?? "",
-    project: typeof s?.project === "string" ? s.project : null,
-  }
-})
+/** The New chat screen's project and attached goals. */
+export interface NewChatSetup { project: string; goals: string[] }
