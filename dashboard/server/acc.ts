@@ -8,10 +8,10 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  attachedTasks, type ChatEvent, type ChatMeta, createChat, deleteChat, listChats, migrateDispatches, pruneChats, readChat,
+  attachedGoals, type ChatEvent, type ChatMeta, createChat, deleteChat, listChats, migrateDispatches, pruneChats, readChat,
   updateChat,
 } from "./chat.ts";
-import { setTaskStatus } from "./actions.ts";
+import { setGoalStatus } from "./actions.ts";
 import { statusMain } from "./cli.ts";
 import {
   appendItems, chatDispatches, closeStale, createDispatch, type DispatchMeta, dispatchDir, lockState, pruneDispatches,
@@ -19,7 +19,7 @@ import {
   clearQueue, enqueueIfRunning, finishTurn,
 } from "./dispatch.ts";
 import type { ChatItem, Tokens } from "./dispatch-types.ts";
-import { chatPrompt, codexHooksTrusted, HARNESSES, taskPrompt } from "./harness.ts";
+import { chatPrompt, codexHooksTrusted, HARNESSES, goalPrompt } from "./harness.ts";
 import { Center } from "./scan.ts";
 import { sessionNote } from "./session-note.ts";
 import { iso, now, parseFrontmatter, ValueError } from "./util.ts";
@@ -60,7 +60,7 @@ async function sessionsMain(args: string[], root: string): Promise<number> {
     text = JSON.stringify(rows, null, 1) + "\n";
   } else {
     text = rows.map((s) => {
-      const where = s.task || (path.relative(root, s.cwd) || ".");
+      const where = s.goal || (path.relative(root, s.cwd) || ".");
       return [s.state.padEnd(9), String(s.agent).padEnd(7), String(s.id).slice(0, 8), where, s.resume ?? ""]
         .join("  ").trimEnd() + "\n";
     }).join("");
@@ -98,24 +98,24 @@ function spawnHarness(argv: string[], cwd: string, env: NodeJS.ProcessEnv): Prom
   });
 }
 
-const TASK_RE = /^([A-Za-z0-9_-][A-Za-z0-9._-]*)\/([A-Za-z0-9_-][A-Za-z0-9._-]*)$/;
+const GOAL_RE = /^([A-Za-z0-9_-][A-Za-z0-9._-]*)\/([A-Za-z0-9_-][A-Za-z0-9._-]*)$/;
 
-export interface ResolvedTask { project: string; task: string; handoff: string; cwd: string }
+export interface ResolvedGoal { project: string; goal: string; goalFile: string; cwd: string }
 
 /**
- * Find the handoff of <project>/<task> and the folder the agent works in: the
+ * Find the goal file of <project>/<goal> and the folder the agent works in: the
  * bound worktree when it exists inside the project, else the project folder.
- * Returns the error line when the target is not a task.
+ * Returns the error line when the target is not a goal.
  */
-export function resolveTask(root: string, target: string): ResolvedTask | string {
-  const m = TASK_RE.exec(target);
-  if (!m) return `acc: '${target}' is not <project>/<task>`;
-  const [, project, task] = m;
-  const rel = `projects/${project}/goals/${task}.md`;
-  const handoff = path.join(root, rel);
-  if (!fs.existsSync(handoff)) return `acc: no handoff ${rel}`;
+export function resolveGoal(root: string, target: string): ResolvedGoal | string {
+  const m = GOAL_RE.exec(target);
+  if (!m) return `acc: '${target}' is not <project>/<goal>`;
+  const [, project, goal] = m;
+  const rel = `projects/${project}/goals/${goal}.md`;
+  const goalFile = path.join(root, rel);
+  if (!fs.existsSync(goalFile)) return `acc: no goal file ${rel}`;
   const projectDir = path.join(root, "projects", project);
-  const wt = parseFrontmatter(fs.readFileSync(handoff, "utf8")).worktree;
+  const wt = parseFrontmatter(fs.readFileSync(goalFile, "utf8")).worktree;
   let cwd = projectDir;
   if (typeof wt === "string" && wt && wt !== "none") {
     try {
@@ -128,14 +128,14 @@ export function resolveTask(root: string, target: string): ResolvedTask | string
       // missing folder: use the project directory
     }
   }
-  return { project, task, handoff, cwd };
+  return { project, goal, goalFile, cwd };
 }
 
 const unknownAgent = (agent: string) =>
   `acc: unknown agent '${agent}' (known: ${Object.keys(HARNESSES).join(", ")})`;
 
 async function runMain(args: string[], root: string): Promise<number> {
-  const usage = "usage: acc run <project>/<task> [--agent claude|codex] [--model <model>] [--dry-run]";
+  const usage = "usage: acc run <project>/<goal> [--agent claude|codex] [--model <model>] [--dry-run]";
   let target: string | null = null;
   let agent = "claude";
   let model: string | null = null;
@@ -157,23 +157,23 @@ async function runMain(args: string[], root: string): Promise<number> {
       return 2;
     }
   }
-  if (!target || !TASK_RE.test(target)) {
+  if (!target || !GOAL_RE.test(target)) {
     process.stderr.write(`${usage}\n`);
     return 2;
   }
-  const t = resolveTask(root, target);
+  const t = resolveGoal(root, target);
   if (typeof t === "string") {
     process.stderr.write(`${t}\n`);
     return 2;
   }
-  const { project, task, handoff, cwd } = t;
+  const { project, goal, goalFile, cwd } = t;
   const harness = HARNESSES[agent];
   if (!harness) {
     process.stderr.write(`${unknownAgent(agent)}\n`);
     return 2;
   }
-  const argv = harness.start(taskPrompt(project, task, handoff), model);
-  const env = { ACC_GOAL: `${project}/${task}`, ACC_MODE: "interactive" };
+  const argv = harness.start(goalPrompt(project, goal, goalFile), model);
+  const env = { ACC_GOAL: `${project}/${goal}`, ACC_MODE: "interactive" };
   if (dry) {
     process.stdout.write(JSON.stringify({ cwd, argv, env }, null, 1) + "\n");
     return 0;
@@ -206,17 +206,17 @@ async function runMain(args: string[], root: string): Promise<number> {
 }
 
 // --- acc dispatch ----------------------------------------------------------
-// A dispatched task runs without a terminal: each message starts one turn of
+// A dispatched goal runs without a terminal: each message starts one turn of
 // the harness in a detached runner process (`acc dispatch --turn <id>`), which
 // writes the chat to .state/dispatch/<id>/. The status page runs these
 // commands and maps exit 2 with its stderr line to HTTP 409.
 
-const DISPATCH_USAGE = "usage: acc dispatch <project>/<task> [--agent claude|codex] [--model <model>] [--wait] [--] [<message>]"
+const DISPATCH_USAGE = "usage: acc dispatch <project>/<goal> [--agent claude|codex] [--model <model>] [--wait] [--] [<message>]"
   + " | --id <dispatch_id> [--model <model>] [--wait] [--] <message> | --stop <dispatch_id>"
   + " | --isolate <dispatch_id> on|off | --wait-idle <dispatch_id> [--timeout <seconds>]";
 const BUSY = "acc: a turn is already running for this dispatch";
 const CODEX_UNTRUSTED = "acc: Codex hooks are not trusted yet. Run /hooks in Codex once, then dispatch again.";
-const STARTED_FROM_HANDOFF = "Started from the handoff";
+const STARTED_FROM_GOAL_FILE = "Started from the goal file";
 // The message and model of the next turn, from startTurn to the runner.
 const TURN_FILE = "next-turn.json";
 const WAIT_IDLE_SECONDS = 300;
@@ -314,18 +314,18 @@ async function dispatchMain(args: string[], root: string): Promise<number> {
     // meta.model is null except in folders from before the model became per turn.
     return startTurn(root, id, positional[0], opts.model ?? meta.model, wait);
   }
-  if (positional.length < 1 || positional.length > 2 || !TASK_RE.test(positional[0])) return errorLine(DISPATCH_USAGE);
-  const t = resolveTask(root, positional[0]);
+  if (positional.length < 1 || positional.length > 2 || !GOAL_RE.test(positional[0])) return errorLine(DISPATCH_USAGE);
+  const t = resolveGoal(root, positional[0]);
   if (typeof t === "string") return errorLine(t);
   const agent = opts.agent ?? "claude";
   if (!HARNESSES[agent]) return errorLine(unknownAgent(agent));
   if (codexRefused(agent)) return errorLine(CODEX_UNTRUSTED);
-  // A task dispatch is a chat with that one task attached.
-  // With no message, the task slug names the chat, as it does for a migrated dispatch.
+  // A goal dispatch is a chat with that one goal attached.
+  // With no message, the goal slug names the chat, as it does for a migrated dispatch.
   const message = positional[1] ?? "";
-  const chat = createChat(root, t.project, titleFrom(message) ? NEW_CHAT_TITLE : t.task);
+  const chat = createChat(root, t.project, titleFrom(message) ? NEW_CHAT_TITLE : t.goal);
   updateChat(root, chat.chat_id, (m) => {
-    m.events.push({ type: "attach", task: `${t.project}/${t.task}`, by: actor(), at: stamp() });
+    m.events.push({ type: "attach", goal: `${t.project}/${t.goal}`, by: actor(), at: stamp() });
   });
   return sendChat(root, chat.chat_id, agent, message, opts.model ?? null, wait);
 }
@@ -449,9 +449,9 @@ function killGroup(pid: number, signal: NodeJS.Signals): boolean {
 const joinParts = (...parts: (string | null)[]) => parts.filter(Boolean).join("\n\n");
 
 /**
- * The note about the chat's other sessions and its task changes since this
- * session's last message, or null. The first turn gets no task changes: its
- * prompt lists the attached tasks.
+ * The note about the chat's other sessions and its goal changes since this
+ * session's last message, or null. The first turn gets no goal changes: its
+ * prompt lists the attached goals.
  */
 function buildNote(root: string, id: string, chat: ChatMeta | null): string | null {
   const self = viewDispatch(root, id);
@@ -466,42 +466,42 @@ function buildNote(root: string, id: string, chat: ChatMeta | null): string | nu
   let changes: ChatEvent[] = [];
   if (last?.type === "user" && typeof last.chat_events === "number") changes = chat.events.slice(last.chat_events);
   else if (last) changes = chat.events.filter((e) => e.at >= last.at);
-  const attachments = changes.map((e) => (e.type === "attach" ? { ...e, handoff: handoffPath(root, e.task) } : e));
+  const attachments = changes.map((e) => (e.type === "attach" ? { ...e, goalFile: goalPath(root, e.goal) } : e));
   return sessionNote(
     self, others, (d) => readItems(root, d), (d) => path.join(dispatchDir(root, d), "turns.jsonl"), attachments,
   );
 }
 
-/** The first prompt: the task prompt for a migrated session whose chat still has only its task, else the chat prompt. */
+/** The first prompt: the goal prompt for a migrated session whose chat still has only its goal, else the chat prompt. */
 function firstPrompt(root: string, meta: DispatchMeta, chat: ChatMeta | null): string | null {
-  const tasks = chat ? attachedTasks(chat).map((t) => t.task) : [];
-  const task = chat ? (tasks.length === 1 && tasks[0] === meta.task ? meta.task : null) : meta.task;
-  if (task) {
-    const [project, slug] = task.split("/");
-    return taskPrompt(project, slug, handoffPath(root, task));
+  const goals = chat ? attachedGoals(chat).map((t) => t.goal) : [];
+  const goal = chat ? (goals.length === 1 && goals[0] === meta.goal ? meta.goal : null) : meta.goal;
+  if (goal) {
+    const [project, slug] = goal.split("/");
+    return goalPrompt(project, slug, goalPath(root, goal));
   }
   if (!chat) return null;
   return chatPrompt({
     project: chat.project,
     projectDir: path.join(root, "projects", chat.project),
-    tasks: tasks.map((t) => ({ task: t, handoff: handoffPath(root, t) })),
+    goals: goals.map((t) => ({ goal: t, goalFile: goalPath(root, t) })),
   });
 }
 
 /**
- * The environment of a harness turn. ACC_GOAL is set only when the chat has exactly one task.
+ * The environment of a harness turn. ACC_GOAL is set only when the chat has exactly one goal.
  * <root>/bin goes first on PATH: the session runs in projects/<slug>/, and its prompt names
  * `acc` and `wt-new` without a folder.
  */
 function turnEnv(root: string, meta: DispatchMeta, chat: ChatMeta | null): NodeJS.ProcessEnv {
   // The runner inherits the caller's environment, which may be another agent's turn.
   const { ACC_GOAL: _t, ACC_CHAT: _c, ACC_AGENT: _a, ...env } = process.env;
-  const tasks = chat ? attachedTasks(chat).map((t) => t.task) : meta.task ? [meta.task] : [];
+  const goals = chat ? attachedGoals(chat).map((t) => t.goal) : meta.goal ? [meta.goal] : [];
   return {
     ...env, PATH: [path.join(root, "bin"), env.PATH].filter(Boolean).join(path.delimiter),
     ACC_MODE: "dispatched", ACC_AGENT: meta.agent,
     ...(chat ? { ACC_CHAT: chat.chat_id } : {}),
-    ...(tasks.length === 1 ? { ACC_GOAL: tasks[0] } : {}),
+    ...(goals.length === 1 ? { ACC_GOAL: goals[0] } : {}),
   };
 }
 
@@ -540,7 +540,7 @@ async function turnMain(root: string, id: string): Promise<number> {
       if (typeof next?.message === "string") message = next.message;
       if (typeof next?.model === "string" || next?.model === null) model = next.model;
     } catch {
-      // no turn file: the turn starts from the handoff with the dispatch's model
+      // no turn file: the turn starts from the goal file with the dispatch's model
     }
     fs.rmSync(turnFile, { force: true });
     try {
@@ -571,7 +571,7 @@ async function turnMain(root: string, id: string): Promise<number> {
           // A note is help for the agent, not a condition for the turn.
           process.stderr.write(`acc: cannot build the notes about other sessions: ${e?.message ?? e}\n`);
         }
-        const user: ChatItem = { type: "user", text: message || STARTED_FROM_HANDOFF, at: stamp(), model };
+        const user: ChatItem = { type: "user", text: message || STARTED_FROM_GOAL_FILE, at: stamp(), model };
         if (note) user.note = note;
         if (chat) user.chat_events = chat.events.length;
         appendItems(root, id, [user]);
@@ -585,7 +585,7 @@ async function turnMain(root: string, id: string): Promise<number> {
         let argv: string[];
         if (first) {
           const prompt = firstPrompt(root, meta, chat);
-          if (prompt === null) throw new Error(`acc: dispatch ${id} has no chat and no task`);
+          if (prompt === null) throw new Error(`acc: dispatch ${id} has no chat and no goal`);
           argv = harness.firstTurn(joinParts(prompt, note, message), model, id);
         } else {
           argv = harness.nextTurn(meta.session_id as string, joinParts(note, message), model);
@@ -707,11 +707,11 @@ async function turnMain(root: string, id: string): Promise<number> {
 
 // --- acc chat ----------------------------------------------------------------
 // A chat belongs to one project and has at most one dispatch per harness. Its
-// dispatches run in the project folder. Tasks attach to it and detach from it.
+// dispatches run in the project folder. Goals attach to it and detach from it.
 
-const CHAT_USAGE = "usage: acc chat new <project> [--task <task>]... [--title <title>]"
+const CHAT_USAGE = "usage: acc chat new <project> [--goal <goal>] [--title <title>]"
   + " | send <chat> --agent claude|codex [--model <model>] [--wait] -- <message>"
-  + " | attach [<chat>] <task> | detach [<chat>] <task> | rename <chat> <title> | rm <chat> | ls [<project>] [--json]";
+  + " | attach [<chat>] <goal> | detach [<chat>] <goal> | rename <chat> <title> | rm <chat> | ls [<project>] [--json]";
 const NEW_CHAT_TITLE = "New chat";
 const TITLE_MAX = 80;
 const SLUG_RE = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/;
@@ -722,18 +722,18 @@ function actor(): string {
   return agent && HARNESSES[agent] ? agent : "user";
 }
 
-const handoffPath = (root: string, task: string) => {
-  const [project, slug] = task.split("/");
+const goalPath = (root: string, goal: string) => {
+  const [project, slug] = goal.split("/");
   return path.join(root, "projects", project, "goals", `${slug}.md`);
 };
 
-/** Attaching a paused task to a chat restarts it: set its status to active. Other statuses stay. */
-function reactivate(root: string, task: string): void {
-  const f = handoffPath(root, task);
-  if (parseFrontmatter(fs.readFileSync(f, "utf8")).status === "paused") setTaskStatus(f, "active");
+/** Attaching a paused goal to a chat restarts it: set its status to active. Other statuses stay. */
+function reactivate(root: string, goal: string): void {
+  const f = goalPath(root, goal);
+  if (parseFrontmatter(fs.readFileSync(f, "utf8")).status === "paused") setGoalStatus(f, "active");
 }
 
-/** Give old task dispatches their chats. Returns the error line, or null. */
+/** Give old goal dispatches their chats. Returns the error line, or null. */
 function migrate(root: string): string | null {
   try {
     migrateDispatches(root);
@@ -743,14 +743,14 @@ function migrate(root: string): string | null {
   }
 }
 
-/** project/task for `task` or `project/task` in the chat's project, or the error line. */
-function chatTask(root: string, project: string, arg: string): string {
+/** project/goal for `goal` or `project/goal` in the chat's project, or the error line. */
+function chatGoal(root: string, project: string, arg: string): string {
   const full = arg.includes("/") ? arg : `${project}/${arg}`;
-  const m = TASK_RE.exec(full);
-  if (!m) return `acc: '${arg}' is not a task`;
-  if (m[1] !== project) return `acc: task ${full} is not in project ${project}`;
-  const t = resolveTask(root, full);
-  return typeof t === "string" ? t : `${t.project}/${t.task}`;
+  const m = GOAL_RE.exec(full);
+  if (!m) return `acc: '${arg}' is not a goal`;
+  if (m[1] !== project) return `acc: goal ${full} is not in project ${project}`;
+  const t = resolveGoal(root, full);
+  return typeof t === "string" ? t : `${t.project}/${t.goal}`;
 }
 
 /** The chat, or the error line. */
@@ -837,7 +837,7 @@ async function chatMain(args: string[], root: string): Promise<number> {
     if (tail || !a.startsWith("-")) positional.push(a);
     else if (a === "--") tail = true;
     else if (a === "--wait" || a === "--json") flags.add(a.slice(2));
-    else if (["--task", "--title", "--agent", "--model"].includes(a) && rest[i + 1] !== undefined) {
+    else if (["--goal", "--title", "--agent", "--model"].includes(a) && rest[i + 1] !== undefined) {
       (opts[a.slice(2)] ??= []).push(rest[++i]);
     } else return errorLine(CHAT_USAGE);
   }
@@ -848,25 +848,25 @@ async function chatMain(args: string[], root: string): Promise<number> {
   const one = (k: string) => opts[k]?.[0];
 
   if (sub === "new") {
-    if (extra(["task", "title"], ["task"]) || positional.length !== 1) return errorLine(CHAT_USAGE);
+    if (extra(["goal", "title"]) || positional.length !== 1) return errorLine(CHAT_USAGE);
     const project = positional[0];
     if (!SLUG_RE.test(project) || !fs.existsSync(path.join(root, "projects", project, "PROJECT.md"))) {
       return errorLine(`acc: no project ${project}`);
     }
-    const tasks: string[] = [];
-    for (const arg of opts.task ?? []) {
-      const t = chatTask(root, project, arg);
+    const goals: string[] = [];
+    for (const arg of opts.goal ?? []) {
+      const t = chatGoal(root, project, arg);
       if (t.startsWith("acc:")) return errorLine(t);
-      if (!tasks.includes(t)) tasks.push(t);
+      if (!goals.includes(t)) goals.push(t);
     }
     const title = one("title")?.trim() || NEW_CHAT_TITLE;
     const chat = createChat(root, project, title);
-    if (tasks.length) {
+    if (goals.length) {
       const by = actor();
       updateChat(root, chat.chat_id, (m) => {
-        for (const task of tasks) m.events.push({ type: "attach", task, by, at: stamp() });
+        for (const goal of goals) m.events.push({ type: "attach", goal, by, at: stamp() });
       });
-      for (const task of tasks) reactivate(root, task);
+      for (const goal of goals) reactivate(root, goal);
     }
     await writeOut(`${chat.chat_id}\n`);
     return 0;
@@ -891,26 +891,30 @@ async function chatMain(args: string[], root: string): Promise<number> {
     const chat = findChat(root, chatId);
     if (typeof chat === "string") return errorLine(chat);
     const arg = positional[positional.length - 1];
-    let task: string;
+    let goal: string;
     if (sub === "attach") {
-      task = chatTask(root, chat.project, arg);
-      if (task.startsWith("acc:")) return errorLine(task);
+      goal = chatGoal(root, chat.project, arg);
+      if (goal.startsWith("acc:")) return errorLine(goal);
     } else {
-      // A detach needs no handoff: the task may be gone.
-      task = arg.includes("/") ? arg : `${chat.project}/${arg}`;
+      // A detach needs no goal file: the goal may be gone.
+      goal = arg.includes("/") ? arg : `${chat.project}/${arg}`;
     }
-    const isAttached = (m: ChatMeta) => attachedTasks(m).some((t) => t.task === task);
+    const isAttached = (m: ChatMeta) => attachedGoals(m).some((t) => t.goal === goal);
     if (isAttached(chat) === (sub === "attach")) return 0;
     const by = actor();
     let wrote = false;
     updateChat(root, chat.chat_id, (m) => {
       // Check again under the guard: another command may have done it meanwhile.
       if (isAttached(m) !== (sub === "attach")) {
-        m.events.push({ type: sub, task, by, at: stamp() });
+        // A chat has one goal: an attach detaches the current one in the same write.
+        if (sub === "attach") {
+          for (const t of attachedGoals(m)) m.events.push({ type: "detach", goal: t.goal, by, at: stamp() });
+        }
+        m.events.push({ type: sub, goal, by, at: stamp() });
         wrote = true;
       }
     });
-    if (wrote && sub === "attach") reactivate(root, task);
+    if (wrote && sub === "attach") reactivate(root, goal);
     return 0;
   }
 
@@ -938,13 +942,13 @@ async function chatMain(args: string[], root: string): Promise<number> {
     const project = positional[0];
     const chats = listChats(root)
       .filter((c) => !project || c.project === project)
-      .map((c) => ({ ...c, tasks: attachedTasks(c).map((t) => t.task) }));
+      .map((c) => ({ ...c, goals: attachedGoals(c).map((t) => t.goal) }));
     if (flags.has("json")) {
       await writeOut(JSON.stringify(chats, null, 1) + "\n");
       return 0;
     }
     await writeOut(chats.map((c) =>
-      [c.chat_id, c.project, c.title, c.tasks.join(",")].join("  ").trimEnd() + "\n").join(""));
+      [c.chat_id, c.project, c.title, c.goals.join(",")].join("  ").trimEnd() + "\n").join(""));
     return 0;
   }
 
@@ -953,18 +957,18 @@ async function chatMain(args: string[], root: string): Promise<number> {
 
 export const COMMANDS: AccCommand[] = [
   { name: "help", summary: "List the commands", run: async (_a, _r) => { process.stdout.write(helpText()); return 0; } },
-  { name: "status", summary: "Show every task, worktree, session, and release", run: (a, r) => statusMain(["--root", r, ...a], "acc status") },
-  { name: "run", summary: "Start an agent on a task: run <project>/<task> [--agent claude|codex] [--model m] [--dry-run]", run: runMain },
+  { name: "status", summary: "Show every goal, worktree, session, and release", run: (a, r) => statusMain(["--root", r, ...a], "acc status") },
+  { name: "run", summary: "Start an agent on a goal: run <project>/<goal> [--agent claude|codex] [--model m] [--dry-run]", run: runMain },
   {
     name: "dispatch",
-    summary: "Run a task without a terminal: dispatch <project>/<task> [--agent a] [--model m] [message],"
+    summary: "Run a goal without a terminal: dispatch <project>/<goal> [--agent a] [--model m] [message],"
       + " --id <id> [--model m] <message>, --isolate <id> on|off, --wait-idle <id>",
     run: dispatchMain,
   },
   {
     name: "chat",
-    summary: "Work with chats: chat new <project> [--task t]..., send <chat> --agent a -- <message>,"
-      + " attach|detach [<chat>] <task>, rename <chat> <title>, rm <chat>, ls [<project>] [--json]",
+    summary: "Work with chats: chat new <project> [--goal g], send <chat> --agent a -- <message>,"
+      + " attach|detach [<chat>] <goal>, rename <chat> <title>, rm <chat>, ls [<project>] [--json]",
     run: chatMain,
   },
   { name: "sessions", summary: "List agent sessions that have not ended (--all, --json)", run: sessionsMain },
@@ -982,11 +986,11 @@ export const COMMANDS: AccCommand[] = [
     },
   },
   {
-    name: "task",
-    summary: "Create a task without a worktree: task new <task> [--project p] [--title t] [--goal g] [--ticket r]",
+    name: "goal",
+    summary: "Create a goal without a worktree: goal new <goal> [--project p] [--title t] [--description d] [--ticket r]",
     run: async (args, root) => {
       if (args[0] !== "new") {
-        process.stderr.write("usage: acc task new <task> [--project p] [--title t] [--goal g] [--ticket r]\n");
+        process.stderr.write("usage: acc goal new <goal> [--project p] [--title t] [--description d] [--ticket r]\n");
         return 2;
       }
       return runScript(root, "bin/goal-new", args.slice(1));
@@ -995,7 +999,7 @@ export const COMMANDS: AccCommand[] = [
   { name: "sync", summary: "Pull or push the control-center docs: sync pull|push", run: script("bin/sync.sh") },
   { name: "link", summary: "Wire this center into the agent CLIs", run: script("bin/link.sh") },
   { name: "bootstrap", summary: "Set up a new control center", run: script("bin/bootstrap.sh") },
-  { name: "branch-status", summary: "Report whether a task branch has merged", run: script("bin/branch-status") },
+  { name: "branch-status", summary: "Report whether a goal branch has merged", run: script("bin/branch-status") },
   { name: "icons", summary: "Manage custom project icons", run: script("bin/icons") },
 ];
 

@@ -482,7 +482,7 @@ export function githubSlug(remote: unknown): string | null {
 }
 
 // ---------------------------------------------------------------------------
-// frontmatter: the small YAML subset PROJECT.md and handoffs use
+// frontmatter: the small YAML subset PROJECT.md and goal files use
 
 function scalar(v: string): any {
   v = pyStrip(v.replace(/\s+#.*$/, ""));
@@ -566,7 +566,7 @@ export function firstLine(text: string): string {
 
 /**
  * The first paragraph, or the first list item with its continuation lines,
- * joined into one line. Handoffs wrap sentences across lines, so the first
+ * joined into one line. Goal files wrap sentences across lines, so the first
  * line alone often stops mid-sentence.
  */
 export function firstParagraph(text: string): string {

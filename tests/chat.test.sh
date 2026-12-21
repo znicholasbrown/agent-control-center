@@ -36,9 +36,9 @@ for agent in claude codex; do
 # An unset variable logs as __unset__, so that unset and empty differ.
 argv="\$(printf '%s\\0' "\$@" | jq -Rsc 'split("\\u0000")[:-1]')"
 jq -nc --arg name "$agent" --arg cwd "\$(pwd -P)" --arg mode "\${ACC_MODE-__unset__}" \\
-  --arg task "\${ACC_GOAL-__unset__}" --arg chat "\${ACC_CHAT-__unset__}" --arg agent "\${ACC_AGENT-__unset__}" \\
+  --arg goal "\${ACC_GOAL-__unset__}" --arg chat "\${ACC_CHAT-__unset__}" --arg agent "\${ACC_AGENT-__unset__}" \\
   --arg path0 "\${PATH%%:*}" --argjson argv "\$argv" \\
-  '{name: \$name, argv: \$argv, cwd: \$cwd, mode: \$mode, task: \$task, chat: \$chat, agent: \$agent, path0: \$path0}' >>"\$STUB_LOG"
+  '{name: \$name, argv: \$argv, cwd: \$cwd, mode: \$mode, goal: \$goal, chat: \$chat, agent: \$agent, path0: \$path0}' >>"\$STUB_LOG"
 case "$agent \$*" in
   claude*) fixture="$FIX/claude-turn.jsonl" ;;
   *" resume "*) fixture="$FIX/codex-resume.jsonl" ;;
@@ -72,9 +72,9 @@ unset ACC_CHAT ACC_AGENT ACC_GOAL
 DEMO="$(cd "$C/projects/demo" && pwd -P)"
 CD="$C/.state/chat"
 DD="$C/.state/dispatch"
-ATTACH_HELP='When this chat starts work on a task, attach it with `acc chat attach <task>`. Detach a finished one with `acc chat detach <task>`. For new work, create the task with `goal-new <task>`, and its worktree with `wt-new <repo> <task>` when you start to edit code, then attach the task.'
+ATTACH_HELP='When this chat starts work on a goal, attach it with `acc chat attach <goal>`. A chat has one goal: attaching a goal detaches the current one. Detach a finished one with `acc chat detach <goal>`. For new work, create the goal with `goal-new <goal>`, and its worktree with `wt-new <repo> <goal>` when you start to edit code, then attach the goal.'
 chat_prompt() {
-  printf 'You work in the control-center project demo, in %s.\nAttached tasks:\n' "$C/projects/demo"
+  printf 'You work in the control-center project demo, in %s.\nGoal:\n' "$C/projects/demo"
   for t in "$@"; do printf -- '- demo/%s: read %s first.\n' "$t" "$C/projects/demo/goals/$t.md"; done
   printf '%s' "$ATTACH_HELP"
 }
@@ -93,38 +93,40 @@ help="$("$ACC" help)"
 check "help lists chat" 'grep -qE "^  chat " <<<"$help"'
 
 # --- chat new -----------------------------------------------------------------------
-run chat new demo --task t1
+run chat new demo --goal t1
 chat="$out"
 check "chat new exits 0 and prints an id" '[ $rc = 0 ] && [[ "$chat" =~ ^[0-9a-f-]{36}$ ]]'
 check "chat new writes the chat meta" '[ -f "$CD/$chat/meta.json" ]'
 check "chat new: project, default title, one attach by user" \
-  '[ "$(jq -c "[.project, .title, [.events[] | [.type, .task, .by]]]" "$CD/$chat/meta.json")" = "[\"demo\",\"New chat\",[[\"attach\",\"demo/t1\",\"user\"]]]" ]'
+  '[ "$(jq -c "[.project, .title, [.events[] | [.type, .goal, .by]]]" "$CD/$chat/meta.json")" = "[\"demo\",\"New chat\",[[\"attach\",\"demo/t1\",\"user\"]]]" ]'
 
 before="$(nchats)"
-run chat new demo --task other/x
-check "chat new with a task of another project exits 2 with one line" '[ $rc = 2 ] && one_err'
-check "chat new with a task of another project writes nothing" '[ "$(nchats)" = "$before" ]'
-run chat new demo --task nope
-check "chat new with a task without a handoff exits 2" '[ $rc = 2 ] && one_err && [ "$(nchats)" = "$before" ]'
+run chat new demo --goal other/x
+check "chat new with a goal of another project exits 2 with one line" '[ $rc = 2 ] && one_err'
+check "chat new with a goal of another project writes nothing" '[ "$(nchats)" = "$before" ]'
+run chat new demo --goal nope
+check "chat new with a goal without a goal file exits 2" '[ $rc = 2 ] && one_err && [ "$(nchats)" = "$before" ]'
 run chat new nope
 check "chat new in an unknown project exits 2" '[ $rc = 2 ] && one_err && [ "$(nchats)" = "$before" ]'
-run chat new demo --task demo/t2 --task t3 --title "Two tasks"
+run chat new demo --goal demo/t2 --goal t3
+check "chat new with two goals exits 2 and writes nothing" '[ $rc = 2 ] && one_err && [ "$(nchats)" = "$before" ]'
+run chat new demo --goal demo/t2 --title "Second chat"
 two="$out"
-check "chat new takes several tasks and a title" \
-  '[ $rc = 0 ] && [ "$(jq -c "[.title, [.events[].task]]" "$CD/$two/meta.json")" = "[\"Two tasks\",[\"demo/t2\",\"demo/t3\"]]" ]'
+check "chat new takes a goal and a title" \
+  '[ $rc = 0 ] && [ "$(jq -c "[.title, [.events[].goal]]" "$CD/$two/meta.json")" = "[\"Second chat\",[\"demo/t2\"]]" ]'
 
 # --- chat send: the first Claude session -------------------------------------------------
 reset
 run chat send "$chat" --agent claude --wait -- $'Fix the login page\nand the tests'
 cl="$out"
 check "chat send exits 0 and prints a dispatch id" '[ $rc = 0 ] && [[ "$cl" =~ ^[0-9a-f-]{36}$ ]] && [ -d "$DD/$cl" ]'
-check "the dispatch names the chat and has no task" \
-  '[ "$(jq -c "[.chat_id, .agent, has(\"task\")]" "$DD/$cl/meta.json")" = "[\"$chat\",\"claude\",false]" ]'
+check "the dispatch names the chat and has no goal" \
+  '[ "$(jq -c "[.chat_id, .agent, has(\"goal\")]" "$DD/$cl/meta.json")" = "[\"$chat\",\"claude\",false]" ]'
 check "the dispatch cwd is the project folder" '[ "$(jq -r .cwd "$DD/$cl/meta.json")" = "$C/projects/demo" ]'
 check "the stub runs in projects/demo" '[ "$(jq -r .cwd "$STUB_LOG")" = "$DEMO" ]'
 check "env: ACC_MODE, ACC_CHAT, ACC_AGENT" '[ "$(jq -r "[.mode, .chat, .agent] | join(\",\")" "$STUB_LOG")" = "dispatched,$chat,claude" ]'
 check "env: PATH starts with the center's bin, so acc and wt-new run" '[ "$(jq -r .path0 "$STUB_LOG")" = "$C/bin" ]'
-check "env: ACC_GOAL is the one attached task" '[ "$(jq -r .task "$STUB_LOG")" = demo/t1 ]'
+check "env: ACC_GOAL is the one attached goal" '[ "$(jq -r .goal "$STUB_LOG")" = demo/t1 ]'
 want="$(chat_prompt t1)"$'\n\nFix the login page\nand the tests'
 check "the first prompt is the chat prompt, then the message" '[ "$(jq -r ".argv[-1]" "$STUB_LOG")" = "$want" ]'
 check "the title becomes the first message line" '[ "$(jq -r .title "$CD/$chat/meta.json")" = "Fix the login page" ]'
@@ -145,8 +147,8 @@ reset
 run chat send "$chat" --agent claude --wait -- three
 check "a second claude send reuses the Claude dispatch and resumes it" \
   '[ $rc = 0 ] && [ "$out" = "$cl" ] && [ "$(jq -c ".argv[1:3]" "$STUB_LOG")" = "[\"--resume\",\"$cl\"]" ]'
-check "a later turn does not repeat the tasks that the first prompt listed" \
-  '! grep -qF "Task changes since your last message:" <<<"$(last_user "$cl" note)"'
+check "a later turn does not repeat the goals that the first prompt listed" \
+  '! grep -qF "Goal changes since your last message:" <<<"$(last_user "$cl" note)"'
 check "the chat still has two dispatches" '[ "$(grep -l "\"chat_id\": \"$chat\"" "$DD"/*/meta.json | wc -l | tr -d " ")" = 2 ]'
 
 # --- attach and detach ----------------------------------------------------------------------
@@ -154,66 +156,68 @@ run chat attach t2
 check "attach without a chat and without ACC_CHAT exits 2" '[ $rc = 2 ] && one_err'
 ACC_CHAT="$chat" ACC_AGENT=claude run chat attach t2
 check "attach with ACC_CHAT exits 0" '[ $rc = 0 ]'
-check "the attach event records by claude" \
-  '[ "$(jq -c "[.events[-1] | .type, .task, .by]" "$CD/$chat/meta.json")" = "[\"attach\",\"demo/t2\",\"claude\"]" ]'
+check "the attach detaches the current goal, and both events record by claude" \
+  '[ "$(jq -c "[.events[-2:][] | [.type, .goal, .by]]" "$CD/$chat/meta.json")" = "[[\"detach\",\"demo/t1\",\"claude\"],[\"attach\",\"demo/t2\",\"claude\"]]" ]'
 n="$(jq ".events | length" "$CD/$chat/meta.json")"
 ACC_CHAT="$chat" run chat attach demo/t2
-check "attach of an attached task exits 0 and changes nothing" '[ $rc = 0 ] && [ "$(jq ".events | length" "$CD/$chat/meta.json")" = "$n" ]'
+check "attach of an attached goal exits 0 and changes nothing" '[ $rc = 0 ] && [ "$(jq ".events | length" "$CD/$chat/meta.json")" = "$n" ]'
 run chat attach "$chat" other/x
-check "attach of another project's task exits 2" '[ $rc = 2 ] && one_err && [ "$(jq ".events | length" "$CD/$chat/meta.json")" = "$n" ]'
+check "attach of another project's goal exits 2" '[ $rc = 2 ] && one_err && [ "$(jq ".events | length" "$CD/$chat/meta.json")" = "$n" ]'
 run chat attach "$chat" nope
-check "attach of a task without a handoff exits 2" '[ $rc = 2 ] && one_err'
+check "attach of a goal without a goal file exits 2" '[ $rc = 2 ] && one_err'
 
 reset
 run chat send "$chat" --agent codex --wait -- four
 note="$(last_user "$cx" note)"
 check "the next Codex note has the attach line" \
-  'grep -qxF -- "- Claude attached demo/t2. Handoff: $C/projects/demo/goals/t2.md" <<<"$note"'
-check "env: ACC_GOAL is unset with two tasks" '[ "$(jq -r .task "$STUB_LOG")" = __unset__ ]'
+  'grep -qxF -- "- Claude attached demo/t2. Goal file: $C/projects/demo/goals/t2.md" <<<"$note"'
+check "the next Codex note has the detach line of the replaced goal" 'grep -qxF -- "- Claude detached demo/t1." <<<"$note"'
+check "env: ACC_GOAL is the new goal" '[ "$(jq -r .goal "$STUB_LOG")" = demo/t2 ]'
 check "env: ACC_AGENT is codex" '[ "$(jq -r .agent "$STUB_LOG")" = codex ]'
 
 run chat detach "$chat" demo/t2
 check "detach exits 0 and records by user" \
-  '[ $rc = 0 ] && [ "$(jq -c "[.events[-1] | .type, .task, .by]" "$CD/$chat/meta.json")" = "[\"detach\",\"demo/t2\",\"user\"]" ]'
+  '[ $rc = 0 ] && [ "$(jq -c "[.events[-1] | .type, .goal, .by]" "$CD/$chat/meta.json")" = "[\"detach\",\"demo/t2\",\"user\"]" ]'
 n="$(jq ".events | length" "$CD/$chat/meta.json")"
 run chat detach "$chat" t2
-check "detach of a detached task exits 0 and changes nothing" '[ $rc = 0 ] && [ "$(jq ".events | length" "$CD/$chat/meta.json")" = "$n" ]'
+check "detach of a detached goal exits 0 and changes nothing" '[ $rc = 0 ] && [ "$(jq ".events | length" "$CD/$chat/meta.json")" = "$n" ]'
 reset
 run chat send "$chat" --agent codex --wait -- five
-check "env: ACC_GOAL is set again with one task" '[ "$(jq -r .task "$STUB_LOG")" = demo/t1 ]'
+check "env: ACC_GOAL is unset without a goal" '[ "$(jq -r .goal "$STUB_LOG")" = __unset__ ]'
 check "the next Codex note has the detach line" 'grep -qxF -- "- You detached demo/t2." <<<"$(last_user "$cx" note)"'
 
-# --- attaching a paused task makes it active --------------------------------------------------
+# --- attaching a paused goal makes it active --------------------------------------------------
 for t in p1 p2 p3; do printf -- '---\nstatus: paused\nupdated: 2026-01-01\n---\nBody\n' >"$C/projects/demo/goals/$t.md"; done
 printf -- '---\nstatus: done\n---\nBody\n' >"$C/projects/demo/goals/d1.md"
 status_of() { sed -n 's/^status: *//p' "$C/projects/demo/goals/$1.md"; }
 run chat attach "$chat" p1
-check "attach of a paused task sets it active" '[ $rc = 0 ] && [ "$(status_of p1)" = active ]'
-check "attach of a paused task updates its date" 'grep -qx "updated: $(date +%F)" "$C/projects/demo/goals/p1.md"'
-run chat new demo --task p2
-check "chat new with a paused task sets it active" '[ $rc = 0 ] && [ "$(status_of p2)" = active ]'
+check "attach of a paused goal sets it active" '[ $rc = 0 ] && [ "$(status_of p1)" = active ]'
+check "attach of a paused goal updates its date" 'grep -qx "updated: $(date +%F)" "$C/projects/demo/goals/p1.md"'
+run chat new demo --goal p2
+check "chat new with a paused goal sets it active" '[ $rc = 0 ] && [ "$(status_of p2)" = active ]'
 run chat rm "$out"
 run chat attach "$chat" d1
-check "attach of a done task leaves its status" '[ $rc = 0 ] && [ "$(status_of d1)" = done ]'
+check "attach of a done goal leaves its status" '[ $rc = 0 ] && [ "$(status_of d1)" = done ]'
 sum="$(cksum <"$C/projects/demo/goals/t1.md")"
 run chat attach "$chat" t3
-check "attach of an active task leaves its handoff unchanged" '[ $rc = 0 ] && [ "$(cksum <"$C/projects/demo/goals/t1.md")" = "$sum" ]'
+check "attach of an active goal leaves its goal file unchanged" '[ $rc = 0 ] && [ "$(cksum <"$C/projects/demo/goals/t1.md")" = "$sum" ]'
 run chat attach "$chat" p3
 run chat detach "$chat" p3
 printf -- '---\nstatus: paused\n---\nBody\n' >"$C/projects/demo/goals/p3.md"
 run chat attach "$chat" p3
-check "re-attach after a detach sets a paused task active again" '[ "$(status_of p3)" = active ]'
+check "re-attach after a detach sets a paused goal active again" '[ "$(status_of p3)" = active ]'
 printf -- '---\nstatus: paused\n---\nBody\n' >"$C/projects/demo/goals/p3.md"
 run chat attach "$chat" p3
-check "attach of an already attached task changes nothing" '[ $rc = 0 ] && [ "$(status_of p3)" = paused ]'
+check "attach of an already attached goal changes nothing" '[ $rc = 0 ] && [ "$(status_of p3)" = paused ]'
 for t in p1 d1 t3 p3; do run chat detach "$chat" "$t"; done
+run chat attach "$chat" t1
 
 # --- rename and ls --------------------------------------------------------------------------
 run chat rename "$chat" "Login work"
 check "rename exits 0 and sets the title" '[ $rc = 0 ] && [ "$(jq -r .title "$CD/$chat/meta.json")" = "Login work" ]'
 run chat ls demo --json
 check "ls demo --json lists both demo chats" '[ $rc = 0 ] && [ "$(jq -c "map(.chat_id) | sort" <<<"$out")" = "$(jq -nc --arg a "$chat" --arg b "$two" "[\$a, \$b] | sort")" ]'
-check "ls --json gives the attached tasks" '[ "$(jq -c ".[] | select(.chat_id == \"$chat\") | .tasks" <<<"$out")" = "[\"demo/t1\"]" ]'
+check "ls --json gives the attached goals" '[ "$(jq -c ".[] | select(.chat_id == \"$chat\") | .goals" <<<"$out")" = "[\"demo/t1\"]" ]'
 run chat ls other --json
 check "ls of another project lists no chat" '[ $rc = 0 ] && [ "$out" = "[]" ]'
 run chat ls
@@ -222,12 +226,12 @@ check "ls prints one line per chat with its title" '[ $rc = 0 ] && grep -q "$cha
 # --- title rules ------------------------------------------------------------------------------
 run chat new demo
 blank="$out"
-check "chat new without tasks has no events" '[ $rc = 0 ] && [ "$(jq -c .events "$CD/$blank/meta.json")" = "[]" ]'
+check "chat new without goals has no events" '[ $rc = 0 ] && [ "$(jq -c .events "$CD/$blank/meta.json")" = "[]" ]'
 long="$(printf 'a%.0s' $(seq 1 100))"
 run chat send "$blank" --agent claude -- "$long"
 check "the title is cut to 80 characters" '[ $rc = 0 ] && [ "$(jq -r ".title | length" "$CD/$blank/meta.json")" = 80 ]'
 "$ACC" dispatch --wait-idle "$out" >/dev/null 2>&1
-check "a chat without tasks says so in the first prompt" 'grep -qF "No task is attached yet." <<<"$(jq -r ".argv[-1]" "$STUB_LOG")"'
+check "a chat without goals says so in the first prompt" 'grep -qF "No goal is attached yet." <<<"$(jq -r ".argv[-1]" "$STUB_LOG")"'
 
 # --- busy and errors ------------------------------------------------------------------------
 reset
@@ -242,7 +246,7 @@ check "a second send joins the queue" '[ $rc = 0 ] && [ "$(wc -l <"$DD/$busy/que
 check "the queued messages run as one next turn, with the newest model" \
   '[ "$(jq -sc "[.[] | select(.type == \"user\") | [.text, .model]]" "$DD/$busy/turns.jsonl")" = "[[\"one\",null],[\"again\\n\\nthird\",\"opus\"]]" ]'
 check "the queue is empty after it ran" '[ ! -e "$DD/$busy/queue.jsonl" ] && [ ! -e "$DD/$busy/turn.lock" ]'
-check "env: ACC_GOAL is unset for a chat with two tasks" '[ "$(tail -1 "$STUB_LOG" | jq -r .task)" = __unset__ ]'
+check "env: ACC_GOAL is the goal of the chat" '[ "$(tail -1 "$STUB_LOG" | jq -r .goal)" = demo/t2 ]'
 STUB_SLEEP=3 run chat send "$two" --agent claude -- four
 run chat send "$two" --agent claude -- five
 run dispatch --stop "$busy"
@@ -259,36 +263,36 @@ check "send without a message exits 2 with usage" '[ $rc = 2 ] && one_err && gre
 run chat frob
 check "an unknown subcommand exits 2 with usage" '[ $rc = 2 ] && one_err && grep -q "^usage: acc chat" "$TMP/err"'
 
-# --- acc dispatch makes a one-task chat -------------------------------------------------------
+# --- acc dispatch makes a one-goal chat -------------------------------------------------------
 reset
 run dispatch demo/t3 --wait hi
 d="$out"
 dchat="$(jq -r .chat_id "$DD/$d/meta.json")"
-check "acc dispatch creates a one-task chat" \
-  '[ $rc = 0 ] && [ "$(jq -c "[.project, [.events[].task]]" "$CD/$dchat/meta.json")" = "[\"demo\",[\"demo/t3\"]]" ]'
+check "acc dispatch creates a one-goal chat" \
+  '[ $rc = 0 ] && [ "$(jq -c "[.project, [.events[].goal]]" "$CD/$dchat/meta.json")" = "[\"demo\",[\"demo/t3\"]]" ]'
 check "acc dispatch runs in the project folder" '[ "$(jq -r .cwd "$STUB_LOG")" = "$DEMO" ]'
 check "acc dispatch with a message: the title is its first line" '[ "$(jq -r .title "$CD/$dchat/meta.json")" = hi ]'
 run dispatch demo/t2 --wait
-check "acc dispatch with no message: the title is the task slug" \
+check "acc dispatch with no message: the title is the goal slug" \
   '[ $rc = 0 ] && [ "$(jq -r .title "$CD/$(jq -r .chat_id "$DD/$out/meta.json")/meta.json")" = t2 ]'
 
 # --- migration ----------------------------------------------------------------------------------
 old=11111111-1111-1111-1111-111111111111
 mkdir -p "$DD/$old"
 jq -n --arg id "$old" --arg cwd "$C/projects/demo" \
-  '{dispatch_id: $id, agent: "claude", model: null, task: "demo/t1", cwd: $cwd, session_id: $id, created_at: "2026-01-01T00:00:00Z"}' \
+  '{dispatch_id: $id, agent: "claude", model: null, goal: "demo/t1", cwd: $cwd, session_id: $id, created_at: "2026-01-01T00:00:00Z"}' \
   >"$DD/$old/meta.json"
 run chat ls --json
-check "acc chat migrates an old dispatch into a one-task chat" \
-  '[ "$(jq -r .chat_id "$DD/$old/meta.json")" != null ] && [ "$(jq -c "[.[] | select(.chat_id == \"$(jq -r .chat_id "$DD/$old/meta.json")\") | .tasks]" <<<"$out")" = "[[\"demo/t1\"]]" ]'
+check "acc chat migrates an old dispatch into a one-goal chat" \
+  '[ "$(jq -r .chat_id "$DD/$old/meta.json")" != null ] && [ "$(jq -c "[.[] | select(.chat_id == \"$(jq -r .chat_id "$DD/$old/meta.json")\") | .goals]" <<<"$out")" = "[[\"demo/t1\"]]" ]'
 reset
 run dispatch --id "$old" --wait -- go
-check "a migrated dispatch keeps its first prompt: the task prompt" \
-  '[ $rc = 0 ] && [ "$(jq -r ".argv[-1]" "$STUB_LOG")" = "Continue the control-center task demo/t1. Read $C/projects/demo/goals/t1.md first, then work from its Next steps."$'"'"'\n\ngo'"'"' ]'
+check "a migrated dispatch keeps its first prompt: the goal prompt" \
+  '[ $rc = 0 ] && [ "$(jq -r ".argv[-1]" "$STUB_LOG")" = "Continue the control-center goal demo/t1. Read $C/projects/demo/goals/t1.md first, then work from its Next steps."$'"'"'\n\ngo'"'"' ]'
 
 
 # --- chat rm ----------------------------------------------------------------------------------
-run chat new demo --task t1
+run chat new demo --goal t1
 gone="$out"
 reset
 STUB_SLEEP=3 run chat send "$gone" --agent claude -- one
@@ -329,7 +333,7 @@ old_chat() { # <id> <created_at> [events json]
     '{chat_id: $id, project: "demo", title: "Old", created_at: $at, events: $ev}' >"$CD/$1/meta.json"
 }
 empty_old=22222222-2222-2222-2222-222222222222
-old_chat "$empty_old" 2020-01-01T00:00:00Z '[{"type":"attach","task":"demo/t1","by":"user","at":"2020-01-02T00:00:00Z"}]'
+old_chat "$empty_old" 2020-01-01T00:00:00Z '[{"type":"attach","goal":"demo/t1","by":"user","at":"2020-01-02T00:00:00Z"}]'
 with_disp=33333333-3333-3333-3333-333333333333
 old_chat "$with_disp" 2020-01-01T00:00:00Z
 wd=44444444-4444-4444-4444-444444444444
@@ -344,7 +348,7 @@ jq -n --arg id "$bd" --arg chat "$both_old" --arg cwd "$C/projects/demo" \
   '{dispatch_id: $id, agent: "claude", model: null, chat_id: $chat, cwd: $cwd, session_id: $id, created_at: "2020-01-01T00:00:00Z"}' >"$DD/$bd/meta.json"
 touch -t 202001010000 "$DD/$bd/meta.json"
 recent_event=77777777-7777-7777-7777-777777777777
-old_chat "$recent_event" 2020-01-01T00:00:00Z "[{\"type\":\"attach\",\"task\":\"demo/t1\",\"by\":\"user\",\"at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}]"
+old_chat "$recent_event" 2020-01-01T00:00:00Z "[{\"type\":\"attach\",\"goal\":\"demo/t1\",\"by\":\"user\",\"at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}]"
 run chat new demo
 recent_empty="$out"
 run chat send "$blank" --agent claude --wait -- prune

@@ -9,13 +9,13 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   appendItems, closeStale, createDispatch, dispatchDir, listDispatches, lockState, processStart, pruneDispatches,
-  readItems, readLock, readMeta, releaseLock, setIsolated, takeLock, taskDispatches, viewDispatch, writeLock, writeMeta,
+  readItems, readLock, readMeta, releaseLock, setIsolated, takeLock, goalDispatches, viewDispatch, writeLock, writeMeta,
 } from "../dashboard/server/dispatch.ts";
 import type { DispatchMeta, DispatchView } from "../dashboard/server/dispatch.ts";
 import type { ChatEvent } from "../dashboard/server/chat.ts";
 import type { ChatItem } from "../dashboard/server/dispatch-types.ts";
 import {
-  attachedTasks, chatDir, createChat, listChats, migrateDispatches, readChat, updateChat,
+  attachedGoals, chatDir, createChat, listChats, migrateDispatches, readChat, updateChat,
 } from "../dashboard/server/chat.ts";
 import {
   chatWorktrees, projectDocs, recentFiles, resolveProjectPath, searchFiles,
@@ -103,40 +103,40 @@ test("Python string helpers", () => {
   assert.deepEqual(pySplitLines(""), []);
 });
 
-test("classify a synthetic task", () => {
+test("classify a synthetic goal", () => {
   const center = new Center(ROOT);
   const project = { slug: "p", status: "active" };
   const recent = iso(Date.now() / 1000 - DAY);
-  const task = (over: object) => ({ status: "active", status_raw: "active", worktree_key: null, last_activity: recent, ...over });
+  const goal = (over: object) => ({ status: "active", status_raw: "active", worktree_key: null, last_activity: recent, ...over });
   const wt = (merge: object, extra: object = {}) => ({ id: "p/r/w", missing: false, merge, cleanup: { safe: true }, ...extra });
 
-  assert.deepEqual(center.classify(task({}), project, null, []), ["inflight", []]);
-  assert.deepEqual(center.classify(task({ status: "paused" }), project, null, []), ["paused", []]);
+  assert.deepEqual(center.classify(goal({}), project, null, []), ["inflight", []]);
+  assert.deepEqual(center.classify(goal({ status: "paused" }), project, null, []), ["paused", []]);
 
-  const [b1, r1] = center.classify(task({}), project, wt({ state: "merged", label: "Merged into main" }, { pr: { number: 7 } }), []);
+  const [b1, r1] = center.classify(goal({}), project, wt({ state: "merged", label: "Merged into main" }, { pr: { number: 7 } }), []);
   assert.equal(b1, "dangling");
   assert.deepEqual(r1, [{ code: "merged-not-done", text: "Merged into main (PR #7)" }]);
 
-  const [b2, r2] = center.classify(task({ status: "done" }), project, wt({ state: "merged" }), []);
+  const [b2, r2] = center.classify(goal({ status: "done" }), project, wt({ state: "merged" }), []);
   assert.equal(b2, "archived");
   assert.equal(r2[0].code, "done-worktree");
 
-  const [b3, r3] = center.classify(task({ status: "weird", status_raw: "weird" }), project, null, []);
+  const [b3, r3] = center.classify(goal({ status: "weird", status_raw: "weird" }), project, null, []);
   assert.equal(b3, "inflight");
   assert.equal(r3[0].code, "unknown-status");
 
   const old = iso(Date.now() / 1000 - 20 * DAY);
-  const [b4, r4] = center.classify(task({ last_activity: old }), project, null, []);
+  const [b4, r4] = center.classify(goal({ last_activity: old }), project, null, []);
   assert.equal(b4, "dangling");
   assert.deepEqual(r4, [{ code: "stale", text: "No activity for 20 days" }]);
 
-  const [b5, r5] = center.classify(task({ worktree_key: "code/r/gone" }), project, null, [{ state: "lost", id: "abcdef0123" }]);
+  const [b5, r5] = center.classify(goal({ worktree_key: "code/r/gone" }), project, null, [{ state: "lost", id: "abcdef0123" }]);
   assert.equal(b5, "dangling");
   assert.deepEqual(r5.map((r) => r.code), ["worktree-missing", "session-lost"]);
-  const [, r6] = center.classify(task({}), project, wt({}), [{ state: "lost", id: "abcdef0123" }]);
+  const [, r6] = center.classify(goal({}), project, wt({}), [{ state: "lost", id: "abcdef0123" }]);
   assert.deepEqual(r6, [{ code: "session-lost", text: "Session abcdef01 stopped without saving" }]);
 
-  assert.equal(center.classify(task({}), { slug: "p", status: "done" }, null, [])[0], "archived");
+  assert.equal(center.classify(goal({}), { slug: "p", status: "done" }, null, [])[0], "archived");
 });
 
 test("firstParagraph joins wrapped lines and stops at the next item", async () => {
@@ -383,11 +383,11 @@ test("createProject writes the docs, clones each repo, and pushes", async () => 
   }
 });
 
-test("createTask writes the handoff with bin/goal-new and pushes", async () => {
+test("createGoal writes the goal file with bin/goal-new and pushes", async () => {
   const fs = await import("node:fs");
   const os = await import("node:os");
-  const { createTask, validate } = await import("../dashboard/server/new-task.ts");
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "acc-task-"));
+  const { createGoal, validate } = await import("../dashboard/server/new-goal.ts");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "acc-goal-"));
   try {
     fs.mkdirSync(path.join(root, "projects", "demo"), { recursive: true });
     fs.writeFileSync(path.join(root, "projects", "demo", "PROJECT.md"), "---\nname: Demo\n---\n");
@@ -407,7 +407,7 @@ test("createTask writes the handoff with bin/goal-new and pushes", async () => {
     assert.doesNotThrow(() => validate(center, good));
 
     const steps: string[] = [];
-    const r = await createTask(center, { ...good, goal: "Users land on the home page.", ticket: "ENG-1" },
+    const r = await createGoal(center, { ...good, description: "Users land on the home page.", ticket: "ENG-1" },
       (step, st) => steps.push(`${step}:${st}`));
     assert.deepEqual(r, { id: "demo/fix-login", pushed: true, push_error: null });
     assert.deepEqual(steps, ["write:running", "write:done", "push:running", "push:done"]);
@@ -419,7 +419,7 @@ test("createTask writes the handoff with bin/goal-new and pushes", async () => {
 
     fs.writeFileSync(path.join(root, "bin", "sync.sh"), "#!/bin/sh\necho first\necho no network\nexit 1\n", { mode: 0o755 });
     const failed: string[] = [];
-    const r2 = await createTask(center, { ...good, slug: "second" }, (step, st) => failed.push(`${step}:${st}`));
+    const r2 = await createGoal(center, { ...good, slug: "second" }, (step, st) => failed.push(`${step}:${st}`));
     assert.equal(r2.pushed, false);
     assert.match(r2.push_error ?? "", /no network/);
     assert.deepEqual(failed, ["write:running", "write:done", "push:running", "push:blocked"]);
@@ -428,13 +428,13 @@ test("createTask writes the handoff with bin/goal-new and pushes", async () => {
   }
 });
 
-test("taskTitle takes the goal, else a heading that is not the slug, else the slug", async () => {
-  const { taskTitle } = await import("../dashboard/server/scan.ts");
+test("goalTitle takes the goal, else a heading that is not the slug, else the slug", async () => {
+  const { goalTitle } = await import("../dashboard/server/scan.ts");
   const doc = (heading: string, goal: string) => `---\nstatus: active\n---\n\n# ${heading}\n\n## Goal\n\n${goal}\n\n## Next steps\n\nx\n`;
-  assert.equal(taskTitle(doc("Fix login", "Users land on home."), "fix-login"), "Users land on home.");
-  assert.equal(taskTitle(doc("Fix login", "<!-- What this task is trying to achieve. -->"), "fix-login"), "Fix login");
-  assert.equal(taskTitle(doc("fix-login", ""), "fix-login"), "fix-login");
-  assert.equal(taskTitle("---\nstatus: active\n---\nBody\n", "fix-login"), "fix-login");
+  assert.equal(goalTitle(doc("Fix login", "Users land on home."), "fix-login"), "Users land on home.");
+  assert.equal(goalTitle(doc("Fix login", "<!-- What this goal is trying to achieve. -->"), "fix-login"), "Fix login");
+  assert.equal(goalTitle(doc("fix-login", ""), "fix-login"), "fix-login");
+  assert.equal(goalTitle("---\nstatus: active\n---\nBody\n", "fix-login"), "fix-login");
 });
 
 test("parseContext splits saved messages by speaker and keeps blank lines inside a message", async () => {
@@ -605,27 +605,26 @@ test("codex parser records paths and action on a file change", () => {
   ]);
 });
 
-const CHAT_TAIL = "When this chat starts work on a task, attach it with `acc chat attach <task>`."
-  + " Detach a finished one with `acc chat detach <task>`. For new work, create the task with `goal-new <task>`,"
-  + " and its worktree with `wt-new <repo> <task>` when you start to edit code, then attach the task.";
+const CHAT_TAIL = "When this chat starts work on a goal, attach it with `acc chat attach <goal>`."
+  + " A chat has one goal: attaching a goal detaches the current one. Detach a finished one with `acc chat detach <goal>`. For new work, create the goal with `goal-new <goal>`,"
+  + " and its worktree with `wt-new <repo> <goal>` when you start to edit code, then attach the goal.";
 
-test("chatPrompt with no tasks", () => {
-  assert.equal(chatPrompt({ project: "demo", projectDir: "projects/demo", tasks: [] }), [
+test("chatPrompt with no goals", () => {
+  assert.equal(chatPrompt({ project: "demo", projectDir: "projects/demo", goals: [] }), [
     "You work in the control-center project demo, in projects/demo.",
-    "No task is attached yet.",
+    "No goal is attached yet.",
     CHAT_TAIL,
   ].join("\n"));
 });
 
-test("chatPrompt with two tasks", () => {
+test("chatPrompt with a goal", () => {
   assert.equal(chatPrompt({
     project: "demo", projectDir: "projects/demo",
-    tasks: [{ task: "demo/a", handoff: "projects/demo/goals/a.md" }, { task: "demo/b", handoff: "projects/demo/goals/b.md" }],
+    goals: [{ goal: "demo/a", goalFile: "projects/demo/goals/a.md" }],
   }), [
     "You work in the control-center project demo, in projects/demo.",
-    "Attached tasks:",
+    "Goal:",
     "- demo/a: read projects/demo/goals/a.md first.",
-    "- demo/b: read projects/demo/goals/b.md first.",
     CHAT_TAIL,
   ].join("\n"));
 });
@@ -641,7 +640,7 @@ const ID_A = "11111111-1111-4111-8111-111111111111";
 const ID_B = "22222222-2222-4222-8222-222222222222";
 
 function metaFor(id: string, created_at = "2026-12-14T10:00:00+00:00"): DispatchMeta {
-  return { dispatch_id: id, agent: "claude", model: null, task: "p/t", cwd: "/x", session_id: null, created_at };
+  return { dispatch_id: id, agent: "claude", model: null, goal: "p/t", cwd: "/x", session_id: null, created_at };
 }
 
 function withStore(fn: (root: string) => void) {
@@ -945,17 +944,17 @@ test("closeStale leaves a live lock alone, and an old guard from a dead holder i
   });
 });
 
-test("taskDispatches views only the dispatches of the task, newest activity first", () => {
+test("goalDispatches views only the dispatches of the goal, newest activity first", () => {
   withStore((root) => {
     const ID_D = "44444444-4444-4444-8444-444444444444";
     createDispatch(root, metaFor(ID_A));
     createDispatch(root, metaFor(ID_B));
-    createDispatch(root, { ...metaFor(ID_D), task: "p/other" });
+    createDispatch(root, { ...metaFor(ID_D), goal: "p/other" });
     appendItems(root, ID_B, [{ type: "user", text: "m", at: "2026-12-15T10:00:00+00:00" }]);
     const old = new Date(Date.now() - 60000);
     fs.utimesSync(path.join(dispatchDir(root, ID_A), "meta.json"), old, old);
     appendItems(root, ID_D, [{ type: "user", text: "m", at: "2026-12-15T10:00:00+00:00" }]);
-    const want = listDispatches(root).filter((v) => v.meta.task === "p/t").map((v) => v.id);
+    const want = listDispatches(root).filter((v) => v.meta.goal === "p/t").map((v) => v.id);
     const reads: string[] = [];
     const orig = fs.readFileSync;
     (fs as any).readFileSync = (f: any, ...rest: any[]) => {
@@ -964,14 +963,14 @@ test("taskDispatches views only the dispatches of the task, newest activity firs
     };
     let got: DispatchView[];
     try {
-      got = taskDispatches(root, "p/t");
+      got = goalDispatches(root, "p/t");
     } finally {
       (fs as any).readFileSync = orig;
     }
     assert.deepEqual(got.map((v) => v.id), want);
     assert.equal(want.length, 2);
     assert.equal(reads.some((f) => f.includes(ID_D) && !f.endsWith("meta.json")), false);
-    assert.deepEqual(taskDispatches(root, "p/none"), []);
+    assert.deepEqual(goalDispatches(root, "p/none"), []);
   });
 });
 
@@ -984,7 +983,7 @@ test("setIsolated keeps isolation in its own file, and meta.json is not written"
     assert.equal(fs.existsSync(path.join(dispatchDir(root, ID_A), "isolated")), true);
     assert.equal(fs.readFileSync(metaFile, "utf8"), before);
     assert.equal(viewDispatch(root, ID_A)?.meta.isolated, true);
-    assert.equal(taskDispatches(root, "p/t")[0].meta.isolated, true);
+    assert.equal(goalDispatches(root, "p/t")[0].meta.isolated, true);
     setIsolated(root, ID_A, false);
     assert.equal(fs.existsSync(path.join(dispatchDir(root, ID_A), "isolated")), false);
     assert.equal(viewDispatch(root, ID_A)?.meta.isolated, false);
@@ -1021,7 +1020,7 @@ const ID_C = "33333333-3333-4333-8333-333333333333";
 const logOf = (id: string) => `/c/.state/dispatch/${id}/turns.jsonl`;
 
 function noteFor(items: Record<string, ChatItem[]>, self: DispatchView, others: DispatchView[],
-  attachments: (ChatEvent & { handoff?: string })[] = []): string | null {
+  attachments: (ChatEvent & { goalFile?: string })[] = []): string | null {
   return sessionNote(self, others, (id) => items[id] ?? [], logOf, attachments);
 }
 
@@ -1129,18 +1128,18 @@ test("sessionNote: new turns imply the ended turns, and the parts keep their ord
 
 test("sessionNote lists attach and detach events", () => {
   const self = viewFor(ID_A, "claude", "2026-12-15T10:00:00+00:00");
-  const ev = (type: "attach" | "detach", task: string, by: string, handoff?: string) =>
-    ({ type, task, by, at: "2026-12-15T10:01:00+00:00", ...(handoff ? { handoff } : {}) });
+  const ev = (type: "attach" | "detach", goal: string, by: string, goalFile?: string) =>
+    ({ type, goal, by, at: "2026-12-15T10:01:00+00:00", ...(goalFile ? { goalFile } : {}) });
   const events = [
     ev("attach", "demo/a", "user", "projects/demo/goals/a.md"),
     ev("detach", "demo/b", "codex"),
     ev("attach", "demo/c", "claude", "projects/demo/goals/c.md"),
   ];
   assert.equal(noteFor({}, self, [], events), [
-    "Task changes since your last message:",
-    "- You attached demo/a. Handoff: projects/demo/goals/a.md",
+    "Goal changes since your last message:",
+    "- You attached demo/a. Goal file: projects/demo/goals/a.md",
     "- Codex detached demo/b.",
-    "- Claude attached demo/c. Handoff: projects/demo/goals/c.md",
+    "- Claude attached demo/c. Goal file: projects/demo/goals/c.md",
     NOTE_TAIL,
   ].join("\n"));
   const other = viewFor(ID_B, "codex", "2026-12-15T10:05:00+00:00", { running: true });
@@ -1148,7 +1147,7 @@ test("sessionNote lists attach and detach events", () => {
   assert.deepEqual(lines, [
     NOTE_HEAD,
     `- Codex session ${ID_B}: running a turn now. Chat log: ${logOf(ID_B)}`,
-    "Task changes since your last message:",
+    "Goal changes since your last message:",
     "- Codex detached demo/b.",
     NOTE_TAIL,
   ]);
@@ -1168,15 +1167,15 @@ test("createChat then readChat round-trips", () => {
   assert.equal(readChat(root, "00000000-0000-0000-0000-000000000000"), null);
 });
 
-test("attachedTasks replays attach, detach, re-attach in order", () => {
-  const ev = (type: "attach" | "detach", task: string, at: string) => ({ type, task, by: "user", at });
+test("attachedGoals replays attach, detach, re-attach in order", () => {
+  const ev = (type: "attach" | "detach", goal: string, at: string) => ({ type, goal, by: "user", at });
   const m = {
     chat_id: "x", project: "demo", title: "t", created_at: "2026-01-01T00:00:00Z",
     events: [
       ev("attach", "demo/a", "1"), ev("attach", "demo/b", "2"), ev("detach", "demo/a", "3"), ev("attach", "demo/a", "4"),
     ],
   };
-  assert.deepEqual(attachedTasks(m).map((t) => [t.task, t.at]), [["demo/b", "2"], ["demo/a", "4"]]);
+  assert.deepEqual(attachedGoals(m).map((t) => [t.goal, t.at]), [["demo/b", "2"], ["demo/a", "4"]]);
 });
 
 test("updateChat from two processes keeps both changes", async () => {
@@ -1184,21 +1183,21 @@ test("updateChat from two processes keeps both changes", async () => {
   const m = createChat(root, "demo", "t");
   const mod = path.join(ROOT, "dashboard", "server", "chat.ts");
   const code = `import(${JSON.stringify(mod)}).then(({ updateChat }) => { for (let i = 0; i < 20; i++) ` +
-    `updateChat(${JSON.stringify(root)}, ${JSON.stringify(m.chat_id)}, (c) => { c.events.push({ type: "attach", task: "demo/t" + i, by: "user", at: "x" }); }); });`;
+    `updateChat(${JSON.stringify(root)}, ${JSON.stringify(m.chat_id)}, (c) => { c.events.push({ type: "attach", goal: "demo/t" + i, by: "user", at: "x" }); }); });`;
   const run = () => new Promise<number | null>((res) => spawn("node", ["-e", code], { stdio: "inherit" }).on("close", res));
   assert.deepEqual(await Promise.all([run(), run()]), [0, 0]);
   assert.equal(readChat(root, m.chat_id)!.events.length, 40);
 });
 
-test("migrateDispatches makes one chat per task and is idempotent", () => {
+test("migrateDispatches makes one chat per goal and is idempotent", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "acc-chat-"));
   const ids = [
     ["11111111-1111-1111-1111-111111111111", "demo/a", "2026-01-02T00:00:00Z"],
     ["22222222-2222-2222-2222-222222222222", "demo/a", "2026-01-01T00:00:00Z"],
     ["33333333-3333-3333-3333-333333333333", "demo/b", "2026-01-03T00:00:00Z"],
   ];
-  for (const [id, task, at] of ids) {
-    createDispatch(root, { dispatch_id: id, agent: "claude", model: null, task, cwd: root, session_id: null, created_at: at });
+  for (const [id, goal, at] of ids) {
+    createDispatch(root, { dispatch_id: id, agent: "claude", model: null, goal, cwd: root, session_id: null, created_at: at });
   }
   assert.equal(migrateDispatches(root), 2);
   assert.equal(migrateDispatches(root), 0);
@@ -1210,7 +1209,7 @@ test("migrateDispatches makes one chat per task and is idempotent", () => {
   assert.equal(chat.project, "demo");
   assert.equal(chat.title, "a");
   assert.equal(chat.created_at, "2026-01-01T00:00:00Z");
-  assert.deepEqual(chat.events, [{ type: "attach", task: "demo/a", by: "user", at: "2026-01-01T00:00:00Z" }]);
+  assert.deepEqual(chat.events, [{ type: "attach", goal: "demo/a", by: "user", at: "2026-01-01T00:00:00Z" }]);
   assert.equal(listChats(root).length, 2);
 });
 
@@ -1218,14 +1217,14 @@ test("chatDir rejects a bad id", () => {
   assert.throws(() => chatDir("/x", "../x"), /bad chat id/);
 });
 
-test("migrateDispatches from two processes makes one chat per task", async () => {
+test("migrateDispatches from two processes makes one chat per goal", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "acc-chat-"));
   const rows = [
     ["11111111-1111-1111-1111-111111111111", "demo/a"], ["22222222-2222-2222-2222-222222222222", "demo/a"],
     ["33333333-3333-3333-3333-333333333333", "demo/b"],
   ];
-  for (const [id, task] of rows) {
-    createDispatch(root, { dispatch_id: id, agent: "claude", model: null, task, cwd: root, session_id: null, created_at: "2026-01-01T00:00:00Z" });
+  for (const [id, goal] of rows) {
+    createDispatch(root, { dispatch_id: id, agent: "claude", model: null, goal, cwd: root, session_id: null, created_at: "2026-01-01T00:00:00Z" });
   }
   const mod = path.join(ROOT, "dashboard", "server", "chat.ts");
   // Each child imports the module, signals ready, and waits for the go file, so both call
@@ -1267,11 +1266,11 @@ test("migrateDispatches from two processes makes one chat per task", async () =>
   assert.equal(readMeta(root, rows[0][0])!.chat_id, readMeta(root, rows[1][0])!.chat_id);
 });
 
-test("a scan of a sandbox lists a chat with its agents, tasks, and state", () => {
+test("a scan of a sandbox lists a chat with its agents, goals, and state", () => {
   withStore((root) => {
     const chat = createChat(root, "p", "Two agents");
     updateChat(root, chat.chat_id, (m) => {
-      m.events.push({ type: "attach", task: "p/t", by: "user", at: "2026-12-15T09:00:00Z" });
+      m.events.push({ type: "attach", goal: "p/t", by: "user", at: "2026-12-15T09:00:00Z" });
     });
     createChat(root, "p", "Empty");
     createDispatch(root, { ...metaFor(ID_A), chat_id: chat.chat_id, agent: "claude", created_at: "2026-12-15T10:00:00Z" });
@@ -1285,7 +1284,7 @@ test("a scan of a sandbox lists a chat with its agents, tasks, and state", () =>
     const two = chats.find((c) => c.id === chat.chat_id)!;
     assert.equal(two.project, "p");
     assert.equal(two.title, "Two agents");
-    assert.deepEqual(two.tasks, ["p/t"]);
+    assert.deepEqual(two.goals, ["p/t"]);
     assert.deepEqual([...two.agents].sort(), ["claude", "codex"]);
     assert.equal(two.state, "needs-you");
     assert.equal(two.last_at, listDispatches(root).map((v) => v.last_at).sort().pop()); // the newest dispatch
@@ -1373,10 +1372,10 @@ test("recentFiles keeps the newest action per path, newest first, inside the pro
   assert.deepEqual(recentFiles(root, "00000000-0000-0000-0000-000000000000"), []);
 });
 
-test("projectDocs, searchFiles, and chatWorktrees follow the attached tasks", () => {
+test("projectDocs, searchFiles, and chatWorktrees follow the attached goals", () => {
   const { root } = filesCenter();
   const chat = updateChat(root, createChat(root, "demo", "c").chat_id, (m) => {
-    m.events.push({ type: "attach", task: "demo/t1", by: "user", at: "1" }, { type: "attach", task: "demo/t2", by: "user", at: "2" });
+    m.events.push({ type: "attach", goal: "demo/t1", by: "user", at: "1" }, { type: "attach", goal: "demo/t2", by: "user", at: "2" });
   });
   const docs = projectDocs(root, chat);
   assert.deepEqual(docs.slice(0, 2), ["projects/demo/goals/t1.md", "projects/demo/goals/t2.md"]);
@@ -1400,7 +1399,7 @@ test("searchFiles within a worktree lists only its files, whatever the docs and 
   fs.writeFileSync(path.join(wt3, "lib/a.ts"), "a");
   fs.writeFileSync(path.join(wt3, "b.md"), "b");
   const chat = updateChat(root, createChat(root, "demo", "c").chat_id, (m) => {
-    m.events.push({ type: "attach", task: "demo/t1", by: "user", at: "1" }, { type: "attach", task: "demo/t3", by: "user", at: "2" });
+    m.events.push({ type: "attach", goal: "demo/t1", by: "user", at: "1" }, { type: "attach", goal: "demo/t3", by: "user", at: "2" });
   });
   const all = searchFiles(root, chat, "");
   assert.equal(all.length, 50);

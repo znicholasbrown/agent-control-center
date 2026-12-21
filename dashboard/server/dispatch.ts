@@ -9,8 +9,8 @@ import { isDir, iso, mtime, now, parseTime, ValueError } from "./util.ts";
 
 export interface DispatchMeta {
   dispatch_id: string; agent: string; model: string | null; cwd: string;
-  // project/task. Missing on a dispatch that belongs to a chat only.
-  task?: string;
+  // project/goal. Missing on a dispatch that belongs to a chat only.
+  goal?: string;
   chat_id?: string;
   session_id: string | null; created_at: string;
   // True: the turns of this dispatch get no notes about other sessions. Missing means false.
@@ -324,11 +324,11 @@ export function listDispatches(root: string): DispatchView[] {
   return newestFirst(dispatchIds(root).map((id) => viewDispatch(root, id)).filter((v): v is DispatchView => v !== null));
 }
 
-/** The dispatches of one task, newest activity first. Reads only meta.json of the other tasks' dispatches. */
-export function taskDispatches(root: string, task: string): DispatchView[] {
-  if (!task) return [];
+/** The dispatches of one goal, newest activity first. Reads only meta.json of the other goals' dispatches. */
+export function goalDispatches(root: string, goal: string): DispatchView[] {
+  if (!goal) return [];
   return newestFirst(dispatchIds(root)
-    .filter((id) => readMeta(root, id)?.task === task)
+    .filter((id) => readMeta(root, id)?.goal === goal)
     .map((id) => viewDispatch(root, id))
     .filter((v): v is DispatchView => v !== null));
 }

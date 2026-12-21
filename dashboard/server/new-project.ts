@@ -1,6 +1,6 @@
 // Create a project from the status page: the same steps as the
 // /start-project skill (skills/start-project/SKILL.md). Write PROJECT.md,
-// notes/INDEX.md, and a project-setup handoff from templates/, add the row to
+// notes/INDEX.md, and a project-setup goal file from templates/, add the row to
 // projects/INDEX.md, clone each repo blobless into code/<repo>/main, then
 // push the new docs with bin/sync.sh push.
 //
@@ -131,13 +131,13 @@ export function scaffold(center: Center, p: NewProject, date = today()): string 
   const projects = path.join(center.root, "projects");
   const dir = path.join(projects, p.slug);
   const notes = fromTemplate(center, "notes-index.md", { PROJECT_NAME: p.name });
-  let handoff = fromTemplate(center, "goal.md", { GOAL_SLUG: "project-setup", PROJECT_SLUG: p.slug, DATE: date });
-  if (p.goal) handoff = handoff.replace("<!-- What this goal is trying to achieve. -->", p.goal);
+  let goalFile = fromTemplate(center, "goal.md", { GOAL_SLUG: "project-setup", PROJECT_SLUG: p.slug, DATE: date });
+  if (p.goal) goalFile = goalFile.replace("<!-- What this goal is trying to achieve. -->", p.goal);
   fs.mkdirSync(dir);   // not recursive: fails if another request made it first
   for (const d of ["goals", "notes", "code"]) fs.mkdirSync(path.join(dir, d));
   fs.writeFileSync(path.join(dir, "PROJECT.md"), manifest(p, date));
   fs.writeFileSync(path.join(dir, "notes", "INDEX.md"), notes);
-  fs.writeFileSync(path.join(dir, "goals", "project-setup.md"), handoff);
+  fs.writeFileSync(path.join(dir, "goals", "project-setup.md"), goalFile);
   const idx = path.join(projects, "INDEX.md");
   if (isFile(idx)) {
     let t = readText(idx);

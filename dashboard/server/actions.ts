@@ -18,7 +18,7 @@ import {
 } from "./util.ts";
 import { iconExists } from "./icons.ts";
 
-export const TASK_STATUSES = ["active", "paused", "done", "abandoned"];
+export const GOAL_STATUSES = ["active", "paused", "done", "abandoned"];
 export const PROJECT_STATUSES = ["active", "paused", "done"];
 const SLUG = /^[a-z0-9][a-z0-9._-]*$/;
 // Only regenerable dependency and tool caches are left out of the confirmation
@@ -75,11 +75,11 @@ export function setFrontmatter(p: string, values: Record<string, string>, addMis
 }
 
 /** restore=true puts back an earlier value (the page's Undo), which may be nonstandard. */
-export function setTaskStatus(handoff: string, status: string, restore = false): void {
-  if (!TASK_STATUSES.includes(status) && !(restore && /^[a-z][a-z-]{0,30}$/.test(status))) {
-    throw new ValueError(`Status must be one of: ${TASK_STATUSES.join(", ")}`);
+export function setGoalStatus(goalFile: string, status: string, restore = false): void {
+  if (!GOAL_STATUSES.includes(status) && !(restore && /^[a-z][a-z-]{0,30}$/.test(status))) {
+    throw new ValueError(`Status must be one of: ${GOAL_STATUSES.join(", ")}`);
   }
-  setFrontmatter(handoff, { status, updated: today() });
+  setFrontmatter(goalFile, { status, updated: today() });
 }
 
 export function setProjectStatus(center: Center, slug: string, status: string): string {
@@ -302,7 +302,7 @@ export async function removeWorktree(center: Center, wtId: string, allowIgnored:
 
 /**
  * Reasons a code/<repo> folder cannot be deleted. Git only knows about its
- * registered worktrees, so anything else in the folder (a task folder whose
+ * registered worktrees, so anything else in the folder (a goal folder whose
  * record was pruned, a copy, a failed clone without main) is unknown work.
  * `expected` names the worktree folders that will be removed first.
  */
@@ -439,15 +439,15 @@ export async function projectCheck(center: Center, slug: string, progress: Progr
     }
     return out;
   }));
-  const handoffs = snap.tasks.filter((t: Obj) => truthy(t.task) && t.project === slug);
-  const openTasks = handoffs.filter((t: Obj) => t.status !== "done" && t.status !== "abandoned").map((t: Obj) => t.task);
+  const goalFiles = snap.goals.filter((t: Obj) => truthy(t.goal) && t.project === slug);
+  const openGoals = goalFiles.filter((t: Obj) => t.status !== "done" && t.status !== "abandoned").map((t: Obj) => t.goal);
   const text = readTextStrict(path.join(pdir, "PROJECT.md"));
   const m = /^##\s+Outcome\s*$([\s\S]*?)(?=^##\s|(?![\s\S]))/m.exec(text);
   const outcome = m ? pyStrip(m[1].replace(/<!--[\s\S]*?-->/g, "")) : "";
   ignored = sortedStrs(ignored);
   return {
     project: slug, blockers, ignored,
-    worktrees: wts.map((w: Obj) => w.id), clones, open_tasks: openTasks,
+    worktrees: wts.map((w: Obj) => w.id), clones, open_goals: openGoals,
     outcome_missing: !outcome, _snap: snap,
   };
 }
@@ -491,15 +491,15 @@ export async function archiveProject(center: Center, slug: string, allowIgnored:
   }
   const date = today();
   let marked = 0;
-  for (const t of snap.tasks) {
-    if (truthy(t.task) && t.project === slug && t.status !== "done" && t.status !== "abandoned") {
-      setFrontmatter(t.handoff_path, { status: "done", updated: date });
+  for (const t of snap.goals) {
+    if (truthy(t.goal) && t.project === slug && t.status !== "done" && t.status !== "abandoned") {
+      setFrontmatter(t.goal_path, { status: "done", updated: date });
       marked++;
     }
   }
   setFrontmatter(path.join(pdir, "PROJECT.md"), { status: "done" });
   updateRegistry(center, slug, "done");
-  let msg = `Finished ${slug}. Removed ${done.length} folders and marked ${marked} tasks done.`;
+  let msg = `Finished ${slug}. Removed ${done.length} folders and marked ${marked} goals done.`;
   if (chk.outcome_missing) msg += " The Outcome section is empty. Run /finish-project to write it.";
   return msg;
 }

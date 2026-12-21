@@ -6,7 +6,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { attachedTasks, readChat } from "./chat.ts";
+import { attachedGoals, readChat } from "./chat.ts";
 import type { ChatMeta } from "./chat.ts";
 import { chatDispatches, readItems } from "./dispatch.ts";
 import { isDir, isFile, parseFrontmatter, pyStr, realpath } from "./util.ts";
@@ -95,12 +95,12 @@ export function recentFiles(root: string, chatId: string): RecentFile[] {
   return out;
 }
 
-/** Attached tasks' handoffs, then the project's notes (newest first), then PROJECT.md. */
+/** Attached goals' goal files, then the project's notes (newest first), then PROJECT.md. */
 export function projectDocs(root: string, chat: ChatMeta): string[] {
   const base = `projects/${chat.project}`;
   const out: string[] = [];
-  for (const { task } of attachedTasks(chat)) {
-    const [project, name] = task.split("/");
+  for (const { goal } of attachedGoals(chat)) {
+    const [project, name] = goal.split("/");
     if (project !== chat.project || !SLUG.test(name ?? "")) continue;
     if (isFile(path.join(root, base, "goals", `${name}.md`))) out.push(`${base}/goals/${name}.md`);
   }
@@ -126,14 +126,14 @@ function git(cwd: string, args: string[]): string | null {
   }
 }
 
-/** The worktrees of the attached tasks (from each handoff's `worktree:`) that exist on disk. */
+/** The worktrees of the attached goals (from each goal file's `worktree:`) that exist on disk. */
 function worktreeDirs(root: string, chat: ChatMeta): { dir: string; rel: string; id: string }[] {
   const proj = projectDir(root, chat.project);
   if (!proj) return [];
   const out: { dir: string; rel: string; id: string }[] = [];
   const seen = new Set<string>();
-  for (const { task } of attachedTasks(chat)) {
-    const [project, name] = task.split("/");
+  for (const { goal } of attachedGoals(chat)) {
+    const [project, name] = goal.split("/");
     if (project !== chat.project || !SLUG.test(name ?? "")) continue;
     let text: string;
     try {

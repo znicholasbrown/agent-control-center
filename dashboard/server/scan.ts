@@ -1,9 +1,9 @@
 // One snapshot of everything in a control center.
 //
-// Reads the durable record (PROJECT.md, handoffs), the machine state (git
+// Reads the durable record (PROJECT.md, goal files), the machine state (git
 // worktrees under code/), the session registry (.state/sessions/, written
 // by bin/adapters/claude-session.sh), and optionally the network (git
-// fetch, GitHub PRs and releases through `gh`). It classifies every task
+// fetch, GitHub PRs and releases through `gh`). It classifies every goal
 // as active, paused, needing cleanup, or finished, and every worktree by how
 // far its work has travelled: local, pushed, PR open, merged, released.
 //
@@ -15,7 +15,7 @@ import path from "node:path";
 import type { Obj } from "./util.ts";
 import { readSummary } from "./summarizer.ts";
 import { readSessionRecord } from "./session-record.ts";
-import { attachedTasks, listChats } from "./chat.ts";
+import { attachedGoals, listChats } from "./chat.ts";
 import { type DispatchView, listDispatches } from "./dispatch.ts";
 import {
   attachClone, cacheAttached, cachePath, ensureCache, fetchCache, lastCacheFetch, listCaches, updateFromCache,
@@ -28,7 +28,7 @@ import {
   subdirs, truthy, zipObj, gitLimit, noAutoMaintenance, GIT_OFFLINE_ENV,
 } from "./util.ts";
 
-export const STALE_DAYS = 14;          // an active task untouched this long needs cleanup
+export const STALE_DAYS = 14;          // an active goal untouched this long needs cleanup
 export const SESSION_KEEP_DAYS = 14;   // sessions older than this are dropped from views
 export const ENDED_KEEP_DAYS = 3;      // ended sessions stay visible this long
 
@@ -82,10 +82,10 @@ export interface GitScan {
 type Reason = { code: string; text: string };
 
 /**
- * A task's title: the Goal's first paragraph, else the "# " heading when it is
- * not just the slug (a task made with a name on the status page), else the slug.
+ * A goal's title: the first paragraph of its Goal section, else the "# " heading when it is
+ * not just the slug (a goal made with a name on the status page), else the slug.
  */
-export function taskTitle(text: string, slug: string): string {
+export function goalTitle(text: string, slug: string): string {
   const heading = /^# +(.+?)\s*$/m.exec(text.replace(/^---\n[\s\S]*?\n---\n/, ""))?.[1] ?? "";
   return firstParagraph(section(text, "Goal")) || (heading && heading !== slug ? heading : slug);
 }
@@ -624,18 +624,18 @@ export class Center {
     };
   }
 
-  /** The fast pass: re-read handoffs and sessions, classify, count. */
+  /** The fast pass: re-read goal files and sessions, classify, count. */
   async assemble(g: GitScan, project: string | null = null): Promise<Obj> {
     let projects = this.projects();
     if (project) projects = projects.filter((p) => p.slug === project);
     const worktrees: Obj[] = structuredClone(g.worktrees);
     const sessions = await this.sessions(worktrees, projects);
-    const tasks = this.tasks(projects, worktrees, sessions);
-    this.attachTasks(worktrees, tasks);
+    const goals = this.goals(projects, worktrees, sessions);
+    this.attachGoals(worktrees, goals);
 
-    const projectReports = this.projectReports(projects, worktrees, tasks);
+    const projectReports = this.projectReports(projects, worktrees, goals);
     const counts: Obj = {};
-    for (const b of BUCKETS) counts[b] = tasks.filter((t) => t.bucket === b).length;
+    for (const b of BUCKETS) counts[b] = goals.filter((t) => t.bucket === b).length;
     counts.clone_cleanup = projectReports.reduce((n, p) => n + p.clones.filter((c: Obj) => truthy(c.flags)).length, 0);
     counts.waiting_sessions = sessions.filter((s) => ["waiting", "needs-you"].includes(s.state)).length;
     counts.live_sessions = sessions.filter((s) => ["working", "waiting", "needs-you", "idle"].includes(s.state)).length;
@@ -652,7 +652,7 @@ export class Center {
       projects: projectReports,
       repos: g.repos,
       worktrees: worktrees.sort((a, b) => cmpTuple(wkey(a), wkey(b))),
-      tasks,
+      goals,
       sessions,
       chats: this.chats(),
       counts,
@@ -902,7 +902,7 @@ export class Center {
       const { wt, project } = where(s.cwd);
       const id = s.session_id;
       return {
-        id, agent: s.agent, mode: dv ? "dispatched" : s.mode, task: s.goal,
+        id, agent: s.agent, mode: dv ? "dispatched" : s.mode, goal: s.goal,
         state, cwd: s.cwd, project,
         worktree_id: wt ? wt.id : null,
         started_at: s.started_at, last_activity: iso(last), ended_at: s.ended_at,
@@ -923,7 +923,7 @@ export class Center {
       if (named.has(id)) continue;
       const { wt, project } = where(v.meta.cwd);
       out.push({
-        id, agent: v.meta.agent, mode: "dispatched", task: v.meta.task ?? null,
+        id, agent: v.meta.agent, mode: "dispatched", goal: v.meta.goal ?? null,
         state: dispatchState(v), cwd: v.meta.cwd, project,
         worktree_id: wt ? wt.id : null,
         started_at: v.meta.created_at, last_activity: v.last_at, ended_at: null,
@@ -957,13 +957,13 @@ export class Center {
       const state = views.some((v) => v.running) ? "working" : views.some((v) => v.failed) ? "needs-you" : "waiting";
       const agents = [...new Set(views.slice().reverse().map((v) => v.meta.agent))];
       return { id: m.chat_id, project: m.project, title: m.title, created_at: m.created_at, last_at, state,
-        tasks: attachedTasks(m).map((t) => t.task), agents };
+        goals: attachedGoals(m).map((t) => t.goal), agents };
     });
     return out.sort((a, b) => cmpStr(b.last_at, a.last_at));
   }
 
-  // ---- tasks -------------------------------------------------------------------
-  tasks(projects: Obj[], worktrees: Obj[], sessions: Obj[]): Obj[] {
+  // ---- goals -------------------------------------------------------------------
+  goals(projects: Obj[], worktrees: Obj[], sessions: Obj[]): Obj[] {
     const byPath = new Map<string, Obj>();
     for (const w of worktrees) byPath.set(realpath(w.path), w);
     const byBranch = new Map<string, Obj>();
@@ -1004,8 +1004,8 @@ export class Center {
         const valid = times.filter((t): t is number => t !== null);
         const last = valid.length ? Math.max(...valid) : null;
         const t: Obj = {
-          id: tid, project: pr.slug, task: stem(f),
-          title: taskTitle(text, stem(f)),
+          id: tid, project: pr.slug, goal: stem(f),
+          title: goalTitle(text, stem(f)),
           next_step: firstParagraph(section(text, "Next steps")),
           current_state: firstParagraph(section(text, "Current state")),
           status_raw: pyStr(raw), status: st,
@@ -1014,20 +1014,20 @@ export class Center {
           worktree_key: wtKey, worktree_id: wt ? wt.id : null,
           updated: get(fm, "updated"), last_activity: iso(last),
           sessions: ss.map((s) => s.id),
-          handoff_path: f, handoff_rel: `projects/${pr.slug}/goals/${path.basename(f)}`,
+          goal_path: f, goal_rel: `projects/${pr.slug}/goals/${path.basename(f)}`,
         };
         [t.bucket, t.reasons] = this.classify(t, pr, wt, ss);
         out.push(t);
       }
     }
-    // worktrees that no handoff claims need cleanup, too
+    // worktrees that no goal file claims need cleanup, too
     for (const w of worktrees) {
       if (truthy(w.is_main) || claimed.has(w.id)) continue;
       const reasons: Reason[] = [];
       if (w.missing) reasons.push({ code: "worktree-missing-dir", text: "Folder is missing" });
-      else reasons.push({ code: "no-task", text: "No task" });
+      else reasons.push({ code: "no-goal", text: "No goal" });
       out.push({
-        id: `${w.project}/~${w.repo}/${w.name}`, project: w.project, task: null,
+        id: `${w.project}/~${w.repo}/${w.name}`, project: w.project, goal: null,
         kind: "orphan-worktree", title: `${w.repo}/${w.name}`,
         status: "none", status_raw: "", bucket: "dangling", reasons,
         repo: w.repo, branch: get(w, "branch"), worktree_id: w.id,
@@ -1085,7 +1085,7 @@ export class Center {
   }
 
   /** Per project: its clones on disk, their size, and what looks unused. */
-  projectReports(projects: Obj[], worktrees: Obj[], tasks: Obj[]): Obj[] {
+  projectReports(projects: Obj[], worktrees: Obj[], goals: Obj[]): Obj[] {
     const out: Obj[] = [];
     for (const pr of projects) {
       const code = path.join(pr.dir, "code");
@@ -1098,20 +1098,20 @@ export class Center {
       for (const name of names) {
         const d = path.join(code, name);
         const wts = worktrees.filter((w) => w.project === pr.slug && w.repo === name && !w.is_main);
-        const openTasks = tasks.filter((t) => t.project === pr.slug && get(t, "repo") === name
-          && truthy(get(t, "task")) && !ARCHIVED.has(t.status)).map((t) => t.id);
+        const openGoals = goals.filter((t) => t.project === pr.slug && get(t, "repo") === name
+          && truthy(get(t, "goal")) && !ARCHIVED.has(t.status)).map((t) => t.id);
         const acts = [...wts.map((w) => parseTime(get(w, "last_activity"))), mtime(path.join(d, "main", ".git", "index"))]
           .filter((t): t is number => t !== null);
         const last = acts.length ? Math.max(...acts) : null;
         const flags: Reason[] = [];
         if (finished) flags.push({ code: "finished-project", text: "Project is finished; its code is still on disk" });
         else if (!manifest.has(name)) flags.push({ code: "not-in-manifest", text: "Not listed in PROJECT.md" });
-        else if (!wts.length && !openTasks.length && !reference.has(name)) { // role: reference is kept on purpose
-          flags.push({ code: "unused", text: "No worktree or open task uses this repo" });
+        else if (!wts.length && !openGoals.length && !reference.has(name)) { // role: reference is kept on purpose
+          flags.push({ code: "unused", text: "No worktree or open goal uses this repo" });
         }
         clones.push({
           repo: name, in_manifest: manifest.has(name), cloned: exists(path.join(d, "main", ".git")),
-          worktrees: wts.length, open_tasks: openTasks.length, size_kb: get(this.net.du, d),
+          worktrees: wts.length, open_goals: openGoals.length, size_kb: get(this.net.du, d),
           last_activity: iso(last), flags,
         });
       }
@@ -1120,27 +1120,27 @@ export class Center {
       if (finished && clones.length) pflags.push({ code: "code-on-finished", text: "Finished, but code/ is still on disk" });
       if (finished && !pr.has_outcome) pflags.push({ code: "no-outcome", text: "Finished, but the Outcome section is empty" });
       const { dir: _dir, ...rest } = pr;
-      const taskCounts: Obj = {};
-      for (const b of BUCKETS) taskCounts[b] = tasks.filter((t) => t.project === pr.slug && t.bucket === b).length;
+      const goalCounts: Obj = {};
+      for (const b of BUCKETS) goalCounts[b] = goals.filter((t) => t.project === pr.slug && t.bucket === b).length;
       out.push({
         ...rest, clones, flags: pflags,
         size_kb: sizes.length && !sizes.includes(null) ? sizes.reduce((a, b) => a + b, 0) : null,
-        tasks: taskCounts,
+        goals: goalCounts,
       });
     }
     return out;
   }
 
-  attachTasks(worktrees: Obj[], tasks: Obj[]): void {
+  attachGoals(worktrees: Obj[], goals: Obj[]): void {
     const byWt = new Map<string, Obj>();
-    for (const t of tasks) if (truthy(get(t, "worktree_id")) && truthy(get(t, "task"))) byWt.set(t.worktree_id, t);
+    for (const t of goals) if (truthy(get(t, "worktree_id")) && truthy(get(t, "goal"))) byWt.set(t.worktree_id, t);
     for (const w of worktrees) {
       const t = byWt.get(w.id);
-      w.task_id = t ? t.id : null;
-      w.task_status = t ? t.status : null;
+      w.goal_id = t ? t.id : null;
+      w.goal_status = t ? t.status : null;
       if (t && t.bucket === "archived" && truthy(get(w.cleanup, "safe"))) {
         w.cleanup.suggested = true;
-        w.cleanup.reason = "Task finished";
+        w.cleanup.reason = "Goal finished";
       }
     }
   }

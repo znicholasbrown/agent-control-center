@@ -183,20 +183,20 @@ export const HARNESSES: Record<string, Harness> = {
   },
 };
 
-export function taskPrompt(project: string, task: string, handoffPath: string): string {
-  return `Continue the control-center task ${project}/${task}. Read ${handoffPath} first, then work from its Next steps.`;
+export function goalPrompt(project: string, goal: string, goalPath: string): string {
+  return `Continue the control-center goal ${project}/${goal}. Read ${goalPath} first, then work from its Next steps.`;
 }
 
-/** The first prompt of a chat session: the project, its attached tasks, and how to attach more. */
-export function chatPrompt(c: { project: string; projectDir: string; tasks: { task: string; handoff: string }[] }): string {
+/** The first prompt of a chat session: the project, its goal, and how to attach one. */
+export function chatPrompt(c: { project: string; projectDir: string; goals: { goal: string; goalFile: string }[] }): string {
   return [
     `You work in the control-center project ${c.project}, in ${c.projectDir}.`,
-    ...(c.tasks.length
-      ? ["Attached tasks:", ...c.tasks.map((t) => `- ${t.task}: read ${t.handoff} first.`)]
-      : ["No task is attached yet."]),
-    "When this chat starts work on a task, attach it with `acc chat attach <task>`."
-      + " Detach a finished one with `acc chat detach <task>`. For new work, create the task with `goal-new <task>`,"
-      + " and its worktree with `wt-new <repo> <task>` when you start to edit code, then attach the task.",
+    ...(c.goals.length
+      ? ["Goal:", ...c.goals.map((t) => `- ${t.goal}: read ${t.goalFile} first.`)]
+      : ["No goal is attached yet."]),
+    "When this chat starts work on a goal, attach it with `acc chat attach <goal>`."
+      + " A chat has one goal: attaching a goal detaches the current one. Detach a finished one with `acc chat detach <goal>`. For new work, create the goal with `goal-new <goal>`,"
+      + " and its worktree with `wt-new <repo> <goal>` when you start to edit code, then attach the goal.",
   ].join("\n");
 }
 

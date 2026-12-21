@@ -1,6 +1,6 @@
 // The on-disk store for chats: .state/chat/<id>/meta.json. A chat belongs to
-// one project. Tasks attach to it and detach from it; every change is an
-// event, so the attached tasks are a replay of the events. The dispatches of
+// one project. Goals attach to it and detach from it; every change is an
+// event, so the attached goals are a replay of the events. The dispatches of
 // a chat name it in their own meta.json (chat_id), not here.
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -10,8 +10,8 @@ import { isDir, now, parseTime, ValueError } from "./util.ts";
 
 export interface ChatEvent {
   type: "attach" | "detach";
-  /** project/task */
-  task: string;
+  /** project/goal */
+  goal: string;
   /** "user" or a harness name */
   by: string;
   at: string;
@@ -67,12 +67,12 @@ export function updateChat(root: string, id: string, fn: (m: ChatMeta) => void):
   }, "chat.guard");
 }
 
-/** The tasks now attached, oldest attach first. A re-attach moves a task to the end. */
-export function attachedTasks(m: ChatMeta): { task: string; by: string; at: string }[] {
-  const now = new Map<string, { task: string; by: string; at: string }>();
+/** The goals now attached, oldest attach first. A re-attach moves a goal to the end. */
+export function attachedGoals(m: ChatMeta): { goal: string; by: string; at: string }[] {
+  const now = new Map<string, { goal: string; by: string; at: string }>();
   for (const e of m.events) {
-    now.delete(e.task);
-    if (e.type === "attach") now.set(e.task, { task: e.task, by: e.by, at: e.at });
+    now.delete(e.goal);
+    if (e.type === "attach") now.set(e.goal, { goal: e.goal, by: e.by, at: e.at });
   }
   return [...now.values()];
 }
@@ -151,7 +151,7 @@ export function listChats(root: string): ChatMeta[] {
 }
 
 /**
- * Give every dispatch that has a task and no chat a chat: one chat per task.
+ * Give every dispatch that has a goal and no chat a chat: one chat per goal.
  * Returns the number of chats created. A second run finds nothing to do.
  * Commands call this at start, so it runs under a guard and reads the metas
  * inside it: a second process then finds nothing left to do.
@@ -163,13 +163,13 @@ export function migrateDispatches(root: string): number {
     const groups = new Map<string, { id: string; created_at: string }[]>();
     for (const id of dispatchIds(root)) {
       const meta = readMeta(root, id);
-      if (!meta || !meta.task || meta.chat_id) continue;
-      groups.set(meta.task, [...(groups.get(meta.task) ?? []), { id, created_at: meta.created_at }]);
+      if (!meta || !meta.goal || meta.chat_id) continue;
+      groups.set(meta.goal, [...(groups.get(meta.goal) ?? []), { id, created_at: meta.created_at }]);
     }
-    for (const [task, members] of groups) {
+    for (const [goal, members] of groups) {
       const first = members.map((d) => d.created_at).sort()[0];
-      const [project, slug] = task.split("/");
-      const chat = newChat(root, project, slug, first, [{ type: "attach", task, by: "user", at: first }]);
+      const [project, slug] = goal.split("/");
+      const chat = newChat(root, project, slug, first, [{ type: "attach", goal, by: "user", at: first }]);
       // The runner writes session_id to the same file, so update under the dispatch's meta guard.
       for (const { id } of members) updateMeta(root, id, (meta) => ({ ...meta, chat_id: chat.chat_id }));
     }

@@ -124,16 +124,16 @@ kill "$srv"; wait "$srv" 2>/dev/null
 # dispatch API: a fixture folder, and a stub bin/acc that logs its arguments
 DID=bbbbbbbb-0000-0000-0000-000000000001
 mkdir -p "$C/.state/dispatch/$DID"
-printf '{"dispatch_id":"%s","agent":"claude","model":null,"task":"p/t","cwd":"/x","session_id":"s1","created_at":"2026-12-14T10:00:00Z"}\n' "$DID" >"$C/.state/dispatch/$DID/meta.json"
+printf '{"dispatch_id":"%s","agent":"claude","model":null,"goal":"p/t","cwd":"/x","session_id":"s1","created_at":"2026-12-14T10:00:00Z"}\n' "$DID" >"$C/.state/dispatch/$DID/meta.json"
 printf '{"type":"user","text":"hi","at":"2026-12-14T10:00:01Z"}\n{"type":"agent","text":"hello","at":"2026-12-14T10:00:02Z"}\n' >"$C/.state/dispatch/$DID/turns.jsonl"
 DID2=bbbbbbbb-0000-0000-0000-000000000002
 mkdir -p "$C/.state/dispatch/$DID2"
-printf '{"dispatch_id":"%s","agent":"codex","model":null,"task":"p/t","cwd":"/x","session_id":null,"created_at":"2026-12-14T11:00:00Z","isolated":true}\n' "$DID2" >"$C/.state/dispatch/$DID2/meta.json"
+printf '{"dispatch_id":"%s","agent":"codex","model":null,"goal":"p/t","cwd":"/x","session_id":null,"created_at":"2026-12-14T11:00:00Z","isolated":true}\n' "$DID2" >"$C/.state/dispatch/$DID2/meta.json"
 printf '{"type":"user","text":"yo","at":"2026-12-14T11:00:01Z"}\n' >"$C/.state/dispatch/$DID2/turns.jsonl"
 # isolation in its own file, as `acc dispatch --isolate` writes it
 DID3=bbbbbbbb-0000-0000-0000-000000000003
 mkdir -p "$C/.state/dispatch/$DID3"
-printf '{"dispatch_id":"%s","agent":"claude","model":null,"task":"p/u","cwd":"/x","session_id":"s3","created_at":"2026-12-14T12:00:00Z"}\n' "$DID3" >"$C/.state/dispatch/$DID3/meta.json"
+printf '{"dispatch_id":"%s","agent":"claude","model":null,"goal":"p/u","cwd":"/x","session_id":"s3","created_at":"2026-12-14T12:00:00Z"}\n' "$DID3" >"$C/.state/dispatch/$DID3/meta.json"
 touch "$C/.state/dispatch/$DID3/isolated"
 cat >"$C/bin/acc" <<'STUB'
 #!/usr/bin/env bash
@@ -144,7 +144,7 @@ case "$1 $2" in
   "chat new")
     shift 3; ev=""
     while [ $# -gt 0 ]; do
-      [ "$1" = "--task" ] && ev="$ev{\"type\":\"attach\",\"task\":\"$2\",\"by\":\"user\",\"at\":\"2026-12-15T09:00:00Z\"},"
+      [ "$1" = "--goal" ] && ev="$ev{\"type\":\"attach\",\"goal\":\"$2\",\"by\":\"user\",\"at\":\"2026-12-15T09:00:00Z\"},"
       shift
     done
     mkdir -p "$C/.state/chat/$CID"
@@ -157,7 +157,7 @@ case "$1 $2" in
     printf '{"dispatch_id":"%s","agent":"claude","model":null,"cwd":"/x","session_id":null,"created_at":"2026-12-15T09:01:00Z","chat_id":"%s"}\n' "$D" "$3" >"$C/.state/dispatch/$D/meta.json"
     printf '{"type":"user","text":"go","at":"2026-12-15T09:01:01Z"}\n' >"$C/.state/dispatch/$D/turns.jsonl"
     echo "$D"; exit 0 ;;
-  "chat attach") [ "$4" = "p/bad" ] && { echo "acc: no such task: p/bad" >&2; exit 2; }; exit 0 ;;
+  "chat attach") [ "$4" = "p/bad" ] && { echo "acc: no such goal: p/bad" >&2; exit 2; }; exit 0 ;;
   "chat detach"|"chat rename") exit 0 ;;
   "chat rm") [ "$3" = "dddddddd-0000-0000-0000-0000000000bb" ] && { echo "acc: a turn is running in this chat; stop it first" >&2; exit 2; }; exit 0 ;;
 esac
@@ -174,9 +174,9 @@ for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$PORT/api/state"
 TOKEN="$(curl -s "http://127.0.0.1:$PORT/" | sed -n 's/.*name="cc-token" content="\([^"]*\)".*/\1/p')"
 post() { curl -s -o "$TMP/resp" -w "%{http_code}" -X POST -H "X-CC-Token: $1" -H "Content-Type: application/json" \
   -d "$3" "http://127.0.0.1:$PORT$2"; }
-check "log returns the items"      "$(curl -s "http://127.0.0.1:$PORT/api/dispatch/log?id=$DID" | jq -c '[(.items | length), .running, .stale, .meta.task]')" '[2,false,false,"p/t"]'
+check "log returns the items"      "$(curl -s "http://127.0.0.1:$PORT/api/dispatch/log?id=$DID" | jq -c '[(.items | length), .running, .stale, .meta.goal]')" '[2,false,false,"p/t"]'
 check "log: the isolated file sets meta.isolated" "$(curl -s "http://127.0.0.1:$PORT/api/dispatch/log?id=$DID3" | jq -c '[.meta.isolated]')" '[true]'
-check "log: the task form is gone" "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/dispatch/log?task=p/t")" 400
+check "log: the goal form is gone" "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/dispatch/log?goal=p/t")" 400
 check "log: bad id is 400"         "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/dispatch/log?id=../x")" 400
 check "log: no folder is 404"      "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/dispatch/log?id=bbbbbbbb-0000-0000-0000-0000000000ff")" 404
 code="$(post "$TOKEN" /api/dispatch/send "{\"id\":\"$DID\",\"message\":\"-more\"}")"
@@ -191,7 +191,7 @@ check "send: bad model error"       "$(jq -r .error "$TMP/resp")" "bad model"
 check "send: empty message is 400" "$(post "$TOKEN" /api/dispatch/send "{\"id\":\"$DID\",\"message\":\"\"}")" 400
 check "send: bad id is 400"        "$(post "$TOKEN" /api/dispatch/send '{"id":"nope","message":"x"}')" 400
 check "send: no token is 403"      "$(post wrong /api/dispatch/send "{\"id\":\"$DID\",\"message\":\"x\"}")" 403
-check "dispatch start is gone"     "$(post "$TOKEN" /api/dispatch/start '{"task":"p/t","agent":"codex","message":"go"}')" 404
+check "dispatch start is gone"     "$(post "$TOKEN" /api/dispatch/start '{"goal":"p/t","agent":"codex","message":"go"}')" 404
 check "stop answers ok"            "$(post "$TOKEN" /api/dispatch/stop "{\"id\":\"$DID\"}")" 200
 check "stop with a turn: running not set" "$(jq -c . "$TMP/resp")" '{"ok":true}'
 touch "$C/no-turn"
@@ -210,8 +210,8 @@ check "isolate: non-boolean is 400" "$code" 400
 check "isolate: non-boolean error"  "$(jq -r .error "$TMP/resp")" "isolated must be true or false"
 check "isolate: bad id is 400"     "$(post "$TOKEN" /api/dispatch/isolate '{"id":"nope","isolated":true}')" 400
 check "state rows carry agent and isolated" "$(curl -s "http://127.0.0.1:$PORT/api/state" | jq -c '[.sessions[] | select(.dispatch != null) | [.dispatch.id[-1:], .dispatch.agent, .dispatch.isolated]] | sort')" '[["1","claude",false],["2","codex",true],["3","claude",true]]'
-# the server migrates dispatches from before chats at start: one chat per task
-check "start migrates old dispatches into chats" "$(curl -s "http://127.0.0.1:$PORT/api/state" | jq -c '[.chats[] | [.project, .title, .tasks]] | sort')" '[["p","t",["p/t"]],["p","u",["p/u"]]]'
+# the server migrates dispatches from before chats at start: one chat per goal
+check "start migrates old dispatches into chats" "$(curl -s "http://127.0.0.1:$PORT/api/state" | jq -c '[.chats[] | [.project, .title, .goals]] | sort')" '[["p","t",["p/t"]],["p","u",["p/u"]]]'
 check "migrated rows carry their chat id" "$(curl -s "http://127.0.0.1:$PORT/api/state" | jq -c '[.sessions[] | select(.dispatch != null) | (.dispatch.chat_id | type)] | unique')" '["string"]'
 check "start: no migration error" "$(curl -s "http://127.0.0.1:$PORT/api/state" | jq -c '[.errors[] | select(test("migrat"))]')" '[]'
 # chat API: the stub writes the chat and its dispatch; the server reads them back
@@ -220,32 +220,32 @@ CID=dddddddd-0000-0000-0000-000000000001
 code="$(post "$TOKEN" /api/chat/new '{"project":"p","agent":"claude","message":"fail"}')"
 check "chat new: a failed send is 409" "$code" 409
 check "chat new: a failed send names the chat" "$(jq -c '[.error, .id]' "$TMP/resp")" "[\"acc: claude is not on PATH\",\"$CID\"]"
-code="$(post "$TOKEN" /api/chat/new '{"project":"p","tasks":["p/t","p/u"],"agent":"claude","model":"m1","message":"-go"}')"
+code="$(post "$TOKEN" /api/chat/new '{"project":"p","goals":["p/t","p/u"],"agent":"claude","model":"m1","message":"-go"}')"
 check "chat new answers 200"       "$code" 200
 check "chat new returns the chat id" "$(jq -r .id "$TMP/resp")" "$CID"
-check "chat new passes each task"  "$(grep '^chat new' "$C/acc.args" | tail -1)" "chat new p --task p/t --task p/u"
+check "chat new passes each goal"  "$(grep '^chat new' "$C/acc.args" | tail -1)" "chat new p --goal p/t --goal p/u"
 check "chat new then sends"        "$(tail -1 "$C/acc.args")" "chat send $CID --agent claude --model m1 -- -go"
 check "chat new: no message is 400" "$(post "$TOKEN" /api/chat/new '{"project":"p","agent":"claude","message":""}')" 400
 check "chat new: no agent is 400"  "$(post "$TOKEN" /api/chat/new '{"project":"p","message":"x"}')" 400
-check "chat new: bad task is 400"  "$(post "$TOKEN" /api/chat/new '{"project":"p","tasks":["-x"],"agent":"claude","message":"x"}')" 400
-check "GET chat: one session, two tasks" "$(curl -s "http://127.0.0.1:$PORT/api/chat?id=$CID" | jq -c '[(.sessions | length), [.tasks[].task], .chat.chat_id[-1:], .sessions[0].meta.dispatch_id[-1:], (.sessions[0].items | length)]')" '[1,["p/t","p/u"],"1","1",1]'
+check "chat new: bad goal is 400"  "$(post "$TOKEN" /api/chat/new '{"project":"p","goals":["-x"],"agent":"claude","message":"x"}')" 400
+check "GET chat: one session, two goals" "$(curl -s "http://127.0.0.1:$PORT/api/chat?id=$CID" | jq -c '[(.sessions | length), [.goals[].goal], .chat.chat_id[-1:], .sessions[0].meta.dispatch_id[-1:], (.sessions[0].items | length)]')" '[1,["p/t","p/u"],"1","1",1]'
 check "GET chat: bad id is 400"    "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/chat?id=../x")" 400
 check "GET chat: unknown id is 404" "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/chat?id=dddddddd-0000-0000-0000-0000000000ff")" 404
-check "state lists the chat"       "$(curl -s "http://127.0.0.1:$PORT/api/state" | jq -c --arg c "$CID" '[.chats[] | select(.id == $c) | [.id[-1:], .project, .state, .tasks, .agents]]')" '[["1","p","waiting",["p/t","p/u"],["claude"]]]'
+check "state lists the chat"       "$(curl -s "http://127.0.0.1:$PORT/api/state" | jq -c --arg c "$CID" '[.chats[] | select(.id == $c) | [.id[-1:], .project, .state, .goals, .agents]]')" '[["1","p","waiting",["p/t","p/u"],["claude"]]]'
 check "state: the session names its chat" "$(curl -s "http://127.0.0.1:$PORT/api/state" | jq -c --arg c "$CID" '[.sessions[] | select(.dispatch.chat_id == $c) | .dispatch.chat_id[-1:]]')" '["1"]'
 code="$(post "$TOKEN" /api/chat/send '{"id":"'"$CID"'","agent":"codex","message":"more"}')"
 check "chat send passes the options" "$code" 200
 check "chat send args"             "$(tail -1 "$C/acc.args")" "chat send $CID --agent codex -- more"
 check "chat send: bad id is 400"   "$(post "$TOKEN" /api/chat/send '{"id":"nope","agent":"claude","message":"x"}')" 400
-code="$(post "$TOKEN" /api/chat/attach '{"id":"'"$CID"'","task":"p/t"}')"
+code="$(post "$TOKEN" /api/chat/attach '{"id":"'"$CID"'","goal":"p/t"}')"
 check "chat attach answers 200" "$code" 200
 check "chat attach args"           "$(tail -1 "$C/acc.args")" "chat attach $CID p/t"
-code="$(post "$TOKEN" /api/chat/attach '{"id":"'"$CID"'","task":"p/bad"}')"
-check "chat attach: bad task is 400" "$code" 400
-check "chat attach: the CLI line"  "$(jq -r .error "$TMP/resp")" "acc: no such task: p/bad"
-code="$(post "$TOKEN" /api/chat/attach '{"id":"'"$CID"'","task":"--x"}')"
-check "chat attach: option-like task is 400" "$code" 400
-code="$(post "$TOKEN" /api/chat/detach '{"id":"'"$CID"'","task":"p/t"}')"
+code="$(post "$TOKEN" /api/chat/attach '{"id":"'"$CID"'","goal":"p/bad"}')"
+check "chat attach: bad goal is 400" "$code" 400
+check "chat attach: the CLI line"  "$(jq -r .error "$TMP/resp")" "acc: no such goal: p/bad"
+code="$(post "$TOKEN" /api/chat/attach '{"id":"'"$CID"'","goal":"--x"}')"
+check "chat attach: option-like goal is 400" "$code" 400
+code="$(post "$TOKEN" /api/chat/detach '{"id":"'"$CID"'","goal":"p/t"}')"
 check "chat detach answers 200" "$code" 200
 check "chat detach args"           "$(tail -1 "$C/acc.args")" "chat detach $CID p/t"
 code="$(post "$TOKEN" /api/chat/rename '{"id":"'"$CID"'","title":"-Fix it"}')"
@@ -272,7 +272,7 @@ printf '\000\001' >"$C/projects/p/notes/bin.md"
 head -c 1100000 /dev/zero | tr '\0' a >"$C/projects/p/notes/big.md"
 get() { curl -s -o "$TMP/resp" -w "%{http_code}" "http://127.0.0.1:$PORT$1"; }
 FQ="/api/file?chat=$CID&path="
-check "GET file: reads a handoff" "$(get "${FQ}projects/p/goals/t.md")" 200
+check "GET file: reads a goal file" "$(get "${FQ}projects/p/goals/t.md")" 200
 check "GET file: the text"        "$(jq -r .text "$TMP/resp" | head -1)" "---"
 M1="$(jq .mtime "$TMP/resp")"
 check "GET file: outside the project is 400" "$(get "${FQ}projects/q/s.md")" 400
@@ -324,8 +324,8 @@ ACC_AGENT=claude ACC_CHAT="$CID2" ACC_GOAL=p/t \
 srv=$!
 for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$PORT/api/state" && break; sleep 0.2; done
 TOKEN="$(curl -s "http://127.0.0.1:$PORT/" | sed -n 's/.*name="cc-token" content="\([^"]*\)".*/\1/p')"
-check "page attach in an agent's env answers 200" "$(post "$TOKEN" /api/chat/attach '{"id":"'"$CID2"'","task":"p/t"}')" 200
-check "page attach is by the user" "$(jq -c '[.events[] | [.type, .task, .by]]' "$C2/.state/chat/$CID2/meta.json")" '[["attach","p/t","user"]]'
+check "page attach in an agent's env answers 200" "$(post "$TOKEN" /api/chat/attach '{"id":"'"$CID2"'","goal":"p/t"}')" 200
+check "page attach is by the user" "$(jq -c '[.events[] | [.type, .goal, .by]]' "$C2/.state/chat/$CID2/meta.json")" '[["attach","p/t","user"]]'
 kill "$srv"; wait "$srv" 2>/dev/null
 
 [ "$fail" = 0 ] && echo "PASS" || { echo "FAIL"; exit 1; }
