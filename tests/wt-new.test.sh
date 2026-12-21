@@ -62,7 +62,7 @@ fi
 H1="$CENTER/projects/demo/goals/task-x.md"
 if grep -q '^repo: repo$' "$H1" &&
    grep -q '^branch: task-x$' "$H1" &&
-   grep -q '^worktree: code/repo/task-x$' "$H1"; then
+   [ "$(awk '/^worktrees:$/{getline; print; exit}' "$H1")" = "  - code/repo/task-x" ]; then
   echo "  ok      fresh goal file bound"
 else
   echo "  FAIL    fresh goal file bound"
@@ -86,7 +86,7 @@ EOF
 body_before="$(awk '/^---$/{f++; next} f>=2' "$H2")"
 "$CENTER/bin/wt-new" repo task-y --project demo >/dev/null 2>&1
 body_after="$(awk '/^---$/{f++; next} f>=2' "$H2")"
-if grep -q '^worktree: code/repo/task-y$' "$H2" &&
+if grep -q '^  - code/repo/task-y$' "$H2" && grep -q '^worktrees:$' "$H2" &&
    grep -q '^repo: repo$' "$H2" &&
    [ "$body_before" = "$body_after" ]; then
   echo "  ok      unbound goal file gains binding, body preserved"
@@ -95,7 +95,7 @@ else
   fail=1
 fi
 
-# --- legacy 'worktree: none' goal file is healed ----------------------------
+# --- a 'branch: none' goal file is healed ------------------------------------
 H3="$CENTER/projects/demo/goals/task-z.md"
 cat >"$H3" <<'EOF'
 ---
@@ -103,7 +103,6 @@ goal: task-z
 project: demo
 repo: repo
 branch: none
-worktree: none
 status: active
 updated: 2026-01-01
 ---
@@ -111,16 +110,16 @@ updated: 2026-01-01
 # task-z
 EOF
 "$CENTER/bin/wt-new" repo task-z --project demo >/dev/null 2>&1
-if grep -q '^worktree: code/repo/task-z$' "$H3" &&
+if grep -q '^  - code/repo/task-z$' "$H3" &&
    grep -q '^branch: task-z$' "$H3" &&
    ! grep -q ': none$' "$H3"; then
-  echo "  ok      legacy none binding healed"
+  echo "  ok      none binding healed"
 else
-  echo "  FAIL    legacy none binding healed"
+  echo "  FAIL    none binding healed"
   fail=1
 fi
 
-# --- foreign binding is never clobbered -----------------------------------
+# --- a second worktree is appended; repo: and branch: stay -------------------
 H4="$CENTER/projects/demo/goals/task-w.md"
 cat >"$H4" <<'EOF'
 ---
@@ -128,20 +127,55 @@ goal: task-w
 project: demo
 repo: repo
 branch: other-branch
-worktree: code/repo/other-goal
+worktrees:
+  - code/repo/other-goal
 status: active
 updated: 2026-01-01
 ---
 
 # task-w
 EOF
-cp "$H4" "$H4.orig"
-if "$CENTER/bin/wt-new" repo task-w --project demo >/dev/null 2>"$TMP/task-w.err" &&
-   cmp -s "$H4" "$H4.orig" &&
-   grep -q "bound to" "$TMP/task-w.err"; then
-  echo "  ok      foreign binding untouched, warns, exits 0"
+"$CENTER/bin/wt-new" repo task-w --project demo >/dev/null 2>&1
+want="$(printf '%s\n' '---' 'goal: task-w' 'project: demo' 'repo: repo' 'branch: other-branch' 'worktrees:' '  - code/repo/other-goal' '  - code/repo/task-w' 'status: active')"
+if [ "$(head -9 "$H4")" = "$want" ]; then
+  echo "  ok      second worktree appended to the list"
 else
-  echo "  FAIL    foreign binding untouched, warns, exits 0"
+  echo "  FAIL    second worktree appended to the list"
+  fail=1
+fi
+
+# --- a worktree in another repo joins the same list ----------------------------
+git clone -q "$TMP/remote.git" "$CENTER/projects/demo/code/repo2/main"
+"$CENTER/bin/wt-new" repo2 task-x --project demo >/dev/null 2>&1
+if [ "$(awk '/^worktrees:$/{f=1; next} f && /^  - /{print; next} f{exit}' "$H1")" = "$(printf '  - code/repo/task-x\n  - code/repo2/task-x')" ] &&
+   grep -q '^repo: repo$' "$H1"; then
+  echo "  ok      worktree in a second repo appended"
+else
+  echo "  FAIL    worktree in a second repo appended"
+  fail=1
+fi
+
+# --- an empty list at the end of the frontmatter -------------------------------
+H5="$CENTER/projects/demo/goals/task-v.md"
+printf -- '---\ngoal: task-v\nproject: demo\nworktrees: []\n---\n\n# task-v\n' >"$H5"
+"$CENTER/bin/wt-new" repo task-v --project demo >/dev/null 2>&1
+if [ "$(cat "$H5")" = "$(printf -- '---\ngoal: task-v\nproject: demo\nworktrees:\n  - code/repo/task-v\n---\n\n# task-v')" ]; then
+  echo "  ok      empty list gains the worktree"
+else
+  echo "  FAIL    empty list gains the worktree"
+  fail=1
+fi
+
+# --- the old key worktree: is refused before anything is created -------------
+H6="$CENTER/projects/demo/goals/task-u.md"
+printf -- '---\ngoal: task-u\nproject: demo\nworktree: code/repo/elsewhere\n---\n' >"$H6"
+cp "$H6" "$H6.orig"
+if ! "$CENTER/bin/wt-new" repo task-u --project demo >/dev/null 2>"$TMP/task-u.err" &&
+   cmp -s "$H6" "$H6.orig" && grep -q "migrate-goals" "$TMP/task-u.err" &&
+   [ ! -e "$CENTER/projects/demo/code/repo/task-u" ]; then
+  echo "  ok      old key refused, nothing created"
+else
+  echo "  FAIL    old key refused, nothing created"
   fail=1
 fi
 

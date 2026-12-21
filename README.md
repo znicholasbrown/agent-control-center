@@ -157,6 +157,21 @@ To start work on a repository, create a worktree for the goal:
 bin/wt-new <repo> <goal-slug>
 ```
 
+`wt-new` adds the worktree to the goal file's `worktrees:` list. A goal
+that changes several repositories has one worktree in each: run `wt-new`
+once per repository. The status page links every listed worktree to the
+goal.
+
+```yaml
+worktrees:
+  - code/api/fix-retry-logic
+  - code/web/fix-retry-logic
+```
+
+Goal files from before the list have the single key `worktree:`. Run
+`bin/migrate-goals` once to convert them; the status page reports the
+old key until then, and `wt-new` refuses to bind such a goal file.
+
 ### The acc command
 
 `acc` is one entry point for the commands in `bin/`. The scripts in
@@ -342,7 +357,7 @@ dashed chip and does not filter.
 A goal **needs cleanup** when its record and the repository disagree, or
 when nobody touched it for 14 days. Examples: the PR merged but the
 goal file is still active; the goal is done but its worktree is still on
-disk; the goal file points at a worktree that does not exist; a session
+disk; the goal file lists a worktree that does not exist; a session
 on it ended without a session-end event.
 
 Each worktree has a five-step track: committed here, pushed, PR open,

@@ -22,7 +22,7 @@ import type { ChatItem, Tokens } from "./dispatch-types.ts";
 import { chatPrompt, codexHooksTrusted, HARNESSES, goalPrompt } from "./harness.ts";
 import { Center } from "./scan.ts";
 import { sessionNote } from "./session-note.ts";
-import { iso, now, parseFrontmatter, ValueError } from "./util.ts";
+import { goalWorktrees, iso, now, parseFrontmatter, ValueError } from "./util.ts";
 
 export interface AccCommand {
   name: string;
@@ -104,7 +104,7 @@ export interface ResolvedGoal { project: string; goal: string; goalFile: string;
 
 /**
  * Find the goal file of <project>/<goal> and the folder the agent works in: the
- * bound worktree when it exists inside the project, else the project folder.
+ * first listed worktree that exists inside the project, else the project folder.
  * Returns the error line when the target is not a goal.
  */
 export function resolveGoal(root: string, target: string): ResolvedGoal | string {
@@ -115,17 +115,20 @@ export function resolveGoal(root: string, target: string): ResolvedGoal | string
   const goalFile = path.join(root, rel);
   if (!fs.existsSync(goalFile)) return `acc: no goal file ${rel}`;
   const projectDir = path.join(root, "projects", project);
-  const wt = parseFrontmatter(fs.readFileSync(goalFile, "utf8")).worktree;
   let cwd = projectDir;
-  if (typeof wt === "string" && wt && wt !== "none") {
+  // The first listed worktree that exists; wt-new appends, so that is the oldest.
+  for (const wt of goalWorktrees(parseFrontmatter(fs.readFileSync(goalFile, "utf8")))) {
     try {
       // Resolve symlinks, then require the folder to stay inside the project.
       const dir = fs.realpathSync(path.join(projectDir, wt));
       const r = path.relative(fs.realpathSync(projectDir), dir);
       const inside = r !== "" && !r.startsWith("..") && !path.isAbsolute(r);
-      if (inside && fs.statSync(dir).isDirectory()) cwd = dir;
+      if (inside && fs.statSync(dir).isDirectory()) {
+        cwd = dir;
+        break;
+      }
     } catch {
-      // missing folder: use the project directory
+      // missing folder: try the next one, else use the project directory
     }
   }
   return { project, goal, goalFile, cwd };

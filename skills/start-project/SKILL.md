@@ -70,7 +70,7 @@ is missing, run `bin/bootstrap.sh` from a control-center checkout.
    create `goals/project-setup.md` from the goal template with that text
    and the user's first concrete next steps.
    The setup goal file is unbound: fill only the goal slug, project, and date
-   placeholders. Do not add `repo:`, `branch:`, or `worktree:` lines —
+   placeholders. Do not add `repo:`, `branch:`, or `worktrees:` lines —
    `bin/wt-new` adds them when a worktree is created for a goal.
 7. **Sync.** Run `$CC/bin/sync.sh push`. This commits and pushes ONLY
    control-center docs (`projects/`, `memory/`) — this narrow scope is

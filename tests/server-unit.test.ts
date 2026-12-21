@@ -25,11 +25,19 @@ import { Center } from "../dashboard/server/scan.ts";
 import { readSessionRecord } from "../dashboard/server/session-record.ts";
 import { sessionNote } from "../dashboard/server/session-note.ts";
 import {
-  firstLine, iso, normalizeStatus, parseFrontmatter, parseTime, pySplitLines, pyStrip, section,
+  firstLine, goalWorktrees, iso, normalizeStatus, parseFrontmatter, parseTime, pySplitLines, pyStrip, section,
 } from "../dashboard/server/util.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DAY = 86400;
+
+test("goalWorktrees reads the worktrees: list, not the old worktree: key", () => {
+  const fm = (t: string) => parseFrontmatter(`---\n${t}\n---\n`);
+  assert.deepEqual(goalWorktrees(fm("worktrees:\n  - code/a/x\n  - 'code/b/x'\n  - code/a/x\n  - none")), ["code/a/x", "code/b/x"]);
+  assert.deepEqual(goalWorktrees(fm("worktrees: []")), []);
+  assert.deepEqual(goalWorktrees(fm("worktrees: code/a/x")), ["code/a/x"]);
+  assert.deepEqual(goalWorktrees(fm("worktree: code/a/x")), []);
+});
 
 test("parseFrontmatter reads scalars, lists of maps, and nested maps", () => {
   const fm = parseFrontmatter([
@@ -107,36 +115,45 @@ test("classify a synthetic goal", () => {
   const center = new Center(ROOT);
   const project = { slug: "p", status: "active" };
   const recent = iso(Date.now() / 1000 - DAY);
-  const goal = (over: object) => ({ status: "active", status_raw: "active", worktree_key: null, last_activity: recent, ...over });
-  const wt = (merge: object, extra: object = {}) => ({ id: "p/r/w", missing: false, merge, cleanup: { safe: true }, ...extra });
+  const goal = (over: object) => ({ status: "active", status_raw: "active", last_activity: recent, ...over });
+  const wt = (merge: object, extra: object = {}) => ({ id: "p/r/w", repo: "r", name: "w", missing: false, merge, cleanup: { safe: true }, ...extra });
 
-  assert.deepEqual(center.classify(goal({}), project, null, []), ["inflight", []]);
-  assert.deepEqual(center.classify(goal({ status: "paused" }), project, null, []), ["paused", []]);
+  assert.deepEqual(center.classify(goal({}), project, [], [], []), ["inflight", []]);
+  assert.deepEqual(center.classify(goal({ status: "paused" }), project, [], [], []), ["paused", []]);
 
-  const [b1, r1] = center.classify(goal({}), project, wt({ state: "merged", label: "Merged into main" }, { pr: { number: 7 } }), []);
+  const [b1, r1] = center.classify(goal({}), project, [wt({ state: "merged", label: "Merged into main" }, { pr: { number: 7 } })], [], []);
   assert.equal(b1, "dangling");
   assert.deepEqual(r1, [{ code: "merged-not-done", text: "Merged into main (PR #7)" }]);
 
-  const [b2, r2] = center.classify(goal({ status: "done" }), project, wt({ state: "merged" }), []);
+  const [b2, r2] = center.classify(goal({ status: "done" }), project, [wt({ state: "merged" })], [], []);
   assert.equal(b2, "archived");
   assert.equal(r2[0].code, "done-worktree");
 
-  const [b3, r3] = center.classify(goal({ status: "weird", status_raw: "weird" }), project, null, []);
+  const [b3, r3] = center.classify(goal({ status: "weird", status_raw: "weird" }), project, [], [], []);
   assert.equal(b3, "inflight");
   assert.equal(r3[0].code, "unknown-status");
 
   const old = iso(Date.now() / 1000 - 20 * DAY);
-  const [b4, r4] = center.classify(goal({ last_activity: old }), project, null, []);
+  const [b4, r4] = center.classify(goal({ last_activity: old }), project, [], [], []);
   assert.equal(b4, "dangling");
   assert.deepEqual(r4, [{ code: "stale", text: "No activity for 20 days" }]);
 
-  const [b5, r5] = center.classify(goal({ worktree_key: "code/r/gone" }), project, null, [{ state: "lost", id: "abcdef0123" }]);
+  const [b5, r5] = center.classify(goal({}), project, [], ["code/r/gone"], [{ state: "lost", id: "abcdef0123" }]);
   assert.equal(b5, "dangling");
   assert.deepEqual(r5.map((r) => r.code), ["worktree-missing", "session-lost"]);
-  const [, r6] = center.classify(goal({}), project, wt({}), [{ state: "lost", id: "abcdef0123" }]);
+  const [, r6] = center.classify(goal({}), project, [wt({})], [], [{ state: "lost", id: "abcdef0123" }]);
   assert.deepEqual(r6, [{ code: "session-lost", text: "Session abcdef01 stopped without saving" }]);
 
-  assert.equal(center.classify(goal({}), { slug: "p", status: "done" }, null, [])[0], "archived");
+  assert.equal(center.classify(goal({}), { slug: "p", status: "done" }, [], [], [])[0], "archived");
+
+  // Several worktrees: merged-not-done only when all are merged, and each reason names its worktree.
+  const w2 = (merge: object, extra: object = {}) => wt(merge, { id: "p/s/w", repo: "s", ...extra });
+  const [b7, r7] = center.classify(goal({}), project, [wt({ state: "merged", label: "Merged" }), w2({ state: "pushed" })], [], []);
+  assert.deepEqual([b7, r7], ["inflight", []]);
+  const [, r8] = center.classify(goal({}), project, [wt({ state: "merged", label: "Merged" }), w2({ state: "merged", label: "Merged" }, { pr: { number: 3 } })], [], []);
+  assert.deepEqual(r8.map((r) => r.text), ["r/w: Merged", "s/w: Merged (PR #3)"]);
+  const [, r9] = center.classify(goal({ status: "done" }), project, [wt({}), w2({}, { cleanup: { safe: false, reason: "2 commits not pushed" } })], [], []);
+  assert.deepEqual(r9.map((r) => r.text), ["r/w: Worktree still on disk", "s/w: Worktree has work not on the remote: 2 commits not pushed"]);
 });
 
 test("firstParagraph joins wrapped lines and stops at the next item", async () => {
@@ -1266,7 +1283,7 @@ test("migrateDispatches from two processes makes one chat per goal", async () =>
   assert.equal(readMeta(root, rows[0][0])!.chat_id, readMeta(root, rows[1][0])!.chat_id);
 });
 
-test("the scan names each kind of data from before the rename to goals", () => {
+test("the scan names each kind of old data: from before the rename to goals, and the worktree: key", () => {
   withStore((root) => {
     const center = new Center(root);
     const pr = { slug: "p", dir: path.join(root, "projects", "p") };
@@ -1282,9 +1299,14 @@ test("the scan names each kind of data from before the rename to goals", () => {
     for (const n of ["a", "b"]) fs.writeFileSync(path.join(sdir, `${n}.json`), JSON.stringify({ version: 1, task: "p/t" }));
     fs.writeFileSync(path.join(sdir, "c.json"), JSON.stringify({ version: 1, goal: "p/t" }));
     fs.writeFileSync(path.join(sdir, "torn.json"), "{");
+    const gdir = path.join(pr.dir, "goals");
+    fs.mkdirSync(gdir, { recursive: true });
+    for (const n of ["a", "b"]) fs.writeFileSync(path.join(gdir, `${n}.md`), "---\nstatus: active\nworktree: code/r/x\n---\n");
+    fs.writeFileSync(path.join(gdir, "c.md"), "---\nstatus: active\nworktrees:\n  - code/r/x\n---\nworktree: in the body\n");
     const fix = "from before the rename to goals; run bin/migrate-goals";
     assert.deepEqual(center.oldDataErrors([pr]), [
       `projects/p/handoffs/: a folder ${fix}`,
+      "projects/p/goals/: 2 goal files use the old key worktree:, from before a goal had a list of worktrees; run bin/migrate-goals",
       `.state/sessions/: 2 records ${fix}`,
       `.state/dispatch/: 1 record ${fix}`,
       `.state/chat/: 1 record ${fix}`,
@@ -1341,8 +1363,8 @@ function filesCenter() {
     fs.writeFileSync(path.join(root, rel), text);
   };
   w("projects/demo/PROJECT.md", "---\nslug: demo\n---\n");
-  w("projects/demo/goals/t1.md", "---\nstatus: active\nworktree: code/r/t1\n---\nBody\n");
-  w("projects/demo/goals/t2.md", "---\nstatus: active\nworktree: code/r/gone\n---\n");
+  w("projects/demo/goals/t1.md", "---\nstatus: active\nworktrees:\n  - code/r/t1\n---\nBody\n");
+  w("projects/demo/goals/t2.md", "---\nstatus: active\nworktrees:\n  - code/r/gone\n---\n");
   w("projects/demo/notes/old.md", "old");
   w("projects/demo/notes/new.md", "new");
   fs.utimesSync(path.join(root, "projects/demo/notes/old.md"), 1000, 1000);
@@ -1429,7 +1451,7 @@ test("projectDocs, searchFiles, and chatWorktrees follow the attached goals", ()
 test("searchFiles within a worktree lists only its files, whatever the docs and other worktrees hold", () => {
   const { root } = filesCenter();
   for (let i = 0; i < 60; i++) fs.writeFileSync(path.join(root, `projects/demo/notes/n${i}.md`), "n");
-  fs.writeFileSync(path.join(root, "projects/demo/goals/t3.md"), "---\nstatus: active\nworktree: code/r/t3\n---\n");
+  fs.writeFileSync(path.join(root, "projects/demo/goals/t3.md"), "---\nstatus: active\nworktrees:\n  - code/r/t3\n---\n");
   const wt3 = path.join(root, "projects/demo/code/r/t3");
   fs.mkdirSync(path.join(wt3, "lib"), { recursive: true });
   spawnSync("git", ["init", "-q"], { cwd: wt3 });

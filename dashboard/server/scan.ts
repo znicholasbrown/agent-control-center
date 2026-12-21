@@ -23,7 +23,7 @@ import {
 import { linearWorkspace, ticketLinks } from "./tickets.ts";
 import {
   cmpStr, escapeRe, exists, firstLine, firstParagraph, get, gh, gitOffline as git, githubSlug, globSuffix, isDir, iso, listDir, mtime,
-  netLimit, normalizeStatus, now, or, parseFrontmatter, parseTime, pmap, pyInt, pyLstrip, pySlice,
+  goalWorktrees, netLimit, normalizeStatus, now, or, parseFrontmatter, parseTime, pmap, pyInt, pyLstrip, pySlice,
   pySplitLines, pySplitWs, pyStr, pyStrip, readText, realpath, run, runRaw, section, sortedStrs, stem,
   subdirs, truthy, zipObj, gitLimit, noAutoMaintenance, GIT_OFFLINE_ENV,
 } from "./util.ts";
@@ -668,6 +668,15 @@ export class Center {
     const out: string[] = [];
     for (const pr of projects) {
       if (isDir(path.join(pr.dir, "handoffs"))) out.push(`projects/${pr.slug}/handoffs/: a folder ${old}`);
+      // The single key worktree: became the list worktrees:, which the scan reads alone.
+      const n = globSuffix(path.join(pr.dir, "goals"), ".md").filter((f) => {
+        try {
+          return "worktree" in parseFrontmatter(readText(f));
+        } catch {
+          return false;
+        }
+      }).length;
+      if (n) out.push(`projects/${pr.slug}/goals/: ${n} goal ${n === 1 ? "file uses" : "files use"} the old key worktree:, from before a goal had a list of worktrees; run bin/migrate-goals`);
     }
     const hasTask = (o: unknown) => typeof o === "object" && o !== null && "task" in o;
     const sdir = path.join(this.root, ".state", "sessions");
@@ -1019,21 +1028,26 @@ export class Center {
         const fm = parseFrontmatter(text);
         const raw = or(get(fm, "status"), "active");
         const st = normalizeStatus(raw);
-        let wt: Obj | null = null;
-        const wtKey = get(fm, "worktree");
-        if (truthy(wtKey) && wtKey !== "none") {
-          const p = path.isAbsolute(String(wtKey)) ? String(wtKey) : path.join(pr.dir, String(wtKey));
-          wt = byPath.get(realpath(p)) ?? null;
+        // Every listed worktree that is on this machine, in the listed order.
+        // A goal file with no list falls back to its repo: and branch: keys.
+        const wtKeys = goalWorktrees(fm);
+        const wts: Obj[] = [];
+        const missing: string[] = [];
+        for (const k of wtKeys) {
+          const w = byPath.get(realpath(path.isAbsolute(k) ? k : path.join(pr.dir, k)));
+          if (!w) missing.push(k);
+          else if (!truthy(w.is_main) && !wts.includes(w)) wts.push(w);
         }
-        if (!wt && truthy(get(fm, "repo")) && fm.branch !== undefined && fm.branch !== null && fm.branch !== "none") {
-          wt = byBranch.get(JSON.stringify([pr.slug, fm.repo, fm.branch])) ?? null;
+        if (!wtKeys.length && truthy(get(fm, "repo")) && fm.branch !== undefined && fm.branch !== null && fm.branch !== "none") {
+          const w = byBranch.get(JSON.stringify([pr.slug, fm.repo, fm.branch]));
+          if (w && !truthy(w.is_main)) wts.push(w);
         }
-        if (wt && truthy(wt.is_main)) wt = null;
-        if (wt) claimed.add(wt.id);
+        for (const w of wts) claimed.add(w.id);
+        const ids = new Set(wts.map((w) => w.id));
         const tid = `${pr.slug}/${stem(f)}`;
-        const ss = sessions.filter((s) => wt && s.worktree_id === wt.id);
+        const ss = sessions.filter((s) => ids.has(s.worktree_id));
         const times = [parseTime(get(fm, "updated")), mtime(f)];
-        if (wt) times.push(parseTime(wt.last_activity));
+        for (const w of wts) times.push(parseTime(w.last_activity));
         for (const s of ss) times.push(parseTime(s.last_activity));
         const valid = times.filter((t): t is number => t !== null);
         const last = valid.length ? Math.max(...valid) : null;
@@ -1045,12 +1059,12 @@ export class Center {
           status_raw: pyStr(raw), status: st,
           repo: get(fm, "repo"), branch: get(fm, "branch"), ticket: get(fm, "ticket"),
           ticket_links: ticketLinks(get(fm, "ticket"), pr.tracker, fallbackLinear),
-          worktree_key: wtKey, worktree_id: wt ? wt.id : null,
+          worktree_keys: wtKeys, worktree_ids: wts.map((w) => w.id),
           updated: get(fm, "updated"), last_activity: iso(last),
           sessions: ss.map((s) => s.id),
           goal_path: f, goal_rel: `projects/${pr.slug}/goals/${path.basename(f)}`,
         };
-        [t.bucket, t.reasons] = this.classify(t, pr, wt, ss);
+        [t.bucket, t.reasons] = this.classify(t, pr, wts, missing, ss);
         out.push(t);
       }
     }
@@ -1064,7 +1078,7 @@ export class Center {
         id: `${w.project}/~${w.repo}/${w.name}`, project: w.project, goal: null,
         kind: "orphan-worktree", title: `${w.repo}/${w.name}`,
         status: "none", status_raw: "", bucket: "dangling", reasons,
-        repo: w.repo, branch: get(w, "branch"), worktree_id: w.id,
+        repo: w.repo, branch: get(w, "branch"), worktree_ids: [w.id],
         last_activity: get(w, "last_activity"), sessions: [],
       });
     }
@@ -1074,7 +1088,8 @@ export class Center {
     return out;
   }
 
-  classify(t: Obj, project: Obj, wt: Obj | null, ss: Obj[]): [string, Reason[]] {
+  /** wts: the goal's worktrees on this machine; missing: listed keys that match none. */
+  classify(t: Obj, project: Obj, wts: Obj[], missing: string[], ss: Obj[]): [string, Reason[]] {
     const st: string = t.status;
     const reasons: Reason[] = [];
     const r = (code: string, text: string) => reasons.push({ code, text });
@@ -1089,22 +1104,28 @@ export class Center {
         r("unknown-status", `Unknown status "${t.status_raw}"`);
       }
     }
-    const merge: Obj = or(get(wt, "merge"), {});
-    const pr: Obj = or(get(wt, "pr"), {});
+    // With several worktrees, a reason about one of them names it.
+    const named = (w: Obj, text: string) => wts.length > 1 ? `${w.repo}/${w.name}: ${text}` : text;
     if (base === "archived") {
-      if (wt && !wt.missing) {
-        const cl: Obj = or(get(wt, "cleanup"), {});
-        if (truthy(get(cl, "safe"))) r("done-worktree", "Worktree still on disk");
-        else r("done-unsaved", `Worktree has work not on the remote: ${pyStr(get(cl, "reason"))}`);
+      for (const w of wts) {
+        if (w.missing) continue;
+        const cl: Obj = or(get(w, "cleanup"), {});
+        if (truthy(get(cl, "safe"))) r("done-worktree", named(w, "Worktree still on disk"));
+        else r("done-unsaved", named(w, `Worktree has work not on the remote: ${pyStr(get(cl, "reason"))}`));
       }
       return [base, reasons];
     }
-    const wk = get(t, "worktree_key");
-    if (truthy(wk) && wk !== "none" && !wt) r("worktree-missing", `Worktree ${pyStr(wk)} not found`);
-    if (get(merge, "state") === "merged") {
-      r("merged-not-done", `${pyStr(get(merge, "label"))}` + (truthy(pr) ? ` (PR #${pyStr(get(pr, "number"))})` : ""));
-    } else if (get(merge, "state") === "closed") {
-      r("pr-closed", `PR #${pyStr(get(pr, "number"))} closed without merging`);
+    for (const k of missing) r("worktree-missing", `Worktree ${k} not found`);
+    // Merged but not done only when every worktree is merged: the others still hold work.
+    const allMerged = wts.length > 0 && wts.every((w) => get(get(w, "merge"), "state") === "merged");
+    for (const w of wts) {
+      const merge: Obj = or(get(w, "merge"), {});
+      const pr: Obj = or(get(w, "pr"), {});
+      if (allMerged) {
+        r("merged-not-done", named(w, `${pyStr(get(merge, "label"))}` + (truthy(pr) ? ` (PR #${pyStr(get(pr, "number"))})` : "")));
+      } else if (get(merge, "state") === "closed") {
+        r("pr-closed", named(w, `PR #${pyStr(get(pr, "number"))} closed without merging`));
+      }
     }
     for (const s of ss) {
       if (s.state === "lost") r("session-lost", `Session ${pySlice(pyStr(s.id), 8)} stopped without saving`);
@@ -1167,7 +1188,7 @@ export class Center {
 
   attachGoals(worktrees: Obj[], goals: Obj[]): void {
     const byWt = new Map<string, Obj>();
-    for (const t of goals) if (truthy(get(t, "worktree_id")) && truthy(get(t, "goal"))) byWt.set(t.worktree_id, t);
+    for (const t of goals) if (truthy(get(t, "goal"))) for (const id of t.worktree_ids) byWt.set(id, t);
     for (const w of worktrees) {
       const t = byWt.get(w.id);
       w.goal_id = t ? t.id : null;

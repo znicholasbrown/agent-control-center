@@ -9,7 +9,7 @@ import path from "node:path";
 import { attachedGoals, readChat } from "./chat.ts";
 import type { ChatMeta } from "./chat.ts";
 import { chatDispatches, readItems } from "./dispatch.ts";
-import { isDir, isFile, parseFrontmatter, pyStr, realpath } from "./util.ts";
+import { goalWorktrees, isDir, isFile, parseFrontmatter, realpath } from "./util.ts";
 
 const SLUG = /^[a-z0-9][a-z0-9._-]*$/i;
 const MAX_RESULTS = 50;
@@ -126,7 +126,7 @@ function git(cwd: string, args: string[]): string | null {
   }
 }
 
-/** The worktrees of the attached goals (from each goal file's `worktree:`) that exist on disk. */
+/** The worktrees of the attached goals (from each goal file's `worktrees:`) that exist on disk. */
 function worktreeDirs(root: string, chat: ChatMeta): { dir: string; rel: string; id: string }[] {
   const proj = projectDir(root, chat.project);
   if (!proj) return [];
@@ -141,20 +141,21 @@ function worktreeDirs(root: string, chat: ChatMeta): { dir: string; rel: string;
     } catch {
       continue;
     }
-    const key = pyStr(parseFrontmatter(text).worktree ?? "");
-    if (!key || key === "none" || path.isAbsolute(key)) continue;
-    const dir = path.join(root, "projects", project, key);
-    let real: string;
-    try {
-      real = fs.realpathSync.native(dir);
-    } catch {
-      continue;
+    for (const key of goalWorktrees(parseFrontmatter(text))) {
+      if (path.isAbsolute(key)) continue;
+      const dir = path.join(root, "projects", project, key);
+      let real: string;
+      try {
+        real = fs.realpathSync.native(dir);
+      } catch {
+        continue;
+      }
+      if (!inside(proj, real) || !isDir(real) || seen.has(real)) continue;
+      const parts = path.relative(proj, real).split(path.sep);
+      if (parts[0] !== "code" || parts.length !== 3) continue;
+      seen.add(real);
+      out.push({ dir: real, rel: `projects/${project}/${parts.join("/")}`, id: `${project}/${parts[1]}/${parts[2]}` });
     }
-    if (!inside(proj, real) || !isDir(real) || seen.has(real)) continue;
-    const parts = path.relative(proj, real).split(path.sep);
-    if (parts[0] !== "code" || parts.length !== 3) continue;
-    seen.add(real);
-    out.push({ dir: real, rel: `projects/${project}/${parts.join("/")}`, id: `${project}/${parts[1]}/${parts[2]}` });
   }
   return out;
 }

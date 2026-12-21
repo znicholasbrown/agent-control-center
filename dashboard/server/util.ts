@@ -548,6 +548,22 @@ export function parseFrontmatter(text: string): Obj {
   return out;
 }
 
+/**
+ * The worktrees a goal file lists under `worktrees:`, as written (paths
+ * relative to the project folder), without empty items and duplicates. The old
+ * single key `worktree:` is not read: oldDataErrors reports it.
+ */
+export function goalWorktrees(fm: Obj): string[] {
+  const v = fm.worktrees;
+  const items = Array.isArray(v) ? v : typeof v === "string" ? [v] : [];
+  const out: string[] = [];
+  for (const it of items) {
+    if (typeof it !== "string" || !it || it === "none" || out.includes(it)) continue;
+    out.push(it);
+  }
+  return out;
+}
+
 /** Body of a '## heading' section, without HTML comments. */
 export function section(text: string, heading: string, ignoreCase = true): string {
   const re = new RegExp(`^##\\s+${escapeRe(heading)}\\s*$([\\s\\S]*?)(?=^##\\s|(?![\\s\\S]))`, ignoreCase ? "mi" : "m");

@@ -49,11 +49,13 @@ Cross-project mistakes waste time and tokens. Follow these rules:
 
 - `code/<repo>/main` is the reference checkout. Read it, pull it, never
   edit it.
-- Create a worktree only when you are about to edit repo X and no
-  worktree is bound to your current goal. Use `bin/wt-new <repo> <goal-slug>`.
+- Create a worktree only when you are about to edit repo X and your
+  current goal has no worktree in repo X. Use `bin/wt-new <repo> <goal-slug>`.
   It creates `code/<repo>/<goal-slug>`, copies untracked env files, and
-  creates the goal file if missing. Then it binds the goal file to the worktree.
-  A goal file without a `worktree:` frontmatter key is unbound.
+  creates the goal file if missing. Then it adds the worktree to the goal
+  file's `worktrees:` frontmatter list. A goal may have worktrees in several
+  repos: run `wt-new` once per repo. A goal file without a `worktrees:` list
+  is unbound.
 - To create a goal before any code work, use `bin/goal-new <goal-slug>`.
   It writes the goal file and creates no worktree. People
   create goals the same way from the status page (New goal).

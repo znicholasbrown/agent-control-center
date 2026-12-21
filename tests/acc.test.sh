@@ -118,12 +118,15 @@ exit "\${SYNC_EXIT:-0}"
 STUB
 chmod +x "$C/bin/sync.sh"
 H1="$C/projects/demo/goals"
-printf -- '---\nstatus: active\nworktree: code/repo/pushed-goal\n---\nBody\n' >"$H1/pushed-goal.md"
+printf -- '---\nstatus: active\nworktrees:\n  - code/repo/pushed-goal\n---\nBody\n' >"$H1/pushed-goal.md"
+# several worktrees: the first that exists; the old key worktree: is not read
+printf -- '---\nstatus: active\nworktrees:\n  - code/repo/gone\n  - code/repo/pushed-goal\n  - code/repo/plain\n---\nBody\n' >"$H1/multi.md"
+printf -- '---\nstatus: active\nworktree: code/repo/pushed-goal\n---\nBody\n' >"$H1/old-key.md"
 printf -- '---\nstatus: active\n---\nBody\n' >"$H1/plain.md"
-printf -- '---\nstatus: active\nworktree: none\n---\nBody\n' >"$H1/none.md"
-printf -- '---\nstatus: active\nworktree: code/repo/gone\n---\nBody\n' >"$H1/gone.md"
+printf -- '---\nstatus: active\nworktrees: []\n---\nBody\n' >"$H1/none.md"
+printf -- '---\nstatus: active\nworktrees:\n  - code/repo/gone\n---\nBody\n' >"$H1/gone.md"
 mkdir -p "$C/projects/other/code/x"
-printf -- '---\nstatus: active\nworktree: ../other/code/x\n---\nBody\n' >"$H1/escape.md"
+printf -- '---\nstatus: active\nworktrees:\n  - ../other/code/x\n---\nBody\n' >"$H1/escape.md"
 export STUB_OUT="$TMP/stub.out"
 WT="$(cd "$C/projects/demo/code/repo/pushed-goal" && pwd -P)"
 DEMO="$(cd "$C/projects/demo" && pwd -P)"
@@ -140,9 +143,13 @@ check "acc run syncs pull then push" '[ "$(cat "$TMP/sync.log")" = "$(printf "pu
 runacc demo/plain
 check "acc run without worktree key starts in the project" 'grep -qx "cwd=$DEMO" "$STUB_OUT"'
 runacc demo/none
-check "acc run with worktree none starts in the project" 'grep -qx "cwd=$DEMO" "$STUB_OUT"'
+check "acc run with an empty worktrees list starts in the project" 'grep -qx "cwd=$DEMO" "$STUB_OUT"'
 runacc demo/gone
 check "acc run with a missing worktree folder starts in the project" 'grep -qx "cwd=$DEMO" "$STUB_OUT"'
+runacc demo/multi
+check "acc run with several worktrees starts in the first that exists" 'grep -qx "cwd=$WT" "$STUB_OUT"'
+runacc demo/old-key
+check "acc run does not read the old key worktree:" 'grep -qx "cwd=$DEMO" "$STUB_OUT"'
 runacc demo/escape
 check "acc run ignores a worktree outside the project" 'grep -qx "cwd=$DEMO" "$STUB_OUT"'
 runacc ../x

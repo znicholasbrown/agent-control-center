@@ -3,6 +3,7 @@ goal: {{GOAL_SLUG}}
 project: {{PROJECT_SLUG}}
 status: active   # active | paused | done | abandoned
 updated: {{DATE}}
+# worktrees: a list that bin/wt-new fills, one "  - code/<repo>/<goal>" line per worktree
 ---
 
 # {{GOAL_SLUG}}

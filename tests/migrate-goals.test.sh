@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests for bin/migrate-goals: it moves handoffs/ to goals/, renames the
-# task key in goal files and stored records, reduces chats to one goal,
+# task key in goal files and stored records, turns the worktree: key into
+# the worktrees: list, reduces chats to one goal,
 # keeps file times, and changes nothing on a second run.
 # Run: tests/migrate-goals.test.sh
 set -u
@@ -28,6 +29,12 @@ printf -- '---\ntask: fix-login\nproject: demo\nstatus: active\n---\n\n# fix-log
 printf -- '---\ntask: old\ngoal: kept\n---\n' >"$P/handoffs/both.md"
 printf 'No frontmatter.\ntask: stays\n' >"$P/handoffs/plain.md"
 touch -t 202601011200 "$P/handoffs/fix-login.md"
+# worktree: x becomes worktrees: [x]; none goes; an existing list gains it once
+printf -- '---\ntask: wt1\nproject: demo\nrepo: repo\nworktree: code/repo/wt1  # bound\nstatus: active\n---\n\nworktree: body stays\n' >"$P/handoffs/wt1.md"
+printf -- '---\nproject: demo\nworktree: none\nstatus: active\n---\n' >"$P/handoffs/wt-none.md"
+printf -- '---\nproject: demo\nworktrees:\n  - code/repo/a\nworktree: "code/repo/b"\nstatus: active\n---\n' >"$P/handoffs/wt-both.md"
+printf -- '---\nproject: demo\nworktree: code/repo/a\nworktrees:\n  - code/repo/a\n---\n' >"$P/handoffs/wt-dup.md"
+touch -t 202601011200 "$P/handoffs/wt1.md"
 printf 'Read projects/demo/handoffs/fix-login.md and templates/handoff.md; myhandoffs/x stays.\nThe handoffs/ folder stays.\nhandoffs/a.md becomes goals/a.md\n' >"$P/notes/2026-01-01-n.md"
 printf 'In code: handoffs/a.md\n' >"$P/code/repo/main/README.md"
 printf 'See [x](../../projects/demo/handoffs/fix-login.md).\n' >"$C/memory/global/m.md"
@@ -73,6 +80,14 @@ check "renames the frontmatter key" 'grep -qx "goal: fix-login" "$P/goals/fix-lo
 check "leaves task: when goal: is already set" 'grep -qx "task: old" "$P/goals/both.md" && grep -qx "goal: kept" "$P/goals/both.md"'
 check "leaves task: outside frontmatter" 'grep -qx "task: stays" "$P/goals/plain.md"'
 check "keeps the goal file mtime" '[ "$(mtime "$P/goals/fix-login.md")" = "$(mtime "$C/memory/global/m.md")" ]'
+check "worktree: becomes a one-item list in place" \
+  '[ "$(cat "$P/goals/wt1.md")" = "$(printf -- "---\ngoal: wt1\nproject: demo\nrepo: repo\nworktrees:\n  - code/repo/wt1\nstatus: active\n---\n\nworktree: body stays")" ]'
+check "worktree: none is dropped" '[ "$(cat "$P/goals/wt-none.md")" = "$(printf -- "---\nproject: demo\nstatus: active\n---")" ]'
+check "worktree: joins an existing list" \
+  '[ "$(cat "$P/goals/wt-both.md")" = "$(printf -- "---\nproject: demo\nworktrees:\n  - code/repo/a\n  - code/repo/b\nstatus: active\n---")" ]'
+check "worktree: already in the list is not added twice" \
+  '[ "$(cat "$P/goals/wt-dup.md")" = "$(printf -- "---\nproject: demo\nworktrees:\n  - code/repo/a\n---")" ]'
+check "keeps the mtime of a converted goal file" '[ "$(mtime "$P/goals/wt1.md")" = "$(mtime "$C/memory/global/m.md")" ]'
 check "rewrites handoffs/ paths in goal files" 'grep -q "See goals/other.md." "$P/goals/fix-login.md"'
 check "rewrites handoffs/ paths in notes, not other words" \
   'grep -qx "Read projects/demo/goals/fix-login.md and templates/handoff.md; myhandoffs/x stays." "$P/notes/2026-01-01-n.md"'

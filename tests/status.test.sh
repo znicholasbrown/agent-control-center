@@ -61,6 +61,9 @@ wt dirty-goal -b dirty-b origin/main
 echo x >>"$C/projects/demo/code/repo/dirty-goal/f"
 wt done-goal -b done-b --track origin/merged-b
 wt orphan -b orphan-b origin/main
+# one goal with two worktrees
+wt multi-a -b multi-a origin/main
+wt multi-b -b multi-b origin/main
 # a non-ASCII file name that trunk does not have: must not read as merged
 wt quoted-goal -b quoted-b origin/main
 (cd "$C/projects/demo/code/repo/quoted-goal" && echo q >"café.txt" && git add . && git commit -qm "quoted")
@@ -69,14 +72,17 @@ wt vanish-goal -b vanish-b origin/main
 (cd "$C/projects/demo/code/repo/vanish-goal" && echo v >v && git add v && git commit -qm "vanish")
 rm -rf "$C/projects/demo/code/repo/vanish-goal"
 
-goal_file() {  # slug status worktree
+goal_file() {  # slug status worktree... (none: no worktrees: list)
+  local list="" w
+  if [ "$3" != none ]; then list="worktrees:"; for w in "${@:3}"; do list="$list
+  - $w"; done; fi
   cat >"$C/projects/demo/goals/$1.md" <<EOF
 ---
 goal: $1
 project: demo
 repo: repo
 status: $2
-worktree: $3
+$list
 updated: $(date +%Y-%m-%d)
 ---
 
@@ -98,6 +104,9 @@ goal_file dirty-goal paused code/repo/dirty-goal
 goal_file done-goal done code/repo/done-goal
 goal_file gone-goal active code/repo/gone-goal
 goal_file old-goal done none
+goal_file multi-goal active code/repo/multi-a code/repo/multi-b code/repo/multi-gone
+# the old single key: not read, and reported as old data
+printf -- '---\nstatus: active\nworktree: code/repo/orphan\n---\n' >"$C/projects/demo/goals/legacy-goal.md"
 
 # ---- sessions: one live (this shell's claude ancestor is not needed: the
 # hook finds no claude process, so we write pid records directly) -------------
@@ -228,7 +237,13 @@ check "dirty paused goal is paused"      "$(goal dirty-goal) | .bucket" paused
 check "done goal with worktree dangles"  "$(goal done-goal) | .reasons[0].code" done-worktree
 check "missing worktree is flagged"      "$(goal gone-goal) | .reasons[0].code" worktree-missing
 check "done goal, no worktree, archived" "$(goal old-goal) | .bucket" archived
-check "orphan worktree is listed"        "[.goals[] | select(.kind == \"orphan-worktree\") | .worktree_id] | index(\"demo/repo/orphan\") != null" true
+check "orphan worktree is listed"        "[.goals[] | select(.kind == \"orphan-worktree\") | .worktree_ids[0]] | index(\"demo/repo/orphan\") != null" true
+check "goal links every listed worktree" "$(goal multi-goal) | .worktree_ids | join(\",\")" "demo/repo/multi-a,demo/repo/multi-b"
+check "goal keeps the listed keys"       "$(goal multi-goal) | .worktree_keys | length" 3
+check "each listed worktree names the goal" "[.worktrees[] | select(.id | startswith(\"demo/repo/multi-\"))] | map(.goal_id) | join(\",\")" demo/multi-goal,demo/multi-goal
+check "a listed worktree not found is flagged" "$(goal multi-goal) | .reasons | map(select(.code == \"worktree-missing\")) | .[0].text" "Worktree code/repo/multi-gone not found"
+check "the old key worktree: is not read" "$(goal legacy-goal) | .worktree_ids | length" 0
+check "the old key worktree: is reported" "[.errors[] | select(contains(\"old key worktree:\"))] | length" 1
 
 echo "worktrees"
 check "merged wt state"                  "$(wtq merged-goal) | .merge.state" merged

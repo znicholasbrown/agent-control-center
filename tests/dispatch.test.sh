@@ -25,7 +25,7 @@ for t in t1 nomsg cx model notes iso idle par stop cstop; do
 done
 # A goal bound to a worktree: its dispatches still run in the project folder.
 mkdir -p "$C/projects/demo/code/repo/wt"
-printf -- '---\nstatus: active\nworktree: code/repo/wt\n---\nBody\n' >"$C/projects/demo/goals/wt.md"
+printf -- '---\nstatus: active\nworktrees:\n  - code/repo/wt\n---\nBody\n' >"$C/projects/demo/goals/wt.md"
 
 ACC="$C/bin/acc"
 FIX="$ROOT/tests/fixtures/dispatch"

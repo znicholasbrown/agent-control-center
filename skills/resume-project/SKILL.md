@@ -44,10 +44,10 @@ is missing, run `bin/bootstrap.sh` from a control-center checkout.
 4. **Reconcile `code/` against the manifest.** For each repo in
    `PROJECT.md`:
    - Missing clone → `git clone --filter=blob:none --config maintenance.auto=false <remote> code/<name>/main` (see `/start-project` for why).
-   - A goal file without a `worktree:` frontmatter key is unbound (setup
+   - A goal file without a `worktrees:` frontmatter list is unbound (setup
      or docs-only work); skip worktree reconciliation for it.
-   - For each active goal file whose `worktree:` names a worktree that
-     does not exist:
+   - For each worktree that an active goal file's `worktrees:` list names
+     and that does not exist:
      if its branch exists on the remote, offer to recreate it with
      `$CC/bin/wt-new <repo> <goal>`; otherwise flag it to the user —
      the work may be lost or already merged.

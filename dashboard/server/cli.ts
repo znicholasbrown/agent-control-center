@@ -22,8 +22,7 @@ export function renderText(snap: Obj, showArchived = false): string {
     if (!ts.length) continue;
     out.push(`\n${LABEL[b].toUpperCase()} (${ts.length})`);
     for (const t of ts) {
-      const w = wts.get(t.worktree_id) ?? {};
-      const bits = truthy(w) ? [w.merge?.label] : [];
+      const bits = (t.worktree_ids ?? []).map((id: string) => wts.get(id)?.merge?.label);
       out.push(`  ${pyLjust(t.id, 52)} ${bits.filter((x) => truthy(x)).join(" · ")}`);
       for (const r of t.reasons ?? []) out.push(`      - ${r.text}`);
     }
