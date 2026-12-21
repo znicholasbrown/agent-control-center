@@ -2,8 +2,10 @@
 // Run: tests/web-chat.test.sh (node --test tests/web-chat.test.ts)
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { STALE_ERROR, agentLabel, chatTitle, pendingGoalStep, chatEntries, chatTurns, defaultAgent, findSession, logLoader, logTurns, modelSuggestions, newestDispatch, newestGoalChat, recentChats, relatedSessions, sessionTokens, showTurns, targetSession, goalChat } from "../dashboard/web-src/src/lib/chat.ts";
+import { STALE_ERROR, agentLabel, chatTitle, pendingGoalStep, chatEntries, chatTurns, defaultAgent, findSession, logLoader, logTurns, modelSuggestions, newestDispatch, newestGoalChat, relatedSessions, sessionTokens, showTurns, targetSession, goalChat } from "../dashboard/web-src/src/lib/chat.ts";
 import { SESSION_GLYPH, chatGlyph, isUnread } from "../dashboard/web-src/src/lib/chat-state.ts";
+import { asksOnRow, chatsByGoal, filterPicksBucket, goalGlyph, listedByDefault, newest, sessionGlyph } from "../dashboard/web-src/src/lib/goal-list.ts";
+import { parse } from "../dashboard/web-src/src/lib/query.ts";
 import { centerPath, fileKind, locate, openTab, splitMatch } from "../dashboard/web-src/src/lib/files.ts";
 import { renderDoc } from "../dashboard/web-src/src/lib/markdown-view.ts";
 import type { ChatItem } from "../dashboard/web-src/src/lib/types.ts";
@@ -237,16 +239,6 @@ test("chatEntries orders an attach between two turns by time", () => {
   assert.deepEqual(chatEntries([], [attach]).map((e) => e.kind), ["event"]);
 });
 
-test("recentChats returns 10 when the query is empty and every match when it is not", () => {
-  const chats = Array.from({ length: 14 }, (_, i) => ({ id: `c${i}`, title: i % 2 ? `Fix the build ${i}` : `Other ${i}` }));
-  assert.deepEqual(recentChats(chats, "").map((c) => c.id), chats.slice(0, 10).map((c) => c.id));
-  assert.deepEqual(recentChats(chats, "  ", 3).map((c) => c.id), ["c0", "c1", "c2"]);
-  const fix = recentChats(chats, "FIX the");
-  assert.equal(fix.length, 7);
-  assert.ok(fix.every((c) => c.title.startsWith("Fix")));
-  assert.deepEqual(recentChats(chats, "nothing"), []);
-});
-
 test("relatedSessions drops the chat's own sessions and keeps one on an attached goal's worktree", () => {
   const rows = [
     { id: "own", goal: "p/t", worktree_id: "p/r/t", last_activity: "2026-12-15T10:00:00Z" },
@@ -439,4 +431,55 @@ test("chatTitle: the renamed title, else the automatic one, else the first messa
   assert.equal(chatTitle({ title: "First line", auto_title: null, title_source: "auto" }), "First line");
   assert.equal(chatTitle({ title: "First line", auto_title: "Auto", title_source: "auto" }), "Auto");
   assert.equal(chatTitle({ title: "Mine", auto_title: "Auto", title_source: "user" }), "Mine");
+});
+
+test("a goal shows its most urgent glyph, and idle with nothing live", () => {
+  assert.equal(goalGlyph(["idle", "working", "unread"]), "working");
+  assert.equal(goalGlyph(["unread", "terminal", "needs-you"]), "needs-you");
+  assert.equal(goalGlyph(["lost", "working"]), "lost");
+  assert.equal(goalGlyph([]), "idle");
+});
+
+test("a goal's session counts as a terminal unless a chat stands for it", () => {
+  const s = (state: string, mode: string, chat_id: string | null = null) => ({ state, mode, dispatch: chat_id ? { chat_id } : null }) as Parameters<typeof sessionGlyph>[0];
+  assert.equal(sessionGlyph(s("working", "interactive")), "terminal");
+  assert.equal(sessionGlyph(s("waiting", "interactive")), "terminal");
+  assert.equal(sessionGlyph(s("needs-you", "interactive")), "needs-you");
+  assert.equal(sessionGlyph(s("lost", "interactive")), "lost");
+  assert.equal(sessionGlyph(s("ended", "interactive")), null);
+  assert.equal(sessionGlyph(s("working", "dispatched", "c1")), null);
+  assert.equal(sessionGlyph(s("working", "dispatched")), "working");
+});
+
+test("the goal row shows a request for a permission prompt or a waiting terminal, not a waiting chat", () => {
+  assert.equal(asksOnRow({ state: "needs-you", mode: "dispatched" }), true);
+  assert.equal(asksOnRow({ state: "waiting", mode: "interactive" }), true);
+  assert.equal(asksOnRow({ state: "waiting", mode: "dispatched" }), false);
+  assert.equal(asksOnRow({ state: "working", mode: "interactive" }), false);
+});
+
+test("only a positive is: brings other goals than the active ones into the list", () => {
+  assert.equal(filterPicksBucket(parse("project:x fix")), false);
+  assert.equal(filterPicksBucket(parse("-is:paused")), false);
+  assert.equal(filterPicksBucket(parse("is:paused")), true);
+});
+
+test("the list shows active goals by default, also one that needs cleanup", () => {
+  assert.equal(listedByDefault({ bucket: "inflight", goal: "x", status: "active" }), true);
+  assert.equal(listedByDefault({ bucket: "dangling", goal: "x", status: "active" }), true);
+  assert.equal(listedByDefault({ bucket: "dangling", goal: "x", status: "done" }), false);
+  assert.equal(listedByDefault({ bucket: "dangling", goal: null, status: "none" }), false);
+  assert.equal(listedByDefault({ bucket: "paused", goal: "x", status: "paused" }), false);
+});
+
+test("newest picks the latest time and skips missing ones", () => {
+  assert.equal(newest([null, "2026-12-01T00:00:00Z", undefined, "2026-12-03T00:00:00Z", "2026-12-02T00:00:00Z"]), "2026-12-03T00:00:00Z");
+  assert.equal(newest([null, undefined]), null);
+});
+
+test("chatsByGoal lists each chat under every goal it has, in order", () => {
+  const m = chatsByGoal([{ id: "a", goals: ["p/x"] }, { id: "b", goals: ["p/x", "p/y"] }, { id: "c", goals: [] }]);
+  assert.deepEqual(m.get("p/x")?.map((c) => c.id), ["a", "b"]);
+  assert.deepEqual(m.get("p/y")?.map((c) => c.id), ["b"]);
+  assert.equal(m.size, 2);
 });

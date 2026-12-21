@@ -1,11 +1,13 @@
 // What the filter query can test on each kind of row, and which kinds each
 // page lists. The query language itself is in query.ts.
-import { computed } from "vue"
+import { computed, reactive } from "vue"
+import { useLocalStorage } from "@vueuse/core"
 import { hasLocalWork } from "./format"
-import { now, projectName, projects, repos, sessions, goals, worktrees } from "./store"
-import { matchItem, suggest, type Facts, type Item, type Key, type Kind, type Page } from "./query"
+import { chats, now, projectName, projects, repos, sessions, goals, worktrees } from "./store"
+import { matchItem, parse, suggest, type Facts, type Item, type Key, type Kind, type Page, type Section, type Token } from "./query"
 import { tokens, ui, type View } from "./ui"
-import type { Project, Repo, Session, Goal, Worktree } from "./types"
+import { filterPicksBucket, listedByDefault } from "./goal-list"
+import type { ChatSummary, Project, Repo, Session, Goal, Worktree } from "./types"
 
 const GOAL: Kind = {
   name: "goal",
@@ -44,6 +46,9 @@ const PROJECT: Kind = {
   has: { code: "has code on disk", outcome: "has an outcome" },
 }
 
+// Chats get their is: and has: values with chat search (design step 5).
+const CHAT: Kind = { name: "chat", is: {}, has: {} }
+
 const BUCKET_IS: Record<Goal["bucket"], string> = { inflight: "active", paused: "paused", dangling: "cleanup", archived: "finished" }
 const repoOf = (worktreeId: string | null | undefined) => (worktreeId ? [worktreeId.split("/")[1]] : [])
 const yes = (pairs: Record<string, unknown>) => Object.keys(pairs).filter((k) => pairs[k])
@@ -78,6 +83,10 @@ export const facts = {
     project: r.projects, repo: [r.name],
     is: yes({ unreleased: (r.release.unreleased_count ?? 0) > 0 }), has: yes({ releases: r.release.tag }),
     updated: r.trunk_head?.date ?? null, text: [r.name, r.slug, ...r.projects],
+  }),
+  chat: (c: ChatSummary): Facts => ({
+    project: [c.project], repo: [], is: [], has: [],
+    updated: c.last_at, text: [c.id, c.title, ...c.goals],
   }),
   project: (p: Project): Facts => ({
     project: [p.slug], repo: p.clones.map((c) => c.repo),
@@ -130,3 +139,46 @@ const pageItems = computed<Item[]>(() => {
 const valueName = (key: Key, value: string) => (key === "project" ? projectName(value) : undefined)
 /** The suggestion menu for the word being typed. */
 export const suggestFor = (draft: string) => suggest(draft, tokens.value, pageItems.value, page.value, now.value, valueName)
+
+/**
+ * What a filter field (components/app/QueryInput.vue) reads and writes: the
+ * page's filter in ?q, or the goal list's own.
+ */
+export interface FilterField {
+  query: string
+  readonly tokens: Token[]
+  readonly page: Page
+  suggest(draft: string): Section[]
+}
+
+/** The page's filter, in the URL. */
+export const pageFilter: FilterField = reactive({
+  get query() { return ui.query },
+  set query(v: string) { ui.query = v },
+  get tokens() { return tokens.value },
+  get page() { return page.value },
+  suggest: suggestFor,
+})
+
+// The goal list in the sidebar has its own filter, kept per browser, so it
+// stays the same on every page.
+// Without an is: value, it lists the active goals only (listedByDefault).
+const listQuery = useLocalStorage("acc.goalListFilter", "")
+const listTokens = computed(() => parse(listQuery.value))
+const LIST_PAGE: Page = { kinds: [GOAL, CHAT] }
+const listItems = computed(() => [
+  ...goals.value.map((t) => ({ kind: GOAL, facts: facts.goal(t), byDefault: listedByDefault(t) })),
+  ...chats.value.filter((c) => !c.goals.length).map((c) => ({ kind: CHAT, facts: facts.chat(c), byDefault: true })),
+])
+const listMatch = (q: Token[], f: Facts, kind: Kind, byDefault: boolean) =>
+  (byDefault || filterPicksBucket(q)) && matchItem(q, f, kind, LIST_PAGE, now.value)
+export const goalListFilter: FilterField = reactive({
+  get query() { return listQuery.value },
+  set query(v: string) { listQuery.value = v },
+  get tokens() { return listTokens.value },
+  page: LIST_PAGE,
+  suggest: (draft: string) => suggest(draft, listTokens.value, listItems.value, LIST_PAGE, now.value, valueName, (q, i) => listMatch(q, i.facts, i.kind, i.byDefault)),
+})
+/** Whether a goal, or a chat with no goal, is in the goal list. */
+export const keepListGoal = (t: Goal) => listMatch(listTokens.value, facts.goal(t), GOAL, listedByDefault(t))
+export const keepListChat = (c: ChatSummary) => listMatch(listTokens.value, facts.chat(c), CHAT, true)

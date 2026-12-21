@@ -12,34 +12,39 @@ import { cn } from "@/lib/utils"
 import { projectName, projects } from "@/lib/store"
 import ProjectIcon from "./ProjectIcon.vue"
 import { addToken, format, parse, qualifier, serialize, usedOn, type Suggestion, type Token } from "@/lib/query"
-import { page, suggestFor } from "@/lib/filters"
-import { tokens, ui } from "@/lib/ui"
+import { pageFilter, type FilterField } from "@/lib/filters"
 
-defineProps<{ placeholder: string }>()
+// filter: the page's filter (in the URL) unless given. id: the input's id;
+// "/" focuses #view-filter. fill: take the container's width (the goal list).
+const props = withDefaults(defineProps<{ placeholder: string; filter?: FilterField; id?: string; fill?: boolean }>(), {
+  filter: () => pageFilter, id: "view-filter", fill: false,
+})
+const f = computed(() => props.filter)
+const page = computed(() => f.value.page)
 
 const input = ref<HTMLInputElement | null>(null)
-const chips = computed(() => tokens.value.filter((t) => t.key))
+const chips = computed(() => f.value.tokens.filter((t) => t.key))
 const freeOf = (q: string) => parse(q).filter((t) => !t.key)
 
 // The field's text. Its last word is a draft while it looks like a qualifier
 // (it has a "key:"), so a half-typed "repo:neb" does not filter yet.
-const text = ref(serialize(freeOf(ui.query)))
+const text = ref(serialize(freeOf(f.value.query)))
 const draft = computed(() => /\S+$/.exec(text.value)?.[0] ?? "")
 const draftIsQualifier = computed(() => /^-?[a-z]+:/i.test(draft.value))
 const liveFree = computed(() => freeOf(draftIsQualifier.value ? text.value.slice(0, -draft.value.length) : text.value))
 
 function commit(qualifiers: Token[] = chips.value) {
-  ui.query = serialize([...qualifiers, ...liveFree.value])
+  f.value.query = serialize([...qualifiers, ...liveFree.value])
 }
 // A change from outside (Back, a link, Clear) resets the field's text.
-watch(() => ui.query, (q) => {
+watch(() => f.value.query, (q) => {
   if (serialize([...chips.value, ...liveFree.value]) !== q) text.value = serialize(freeOf(q))
 })
 
 const open = ref(false)
 const active = ref(-1)
 const armed = ref(false)   // the last chip is selected for removal
-const sections = computed(() => (open.value ? suggestFor(draft.value) : []))
+const sections = computed(() => (open.value ? f.value.suggest(draft.value) : []))
 const options = computed(() => sections.value.flatMap((s) => s.items))
 watch(draft, () => { active.value = draftIsQualifier.value ? 0 : -1 })
 
@@ -104,7 +109,7 @@ function edit(i: number) {
 }
 function clear() {
   text.value = ""
-  ui.query = ""
+  f.value.query = ""
   input.value?.focus()
 }
 
@@ -161,7 +166,7 @@ const optionIndex = (si: number, ii: number) => sections.value.slice(0, si).redu
 </script>
 
 <template>
-  <div class="relative w-full min-w-0 sm:w-[34rem] sm:min-w-[14rem] sm:shrink">
+  <div class="relative w-full min-w-0" :class="!fill && 'sm:w-[34rem] sm:min-w-[14rem] sm:shrink'">
     <div
       class="flex min-h-8 w-full min-w-0 flex-wrap items-center gap-1 rounded-lg border border-input py-0.5 pr-1.5 pl-2 transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50 dark:bg-input/30"
       @mousedown="onBoxDown"
@@ -186,33 +191,33 @@ const optionIndex = (si: number, ii: number) => sections.value.slice(0, si).redu
         </button>
       </span>
       <input
-        id="view-filter" ref="input" v-model="text" type="text" autocomplete="off" spellcheck="false"
-        role="combobox" aria-autocomplete="list" aria-controls="filter-menu" :aria-expanded="open && options.length > 0"
-        :aria-activedescendant="active >= 0 && open ? `filter-option-${active}` : undefined"
-        aria-keyshortcuts="/" :aria-label="placeholder" :placeholder="chips.length ? '' : placeholder"
+        :id="id" ref="input" v-model="text" type="text" autocomplete="off" spellcheck="false"
+        role="combobox" aria-autocomplete="list" :aria-controls="`${id}-menu`" :aria-expanded="open && options.length > 0"
+        :aria-activedescendant="active >= 0 && open ? `${id}-option-${active}` : undefined"
+        :aria-keyshortcuts="id === 'view-filter' ? '/' : undefined" :aria-label="placeholder" :placeholder="chips.length ? '' : placeholder"
         class="h-7 min-w-24 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
         @input="onInput" @keydown="onKey" @focus="open = true" @blur="onBlur"
       >
-      <button v-if="ui.query || text" type="button" class="grid size-6 shrink-0 place-items-center rounded-sm text-muted-foreground hover:text-foreground"
+      <button v-if="f.query || text" type="button" class="grid size-6 shrink-0 place-items-center rounded-sm text-muted-foreground hover:text-foreground"
         aria-label="Clear filter" title="Clear filter" @click="clear">
         <X class="size-3.5" />
       </button>
-      <Kbd v-else>/</Kbd>
+      <Kbd v-else-if="id === 'view-filter'">/</Kbd>
     </div>
 
-    <div v-if="open && options.length" id="filter-menu" role="listbox" aria-label="Filter suggestions"
+    <div v-if="open && options.length" :id="`${id}-menu`" role="listbox" aria-label="Filter suggestions"
       class="absolute top-full right-0 left-0 z-50 mt-1 rounded-lg border bg-popover p-1 text-popover-foreground shadow-md"
       @mousedown.prevent>
       <div class="max-h-[min(24rem,60vh)] overflow-y-auto">
         <div v-for="(s, si) in sections" :key="s.title" role="group" :aria-label="s.title">
           <div class="px-2 pt-2 pb-1 text-xs text-muted-foreground">{{ s.title }}</div>
           <div
-            v-for="(o, ii) in s.items" :id="`filter-option-${optionIndex(si, ii)}`" :key="o.insert" role="option"
+            v-for="(o, ii) in s.items" :id="`${id}-option-${optionIndex(si, ii)}`" :key="o.insert" role="option"
             :aria-selected="active === optionIndex(si, ii)"
             :class="cn('flex cursor-default items-center gap-3 rounded-md px-2 py-1.5 text-sm', active === optionIndex(si, ii) && 'bg-accent text-accent-foreground')"
             @mousemove="active = optionIndex(si, ii)" @click="apply(o)"
           >
-            <span class="min-w-40 font-mono text-xs">{{ o.insert }}</span>
+            <span class="font-mono text-xs" :class="fill ? 'min-w-24' : 'min-w-40'">{{ o.insert }}</span>
             <ProjectLink v-if="/^-?project:/.test(o.insert) && !o.inQuery" :slug="o.insert.replace(/^-?project:/, '')" :link="false" class="min-w-0 flex-1 text-muted-foreground" />
             <span v-else class="min-w-0 flex-1 truncate text-muted-foreground">{{ o.note }}</span>
             <span v-if="o.count !== undefined" class="text-xs text-muted-foreground tabular-nums">{{ o.count.toLocaleString() }}</span>

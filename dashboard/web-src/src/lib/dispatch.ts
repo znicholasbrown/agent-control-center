@@ -7,7 +7,7 @@ import { getJSON, post } from "./store"
 import type { DispatchLog } from "./types"
 
 export {
-  AGENTS, agentLabel, chatEntries, chatTurns, defaultAgent, findSession, logLoader, logTurns, modelSuggestions, newestDispatch, recentChats,
+  AGENTS, agentLabel, chatEntries, chatTurns, defaultAgent, findSession, logLoader, logTurns, modelSuggestions, newestDispatch,
   relatedSessions, sessionTokens, showTurns, STALE_ERROR, targetSession, goalChat, type ChatEntry, type ChatTurn, type GoalTurn,
 } from "./chat"
 

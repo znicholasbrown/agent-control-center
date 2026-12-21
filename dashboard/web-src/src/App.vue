@@ -92,7 +92,8 @@ const openPalette = () => { paletteOpen.value = true }
        or menu locks scrolling. Both together shifted the page by one scrollbar. -->
   <ConfigProvider :scroll-body="false">
   <TooltipProvider :delay-duration="300">
-    <SidebarProvider>
+    <!-- The sidebar holds the icon rail (3rem) and the goal list. -->
+    <SidebarProvider style="--sidebar-width: 24rem">
       <AppSidebar />
       <SidebarInset class="min-w-0">
         <!-- The chat pages fill the window with their own header. -->
