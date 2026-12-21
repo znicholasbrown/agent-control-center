@@ -1620,3 +1620,47 @@ test("ChatTitler saves the title from the command, keeps it on failure, and skip
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("chat find: words in a chat's messages, with an excerpt of the newest match", async () => {
+  const { findInChats, excerpt, findWords } = await import("../dashboard/server/chat-find.ts");
+  const { createDispatch, appendItems } = await import("../dashboard/server/dispatch.ts");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "acc-find-"));
+  try {
+    const a = "55555555-5555-4555-8555-555555555551", b = "55555555-5555-4555-8555-555555555552";
+    const c = "55555555-5555-4555-8555-555555555553";
+    createDispatch(root, { dispatch_id: a, agent: "claude", model: null, chat_id: "chat-a", cwd: root, session_id: a, created_at: "2026-12-21T10:00:00Z" });
+    createDispatch(root, { dispatch_id: b, agent: "claude", model: null, chat_id: "chat-b", cwd: root, session_id: b, created_at: "2026-12-21T10:00:00Z" });
+    createDispatch(root, { dispatch_id: c, agent: "claude", model: null, cwd: root, session_id: c, created_at: "2026-12-21T10:00:00Z" });
+    appendItems(root, a, [
+      { type: "user", text: "Fix the Runs page", at: "2026-12-21T10:00:00Z" },
+      { type: "tool", name: "Read", summary: "graph.ts", at: "2026-12-21T10:00:30Z" },
+      { type: "agent", text: "The runs page now sorts by start time.", at: "2026-12-21T10:01:00Z" },
+    ]);
+    appendItems(root, b, [{ type: "user", text: "Rename the graph", at: "2026-12-21T10:00:00Z" }]);
+    appendItems(root, c, [{ type: "user", text: "runs without a chat", at: "2026-12-21T10:00:00Z" }]);
+    const hits = findInChats(root, ["RUNS", "graph"]);
+    assert.deepEqual(hits.map((h) => h.id).sort(), ["chat-a", "chat-b"]);
+    const ha = hits.find((h) => h.id === "chat-a")!;
+    // Tool summaries do not count; the excerpt is from the newest message with the first word found.
+    assert.deepEqual(ha.words, ["runs"]);
+    assert.equal(ha.excerpt, "The runs page now sorts by start time.");
+    assert.deepEqual(hits.find((h) => h.id === "chat-b")!.words, ["graph"]);
+    assert.deepEqual(findInChats(root, []), []);
+    // A later message shows up (the cache reads the file again when it changes).
+    appendItems(root, b, [{ type: "agent", text: "Runs fine", at: "2026-12-21T10:02:00Z" }]);
+    assert.deepEqual(findInChats(root, ["runs"]).find((h) => h.id === "chat-b")!.words, ["runs"]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+  const long = `${"alpha ".repeat(20)}needle ${"omega ".repeat(40)}`;
+  const e = excerpt(long, long.indexOf("needle"), 6);
+  assert.match(e, /^\.\.\.alpha .*needle .*omega\.\.\.$/);
+  assert.ok(e.length < 170);
+  assert.equal(excerpt("a short\n line", 2, 5), "a short line");
+  assert.deepEqual(findWords([" A", "a", "", "b"]), ["a", "b"]);
+});
+
+test("chat find: the excerpt drops Markdown bold and code marks", async () => {
+  const { excerpt } = await import("../dashboard/server/chat-find.ts");
+  assert.equal(excerpt("**PR:** run `acc chat ls`", 0, 2), "PR: run acc chat ls");
+});

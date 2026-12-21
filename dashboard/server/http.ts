@@ -29,6 +29,7 @@ import * as newGoal from "./new-goal.ts";
 import { attachedGoals, readChat } from "./chat.ts";
 import { IMAGE_MAX, imageDir, imageFile, saveImage, saveUpload, uploadFile, withAttachments, type FileRef } from "./chat-images.ts";
 import { chatWorktrees, projectDocs, recentFiles, resolveProjectPath, searchFiles } from "./chat-files.ts";
+import { findInChats } from "./chat-find.ts";
 import { harnessModels } from "./models.ts";
 import { chatDispatches, dequeue, dispatchDir, isIsolated, lockState, readItems, readMeta, readQueue } from "./dispatch.ts";
 import { ValueError, asciiJson, isFile, iso, now, pyStr, truthy } from "./util.ts";
@@ -494,6 +495,11 @@ export function makeServer(state: State, token: string,
         .sort((a, b) => (a.meta.created_at < b.meta.created_at ? -1 : a.meta.created_at > b.meta.created_at ? 1 : 0))
         .map((v) => ({ meta: v.meta, items: readItems(root, v.id), running: v.running, stale: v.stale, queue: readQueue(root, v.id) }));
       return send(res, 200, { chat, goals: attachedGoals(chat), sessions });
+    }
+    if (p === "/api/chat/find") {
+      // Chat search: for each chat whose messages contain some of the words (w, repeated), which ones and an excerpt. Read only.
+      const words = new URLSearchParams(query).getAll("w");
+      return send(res, 200, { hits: findInChats(state.center.root, words) });
     }
     if (p === "/api/chat/files" || p === "/api/chat/search") {
       // What a chat can open: files its agents touched, its project docs, its worktrees. Read only.
