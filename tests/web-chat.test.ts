@@ -5,7 +5,8 @@ import { test } from "node:test";
 import { STALE_ERROR, agentLabel, chatTitle, pendingGoalStep, chatEntries, chatTurns, defaultAgent, findSession, logLoader, logTurns, modelSuggestions, newestDispatch, newestGoalChat, relatedSessions, sessionTokens, showTurns, targetSession, goalChat } from "../dashboard/web-src/src/lib/chat.ts";
 import { SESSION_GLYPH, chatGlyph, isUnread } from "../dashboard/web-src/src/lib/chat-state.ts";
 import { STAGE_LABEL, asksOnRow, chatsByGoal, filterPicksBucket, goalGlyph, listedByDefault, newest, sessionGlyph, worktreeGroups } from "../dashboard/web-src/src/lib/goal-list.ts";
-import { parse } from "../dashboard/web-src/src/lib/query.ts";
+import { matchItem, parse } from "../dashboard/web-src/src/lib/query.ts";
+import { CHAT, SEARCH_PAGE, SEARCH_SESSION, chatFacts, excerptOf, freeWords, markWords, sessionFacts, wantedWords } from "../dashboard/web-src/src/lib/chat-search.ts";
 import { centerPath, fileKind, locate, openTab, splitMatch } from "../dashboard/web-src/src/lib/files.ts";
 import { renderDoc } from "../dashboard/web-src/src/lib/markdown-view.ts";
 import { moveTab, startingTabs, stepTab, tabHotkey, withTab, withoutTab } from "../dashboard/web-src/src/lib/tabs.ts";
@@ -553,4 +554,49 @@ test("a browser with no tabs opens the newest working and needs-you chats that a
   ]), ["new", "old"]);
   const many = Array.from({ length: 12 }, (_, i) => c(`w${i}`, "working", `2026-12-21T10:${String(i).padStart(2, "0")}:00Z`));
   assert.deepEqual(startingTabs(many), ["w11", "w10", "w9", "w8", "w7", "w6", "w5", "w4", "w3"]);
+});
+
+test("chat search: is: values of a chat and a session", () => {
+  const chat = {
+    id: "c1", project: "acc", title: "Fix the tab bar", created_at: at, last_at: at, state: "waiting" as const, goals: ["acc/app-redesign"],
+    agents: ["claude"], auto_title: "Tab bar fix", title_source: "auto" as const, turns: 2, auto_title_turns: 1, archived: true,
+  };
+  const f = chatFacts(chat, { glyph: "unread", open: true, repos: ["web"], found: ["needle"] });
+  assert.deepEqual(f.is, ["waiting", "unread", "open", "archived"]);
+  assert.deepEqual(f.has, ["goal"]);
+  const ok = (q: string, facts = f, kind = CHAT) => matchItem(parse(q), facts, kind, SEARCH_PAGE, Date.parse(at));
+  assert.ok(ok("is:archived has:goal repo:web project:acc"));
+  assert.ok(ok("needle tab"));          // a word from the messages and one from the title
+  assert.ok(!ok("-is:archived"));
+  assert.ok(!ok("is:working"));
+  assert.ok(ok("is:working is:open"));  // repeated is: matches any
+  assert.ok(!ok("is:terminal"));        // a session value hides chats
+  const idle = chatFacts({ ...chat, archived: false, goals: [] }, { glyph: "idle", open: false, repos: [], found: [] });
+  assert.deepEqual([idle.is, idle.has], [["waiting", "idle"], []]);
+
+  const s = {
+    id: "s1", agent: "claude", state: "waiting" as const, cwd: "/x", project: "acc", worktree_id: "acc/web/t", started_at: at, last_activity: at,
+    ended_at: null, end_reason: null, notification: null, first_prompt: "Plan the release", last_prompt: null, compactions: 0, turns: 1,
+    mode: "interactive" as const, goal: "acc/t", resume: null,
+  };
+  const sf = sessionFacts(s);
+  assert.deepEqual([sf.is, sf.has, sf.repo], [["waiting", "terminal"], ["goal", "worktree"], ["web"]]);
+  assert.ok(ok("is:terminal release", sf, SEARCH_SESSION));
+  assert.ok(!ok("is:open", sf, SEARCH_SESSION));
+  assert.deepEqual(sessionFacts({ ...s, state: "ended" }).is, ["ended"]);
+});
+
+test("chat search: words, excerpts, and highlights", () => {
+  const q = parse("project:acc Run -draft run");
+  assert.deepEqual(freeWords(q), ["run", "draft"]);
+  assert.deepEqual(wantedWords(q), ["run"]);
+  assert.equal(excerptOf([null, "The graph run\n page"], ["run"]), "The graph run page");
+  assert.equal(excerptOf(["nothing here"], ["run"]), null);
+  const long = `${"alpha ".repeat(20)}needle ${"omega ".repeat(40)}`;
+  assert.match(excerptOf([long], ["needle"])!, /^\.\.\.alpha .*needle .*omega\.\.\.$/);
+  assert.deepEqual(markWords("Runs and run.", ["run"]), [
+    { text: "Run", hit: true }, { text: "s and ", hit: false }, { text: "run", hit: true }, { text: ".", hit: false },
+  ]);
+  assert.deepEqual(markWords("a (b)", ["(b"]), [{ text: "a ", hit: false }, { text: "(b", hit: true }, { text: ")", hit: false }]);
+  assert.deepEqual(markWords("plain", []), [{ text: "plain", hit: false }]);
 });

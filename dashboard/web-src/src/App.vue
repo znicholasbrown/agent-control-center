@@ -18,6 +18,7 @@ import { Toaster } from "@/components/ui/sonner"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import AppSidebar from "@/components/app/AppSidebar.vue"
 import QueryInput from "@/components/app/QueryInput.vue"
+import ChatSearch from "@/components/app/ChatSearch.vue"
 import CommandPalette from "@/components/app/CommandPalette.vue"
 import ConfirmDialog from "@/components/app/ConfirmDialog.vue"
 import DetailSheet from "@/components/app/DetailSheet.vue"
@@ -180,6 +181,7 @@ const openPalette = () => { paletteOpen.value = true }
     <DetailSheet />
     <ConfirmDialog />
     <CommandPalette />
+    <ChatSearch />
     <ShortcutsDialog />
     <NewProjectDialog />
     <NewGoalDialog />

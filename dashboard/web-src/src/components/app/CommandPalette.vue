@@ -14,6 +14,7 @@ import { VIEWS, VIEW_TITLE, chatTo, go, newChatTo, open, openProject, newProject
 import ProjectIcon from "./ProjectIcon.vue"
 import { mode } from "@/lib/theme"
 import { sessionTitle } from "@/lib/sessions"
+import { openChatSearch } from "@/lib/chat-find"
 
 // Open goals first; finished ones are still findable by name.
 const allGoals = computed(() => goals.value.filter((t) => t.goal).sort((a, b) => Number(a.bucket === "archived") - Number(b.bucket === "archived")))
@@ -37,6 +38,7 @@ const KEYS: Partial<Record<View, string>> = { home: "G H", goals: "G T", worktre
         </CommandItem>
       </CommandGroup>
       <CommandGroup heading="Actions">
+        <CommandItem value="action search chats find messages sessions" @select="run(() => openChatSearch())"><component :is="ACTION_ICON.searchChats" aria-hidden="true" />Search chats</CommandItem>
         <CommandItem value="action new chat create" @select="run(() => void router.push(newChatTo()))"><component :is="ACTION_ICON.newChat" aria-hidden="true" />New chat</CommandItem>
         <CommandItem value="action new project create" @select="run(() => { newProjectOpen = true })"><component :is="ACTION_ICON.newProject" aria-hidden="true" />New project</CommandItem>
         <CommandItem value="action new goal create" @select="run(() => openNewGoal({ project: ui.scope }))"><component :is="ACTION_ICON.newGoal" aria-hidden="true" />New goal</CommandItem>

@@ -7,6 +7,8 @@ import { chats, now, projectName, projects, repos, sessions, goals, worktrees } 
 import { matchItem, parse, suggest, type Facts, type Item, type Key, type Kind, type Page, type Section, type Token } from "./query"
 import { tokens, ui, type View } from "./ui"
 import { filterPicksBucket, listedByDefault } from "./goal-list"
+import { CHAT } from "./chat-search"
+import { chatFactsHere } from "./chat-find"
 import type { ChatSummary, Project, Repo, Session, Goal, Worktree } from "./types"
 
 const GOAL: Kind = {
@@ -46,8 +48,6 @@ const PROJECT: Kind = {
   has: { code: "has code on disk", outcome: "has an outcome" },
 }
 
-// Chats get their is: and has: values with chat search (design step 5).
-const CHAT: Kind = { name: "chat", is: {}, has: {} }
 
 const BUCKET_IS: Record<Goal["bucket"], string> = { inflight: "active", paused: "paused", dangling: "cleanup", archived: "finished" }
 const repoOf = (worktreeId: string | null | undefined) => (worktreeId ? [worktreeId.split("/")[1]] : [])
@@ -84,10 +84,7 @@ export const facts = {
     is: yes({ unreleased: (r.release.unreleased_count ?? 0) > 0 }), has: yes({ releases: r.release.tag }),
     updated: r.trunk_head?.date ?? null, text: [r.name, r.slug, ...r.projects],
   }),
-  chat: (c: ChatSummary): Facts => ({
-    project: [c.project], repo: [], is: [], has: [],
-    updated: c.last_at, text: [c.id, c.title, ...c.goals],
-  }),
+  chat: (c: ChatSummary): Facts => chatFactsHere(c),
   project: (p: Project): Facts => ({
     project: [p.slug], repo: p.clones.map((c) => c.repo),
     is: [p.status === "done" ? "finished" : p.status], has: yes({ code: p.code_exists, outcome: p.has_outcome }),
@@ -168,7 +165,7 @@ const listTokens = computed(() => parse(listQuery.value))
 const LIST_PAGE: Page = { kinds: [GOAL, CHAT] }
 const listItems = computed(() => [
   ...goals.value.map((t) => ({ kind: GOAL, facts: facts.goal(t), byDefault: listedByDefault(t) })),
-  ...chats.value.filter((c) => !c.goals.length).map((c) => ({ kind: CHAT, facts: facts.chat(c), byDefault: true })),
+  ...chats.value.filter((c) => !c.goals.length).map((c) => ({ kind: CHAT, facts: facts.chat(c), byDefault: !c.archived })),
 ])
 const listMatch = (q: Token[], f: Facts, kind: Kind, byDefault: boolean) =>
   (byDefault || filterPicksBucket(q)) && matchItem(q, f, kind, LIST_PAGE, now.value)
@@ -179,6 +176,9 @@ export const goalListFilter: FilterField = reactive({
   page: LIST_PAGE,
   suggest: (draft: string) => suggest(draft, listTokens.value, listItems.value, LIST_PAGE, now.value, valueName, (q, i) => listMatch(q, i.facts, i.kind, i.byDefault)),
 })
-/** Whether a goal, or a chat with no goal, is in the goal list. */
+/**
+ * Whether a goal, or a chat with no goal, is in the goal list. Like paused
+ * goals, archived chats show only when the filter asks with is: (is:archived).
+ */
 export const keepListGoal = (t: Goal) => listMatch(listTokens.value, facts.goal(t), GOAL, listedByDefault(t))
-export const keepListChat = (c: ChatSummary) => listMatch(listTokens.value, facts.chat(c), CHAT, true)
+export const keepListChat = (c: ChatSummary) => listMatch(listTokens.value, facts.chat(c), CHAT, !c.archived)

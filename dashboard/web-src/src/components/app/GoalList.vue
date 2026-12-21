@@ -11,7 +11,7 @@
 // have no row and do not count.
 import { computed, nextTick, ref } from "vue"
 import { RouterLink } from "vue-router"
-import { MessageSquare, Plus, Search } from "@lucide/vue"
+import { ListFilter, MessageSquare, Plus, Search } from "@lucide/vue"
 import { Button } from "@/components/ui/button"
 import { SidebarContent, SidebarGroup, SidebarGroupLabel, SidebarHeader } from "@/components/ui/sidebar"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
@@ -20,6 +20,7 @@ import QueryInput from "./QueryInput.vue"
 import StateGlyph from "./StateGlyph.vue"
 import { ago, plain, plural } from "@/lib/format"
 import { goalListFilter, keepListChat, keepListGoal } from "@/lib/filters"
+import { openChatSearch } from "@/lib/chat-find"
 import { goalState } from "@/lib/goal-state"
 import { glyphOf } from "@/lib/last-seen"
 import { colorVar, projectColor } from "@/lib/projectLook"
@@ -37,7 +38,8 @@ const rows = computed<Row[]>(() =>
     return { goal: t, glyph: st.glyph, ask: st.ask, chats: st.chats.length, at: st.at }
   }).sort((a, b) => time(b.at) - time(a.at)),
 )
-const loose = computed(() => chats.value.filter((c) => !c.goals.length && !c.archived && keepListChat(c)))
+const loose = computed(() => chats.value.filter((c) => !c.goals.length && keepListChat(c)))
+const looseGlyph = (c: (typeof chats.value)[number]): Glyph => (c.archived ? "archived" : glyphOf(c))
 
 const colorOf = (slug: string) => colorVar(projectColor(projects.value.find((p) => p.slug === slug) ?? { slug, color: null }))
 const orphan = (t: Goal) => t.kind === "orphan-worktree"
@@ -60,7 +62,8 @@ function second(r: Row) {
   return r.ask ?? (plain(r.goal.next_step) || projectName(r.goal.project))
 }
 
-// The filter field shows on Search, and stays while it holds a filter.
+// The filter field shows on Filter goals, and stays while it holds a filter.
+// Search opens chat search (components/app/ChatSearch.vue).
 const searching = ref(false)
 const showFilter = computed(() => searching.value || !!goalListFilter.query)
 async function openSearch() {
@@ -86,9 +89,15 @@ const filtered = computed(() => !!goalListFilter.query.trim())
       <h2 class="pl-1 text-base font-semibold tracking-tight">Goals</h2>
       <Tooltip>
         <TooltipTrigger as-child>
-          <Button variant="ghost" size="icon-sm" class="ml-auto" aria-label="Search goals" :aria-expanded="showFilter" aria-controls="goal-filter" @click="openSearch"><Search /></Button>
+          <Button variant="ghost" size="icon-sm" class="ml-auto" aria-label="Filter goals" :aria-expanded="showFilter" aria-controls="goal-filter" @click="openSearch"><ListFilter /></Button>
         </TooltipTrigger>
-        <TooltipContent>Search goals</TooltipContent>
+        <TooltipContent>Filter goals</TooltipContent>
+      </Tooltip>
+      <Tooltip>
+        <TooltipTrigger as-child>
+          <Button variant="ghost" size="icon-sm" aria-label="Search chats" aria-haspopup="dialog" @click="openChatSearch()"><Search /></Button>
+        </TooltipTrigger>
+        <TooltipContent>Search chats</TooltipContent>
       </Tooltip>
       <Tooltip>
         <TooltipTrigger as-child>
@@ -136,9 +145,9 @@ const filtered = computed(() => !!goalListFilter.query.trim())
               class="relative flex min-w-0 items-start gap-2.5 py-2.5 pr-3 pl-4 outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:ring-inset"
               :class="pageChatId === c.id && 'bg-sidebar-accent'">
               <span class="absolute inset-y-0 left-0 w-[3px]" :style="{ backgroundColor: colorOf(c.project) }" aria-hidden="true" />
-              <span class="mt-[3px] flex"><StateGlyph :glyph="glyphOf(c)" :focusable="false" /></span>
+              <span class="mt-[3px] flex"><StateGlyph :glyph="looseGlyph(c)" :focusable="false" /></span>
               <span class="min-w-0 flex-1">
-                <span class="block truncate text-sm" :class="glyphOf(c) === 'unread' ? 'font-semibold' : 'font-medium'">{{ c.title }}</span>
+                <span class="block truncate text-sm" :class="looseGlyph(c) === 'unread' ? 'font-semibold' : 'font-medium'">{{ c.title }}</span>
                 <span class="mt-0.5 flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
                   <span class="min-w-0 flex-1 truncate">{{ projectName(c.project) }}</span>
                   <span class="shrink-0 whitespace-nowrap tabular">{{ ago(c.last_at) }}</span>

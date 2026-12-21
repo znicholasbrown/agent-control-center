@@ -16,9 +16,13 @@ import { pageFilter, type FilterField } from "@/lib/filters"
 
 // filter: the page's filter (in the URL) unless given. id: the input's id;
 // "/" focuses #view-filter. fill: take the container's width (the goal list).
-const props = withDefaults(defineProps<{ placeholder: string; filter?: FilterField; id?: string; fill?: boolean }>(), {
-  filter: () => pageFilter, id: "view-filter", fill: false,
+// inDialog: Escape with no menu open goes on to the dialog (it closes), and
+// the field does not blur.
+// submit: Enter when no suggestion is chosen and no qualifier is half typed.
+const props = withDefaults(defineProps<{ placeholder: string; filter?: FilterField; id?: string; fill?: boolean; inDialog?: boolean }>(), {
+  filter: () => pageFilter, id: "view-filter", fill: false, inDialog: false,
 })
+const emit = defineEmits<{ submit: [] }>()
 const f = computed(() => props.filter)
 const page = computed(() => f.value.page)
 
@@ -44,12 +48,15 @@ watch(() => f.value.query, (q) => {
 const open = ref(false)
 const active = ref(-1)
 const armed = ref(false)   // the last chip is selected for removal
-const sections = computed(() => (open.value ? f.value.suggest(draft.value) : []))
+// In a dialog the menu covers the results, so with nothing typed it opens only on Down.
+const browse = ref(false)
+const sections = computed(() => (open.value && (!props.inDialog || draft.value || browse.value) ? f.value.suggest(draft.value) : []))
 const options = computed(() => sections.value.flatMap((s) => s.items))
 watch(draft, () => { active.value = draftIsQualifier.value ? 0 : -1 })
 
 function onInput() {
   armed.value = false
+  browse.value = false
   open.value = true
   // Lift each finished qualifier (one followed by a space) into a chip.
   const parts = text.value.split(/(\s+)/)
@@ -78,6 +85,7 @@ function apply(s: Suggestion) {
     const t = qualifier(s.insert)
     commit(t ? addToken(chips.value, t) : chips.value)
     open.value = false
+    browse.value = false
   }
   void nextTick(() => input.value?.focus())
 }
@@ -125,7 +133,7 @@ function onKey(e: KeyboardEvent) {
   const n = options.value.length
   if (e.key === "ArrowDown") {
     e.preventDefault()
-    if (!open.value) { open.value = true; return }
+    if (!open.value || (props.inDialog && !sections.value.length)) { open.value = true; browse.value = true; return }
     active.value = Math.min(active.value + 1, n - 1)
   } else if (e.key === "ArrowUp") {
     e.preventDefault()
@@ -133,18 +141,18 @@ function onKey(e: KeyboardEvent) {
   } else if (e.key === "Enter") {
     if (open.value && active.value >= 0 && options.value[active.value]) { e.preventDefault(); apply(options.value[active.value]) }
     else if (commitDraft()) e.preventDefault()
-    else open.value = false
+    else { open.value = false; emit("submit") }
   } else if (e.key === "Tab" && !e.shiftKey && open.value && n && draft.value) {
     e.preventDefault()
     apply(options.value[Math.max(active.value, 0)])
   } else if (e.key === "Escape") {
-    e.stopPropagation()
-    if (open.value && n) open.value = false
-    else el.blur()
+    if (open.value && n) { e.stopPropagation(); open.value = false }
+    else if (!props.inDialog) { e.stopPropagation(); el.blur() }
   }
 }
 function onBlur() {
   open.value = false
+  browse.value = false
   armed.value = false
   commitDraft()
 }

@@ -354,6 +354,18 @@ A leading `-` excludes (`-is:merged`). Repeat `project:`, `repo:`, or
 copied link keeps it. A qualifier that a page cannot use shows as a
 dashed chip and does not filter.
 
+To search chats, click `Search chats` in the goal list header, or pick
+it in the command palette (`Cmd+K`). The search lists chats, archived
+chats, and the sessions that no chat stands for (terminal sessions),
+newest activity first. Plain words match a chat's title and the text of
+its messages; each result shows the text around the first word. The
+same qualifiers work. A chat also knows `is:working`, `is:needs-you`,
+`is:waiting` (with `is:unread` and `is:idle`), `is:lost`, `is:open` (it
+has a tab on this browser), `is:archived`, and `has:goal`; a session
+also knows `is:terminal`. Press Enter to open the first result. The
+server finds the words in messages with `GET /api/chat/find?w=<word>`
+(repeat `w`).
+
 A goal **needs cleanup** when its record and the repository disagree, or
 when nobody touched it for 14 days. Examples: the PR merged but the
 goal file is still active; the goal is done but its worktree is still on
