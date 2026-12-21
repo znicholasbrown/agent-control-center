@@ -23,6 +23,7 @@ import { Center } from "./scan.ts";
 import * as actions from "./actions.ts";
 import { iconFile, readIndex } from "./icons.ts";
 import * as summarizer from "./summarizer.ts";
+import { ChatTitler } from "./chat-title.ts";
 import * as newProject from "./new-project.ts";
 import * as newGoal from "./new-goal.ts";
 import { attachedGoals, readChat } from "./chat.ts";
@@ -68,6 +69,7 @@ export class State {
   streams = new Set<ServerResponse>();
   version = 0;               // bumps when the snapshot changes; sent on /api/events
   summarizer: summarizer.Summarizer;
+  titler: ChatTitler;
   port = 0;
   startedAt = now();
   startErrors: string[] = []; // errors from start-up steps; the page lists them with the scan errors
@@ -84,6 +86,11 @@ export class State {
     this.wantNetwork = false; // no start-up fetch: the first visible tab asks for one
     // A new summary changes the page: rebuild the snapshot and tell viewers.
     this.summarizer = new summarizer.Summarizer(this.center.root, () => {
+      this.assembled = null;
+      void this.checkChanged();
+    });
+    // A new chat title changes the page the same way.
+    this.titler = new ChatTitler(this.center.root, () => {
       this.assembled = null;
       void this.checkChanged();
     });
@@ -196,6 +203,7 @@ export class State {
     snap.actions = this.log.slice(0, 20);
     this.assembled = { at: now(), snap };
     this.summarizer.consider(snap.sessions ?? []);
+    this.titler.consider(snap.chats ?? []);
     return snap;
   }
 
@@ -791,6 +799,8 @@ export function makeServer(state: State, token: string,
     if (p === "/api/chat/rename") {
       const id = chatId();
       if (!id) return send(res, 400, { error: "bad chat id" });
+      // auto: true goes back to the automatic title ("Use automatic title"); else title is the new title.
+      if (body.auto === true) return accCmd("chat", 400, "chat-rename", id, ["rename", id, "--auto"], () => ({ ok: true }));
       const title = str("title").trim();
       if (!title) return send(res, 400, { error: "title is required" });
       return accCmd("chat", 400, "chat-rename", id, ["rename", id, "--", title], () => ({ ok: true }));

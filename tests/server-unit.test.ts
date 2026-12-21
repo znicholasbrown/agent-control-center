@@ -1011,7 +1011,7 @@ function viewFor(id: string, agent: string, last_at: string, extra: Partial<Disp
   meta: Partial<DispatchMeta> = {}): DispatchView {
   return {
     id, meta: { ...metaFor(id), agent, ...meta }, running: false, failed: false, stale: false, last_at,
-    tokens: { input: 0, output: 0, cache_read: 0 }, ...extra,
+    tokens: { input: 0, output: 0, cache_read: 0 }, turns: 0, ...extra,
   };
 }
 
@@ -1531,5 +1531,68 @@ test("attached files: any type, kept under their name, named with the images at 
     assert.throws(() => withAttachments(dir, "x", [], [{ n: 0, name: doc.name }], project), /bad file number/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("chat titles: when a run is due, how the reply and the context read, which title shows", async () => {
+  const { titleDue, parseTitle, titleContext } = await import("../dashboard/server/chat-title.ts");
+  const { displayTitle } = await import("../dashboard/server/chat.ts");
+  assert.deepEqual([0, 1, 2, 4].map((n) => titleDue(n, undefined)), [false, true, true, true]);
+  assert.deepEqual([1, 4, 5, 9, 10].map((n) => titleDue(n, 1)), [false, false, true, true, true]);
+  assert.deepEqual([5, 9, 10].map((n) => titleDue(n, 5)), [false, false, true]);
+  assert.equal(titleDue(12, 7), true);
+  assert.equal(parseTitle('\n**Title:** "Fix the login page test."\nmore'), "Fix the login page test");
+  assert.equal(parseTitle("“RFC 15417 duration metrics”"), "RFC 15417 duration metrics");
+  assert.equal(parseTitle("  \n"), null);
+  assert.equal(parseTitle("x".repeat(100))?.length, 80);
+  assert.equal(titleContext([]), "");
+  assert.equal(titleContext([{ who: "user", text: " Fix it " }, { who: "agent", text: "Done" }]), "User: Fix it\n\nAgent: Done");
+  const many = Array.from({ length: 20 }, (_, i) => ({ who: "agent" as const, text: `${i}`.repeat(1500) }));
+  const ctx = titleContext([{ who: "user", text: "first" }, ...many]);
+  assert.ok(ctx.startsWith("User: first\n\n") && ctx.endsWith("19".repeat(750)) && ctx.length <= 8000);
+  assert.equal(displayTitle({ title: "First line", auto_title: null }), "First line");
+  assert.equal(displayTitle({ title: "First line", auto_title: "Auto", title_source: "auto" }), "Auto");
+  assert.equal(displayTitle({ title: "Mine", auto_title: "Auto", title_source: "user" }), "Mine");
+});
+
+test("ChatTitler saves the title from the command, keeps it on failure, and skips renamed chats", async () => {
+  const { ChatTitler } = await import("../dashboard/server/chat-title.ts");
+  const { createChat, readChat, updateChat } = await import("../dashboard/server/chat.ts");
+  const { createDispatch, appendItems } = await import("../dashboard/server/dispatch.ts");
+  const { setSummarizer } = await import("../dashboard/server/summarizer.ts");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "acc-title-"));
+  try {
+    const chat = createChat(root, "demo", "Fix the login page");
+    const did = "44444444-4444-4444-8444-444444444444";
+    createDispatch(root, { dispatch_id: did, agent: "claude", model: null, chat_id: chat.chat_id, cwd: root, session_id: did, created_at: "2026-12-21T10:00:00Z" });
+    appendItems(root, did, [
+      { type: "user", text: "Fix the login page", at: "2026-12-21T10:00:00Z" },
+      { type: "agent", text: "Fixed the cookie name.", at: "2026-12-21T10:01:00Z" },
+      { type: "turn_end", at: "2026-12-21T10:01:01Z", ok: true, exit_code: 0, tokens: null },
+    ]);
+    // The command checks that it got the title prompt and the messages.
+    setSummarizer(root, { command: `in="$(cat)"; case "$in" in *"Reply with one line"*"User: Fix the login page"*) echo 'Title: "Login cookie fix"' ;; *) exit 1 ;; esac` });
+    const run = (row: Record<string, unknown>) => new Promise<boolean>((resolve) => {
+      const t = new ChatTitler(root, () => resolve(true));
+      t.consider([{ id: chat.chat_id, state: "waiting", title_source: "auto", turns: 1, auto_title_turns: null, ...row }]);
+      setTimeout(() => resolve(false), 2000);
+    });
+    assert.equal(await run({}), true);
+    assert.deepEqual([readChat(root, chat.chat_id)?.auto_title, readChat(root, chat.chat_id)?.auto_title_turns], ["Login cookie fix", 1]);
+    // A failed run keeps the title and records the turns.
+    setSummarizer(root, { command: "exit 1" });
+    assert.equal(await run({ turns: 5, auto_title_turns: 1 }), true);
+    assert.deepEqual([readChat(root, chat.chat_id)?.auto_title, readChat(root, chat.chat_id)?.auto_title_turns], ["Login cookie fix", 5]);
+    // Not due, working, or renamed: no run.
+    setSummarizer(root, { command: "echo Other" });
+    assert.equal(await run({ turns: 6, auto_title_turns: 5 }), false);
+    assert.equal(await run({ turns: 10, auto_title_turns: 5, state: "working" }), false);
+    updateChat(root, chat.chat_id, (m) => { m.title_source = "user"; });
+    assert.equal(await run({ turns: 10, auto_title_turns: 5 }), false);
+    // The snapshot row may lag a rename: the meta decides.
+    assert.equal(await run({ turns: 10, auto_title_turns: 5, title_source: "auto" }), false);
+    assert.equal(readChat(root, chat.chat_id)?.auto_title, "Login cookie fix");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

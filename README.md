@@ -167,7 +167,7 @@ bin/wt-new <repo> <goal-slug>
 | `acc status` | Shows every goal, worktree, session, and release (same as `bin/status`). |
 | `acc run <project>/<goal> [--agent claude\|codex] [--model <model>] [--dry-run]` | Pulls the docs, starts the agent in the goal's worktree with a prompt that points at the goal file, then pushes the docs when the agent exits. `--dry-run` prints the command and starts nothing. |
 | `acc dispatch <project>/<goal> [--agent claude\|codex] [--model <model>] [--wait] [-- <message>]` | Starts a session without a terminal and prints its dispatch id. `acc dispatch --id <id> [--model <model>] [--wait] [--] <message>` continues it; `--model` applies to that turn only. `acc dispatch --stop <id>` stops the running turn. `acc dispatch --isolate <id> on\|off` turns the notes about other sessions off or on. `acc dispatch --wait-idle <id> [--timeout <seconds>]` waits until no turn runs (default 300 s); it exits 1 on timeout. |
-| `acc chat new <project> [--goal <goal>] [--title <title>]` | Starts a chat in the project and prints its id. `acc chat send <chat> --agent claude\|codex [--model <model>] [--wait] -- <message>` sends a message to that harness's session in the chat; while that session runs a turn, the message is queued (the command prints `queued <id>`) and runs as its next turn. `acc chat attach [<chat>] <goal>` and `acc chat detach [<chat>] <goal>` attach or detach a goal; in a chat turn, the chat id is optional. `acc chat rename <chat> <title>` renames it. `acc chat ls [<project>] [--json]` lists chats. |
+| `acc chat new <project> [--goal <goal>] [--title <title>]` | Starts a chat in the project and prints its id. `acc chat send <chat> --agent claude\|codex [--model <model>] [--wait] -- <message>` sends a message to that harness's session in the chat; while that session runs a turn, the message is queued (the command prints `queued <id>`) and runs as its next turn. `acc chat attach [<chat>] <goal>` and `acc chat detach [<chat>] <goal>` attach or detach a goal; in a chat turn, the chat id is optional. `acc chat rename <chat> <title>` renames it, which stops automatic titles for the chat; `acc chat rename <chat> --auto` goes back to the automatic title. `acc chat ls [<project>] [--json]` lists chats. |
 | `acc sessions [--json] [--all]` | Lists agent sessions that have not ended, with the command that resumes each one. `--all` includes ended sessions. |
 | `acc dashboard` | Starts, stops, or inspects the status page. |
 | `acc goal new <goal> [--project <slug>] [--title <text>] [--description <text>] [--ticket <ref>]` | Creates a goal file without a worktree (same as `bin/goal-new`). |
@@ -199,6 +199,18 @@ chat's current goal is detached in the same step. The chat stores its
 title, its goal, and each attach or detach in `.state/chat/<id>/meta.json`.
 `acc dispatch <project>/<goal>` creates a new chat with that goal
 attached.
+
+A chat gets an automatic title. After the chat's first turn, and again
+after every fifth turn, the status page server runs the summarizer
+command (the Settings command for session summaries) with
+`dashboard/server/title-prompt.md` and the chat's messages. It saves the
+reply as `auto_title` in the chat's meta. A rename (`acc chat rename`,
+or the page) sets `title_source` to `user`, and automatic titles stop
+for that chat. `acc chat rename <chat> --auto`, or `Use automatic
+title` on the page, sets it back to `auto`. The page shows the renamed
+title when `title_source` is `user`, else the automatic title, else the
+first line of the first message. A failed run leaves the title as it is.
+Titles run only while the status page server runs.
 
 The sessions of one chat can run turns at the same time. Each session
 has its own lock. Before each message, the control center adds a note

@@ -114,6 +114,9 @@ run chat new demo --goal demo/t2 --title "Second chat"
 two="$out"
 check "chat new takes a goal and a title" \
   '[ $rc = 0 ] && [ "$(jq -c "[.title, [.events[].goal]]" "$CD/$two/meta.json")" = "[\"Second chat\",[\"demo/t2\"]]" ]'
+check "chat new without a title: automatic titles, none yet" \
+  '[ "$(jq -c "[.title_source, .auto_title]" "$CD/$chat/meta.json")" = "[\"auto\",null]" ]'
+check "chat new with a title: the title is the user's" '[ "$(jq -r .title_source "$CD/$two/meta.json")" = user ]'
 
 # --- chat send: the first Claude session -------------------------------------------------
 reset
@@ -213,8 +216,22 @@ for t in p1 d1 t3 p3; do run chat detach "$chat" "$t"; done
 run chat attach "$chat" t1
 
 # --- rename and ls --------------------------------------------------------------------------
+jq '.auto_title = "Automatic login title"' "$CD/$chat/meta.json" >"$TMP/meta" && mv "$TMP/meta" "$CD/$chat/meta.json"
+run chat ls
+check "ls shows the automatic title before a rename" '[ $rc = 0 ] && grep -q "$chat.*Automatic login title" <<<"$out"'
 run chat rename "$chat" "Login work"
 check "rename exits 0 and sets the title" '[ $rc = 0 ] && [ "$(jq -r .title "$CD/$chat/meta.json")" = "Login work" ]'
+check "rename makes the title the user's and keeps the automatic one" \
+  '[ "$(jq -c "[.title_source, .auto_title]" "$CD/$chat/meta.json")" = "[\"user\",\"Automatic login title\"]" ]'
+run chat rename "$chat" --auto
+check "rename --auto goes back to the automatic title" \
+  '[ $rc = 0 ] && [ "$(jq -c "[.title_source, .title]" "$CD/$chat/meta.json")" = "[\"auto\",\"Login work\"]" ]'
+run chat rename "$chat" "Other" --auto
+check "rename with a title and --auto exits 2" '[ $rc = 2 ] && one_err && [ "$(jq -r .title_source "$CD/$chat/meta.json")" = auto ]'
+run chat rename "$chat" -- --auto
+check "rename -- --auto takes --auto as the title" \
+  '[ $rc = 0 ] && [ "$(jq -c "[.title_source, .title]" "$CD/$chat/meta.json")" = "[\"user\",\"--auto\"]" ]'
+run chat rename "$chat" "Login work"
 run chat ls demo --json
 check "ls demo --json lists both demo chats" '[ $rc = 0 ] && [ "$(jq -c "map(.chat_id) | sort" <<<"$out")" = "$(jq -nc --arg a "$chat" --arg b "$two" "[\$a, \$b] | sort")" ]'
 check "ls --json gives the attached goals" '[ "$(jq -c ".[] | select(.chat_id == \"$chat\") | .goals" <<<"$out")" = "[\"demo/t1\"]" ]'

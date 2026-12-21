@@ -253,6 +253,9 @@ check "chat rename answers 200" "$code" 200
 check "chat rename args"           "$(tail -1 "$C/acc.args")" "chat rename $CID -- -Fix it"
 code="$(post "$TOKEN" /api/chat/rename '{"id":"'"$CID"'","title":" "}')"
 check "chat rename: empty title is 400" "$code" 400
+code="$(post "$TOKEN" /api/chat/rename '{"id":"'"$CID"'","auto":true}')"
+check "chat rename auto answers 200" "$code" 200
+check "chat rename auto args"      "$(tail -1 "$C/acc.args")" "chat rename $CID --auto"
 code="$(post "$TOKEN" /api/chat/delete '{"id":"dddddddd-0000-0000-0000-0000000000aa"}')"
 check "chat delete answers 200" "$code" 200
 check "chat delete args"           "$(tail -1 "$C/acc.args")" "chat rm dddddddd-0000-0000-0000-0000000000aa"

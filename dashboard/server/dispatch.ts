@@ -21,6 +21,8 @@ export interface DispatchMeta {
 export interface Lock { pid: number; started: string; at: string }
 export interface DispatchView {
   id: string; meta: DispatchMeta; running: boolean; failed: boolean; stale: boolean; last_at: string; tokens: Tokens;
+  /** Finished turns: one turn_end or stopped item each. */
+  turns: number;
 }
 
 export const STALE_TURN_ERROR = "The turn stopped without finishing";
@@ -308,6 +310,7 @@ export function viewDispatch(root: string, id: string): DispatchView | null {
     stale: state === "stale",
     last_at: iso(Math.max(...times, 0)) as string,
     tokens,
+    turns: items.filter((i) => i.type === "turn_end" || i.type === "stopped").length,
   };
 }
 

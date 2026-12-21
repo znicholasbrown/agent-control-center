@@ -15,7 +15,7 @@ import path from "node:path";
 import type { Obj } from "./util.ts";
 import { readSummary } from "./summarizer.ts";
 import { readSessionRecord } from "./session-record.ts";
-import { attachedGoals, listChats } from "./chat.ts";
+import { attachedGoals, displayTitle, listChats } from "./chat.ts";
 import { type DispatchView, dispatchIds, listDispatches, readMeta } from "./dispatch.ts";
 import {
   attachClone, cacheAttached, cachePath, ensureCache, fetchCache, lastCacheFetch, listCaches, updateFromCache,
@@ -987,8 +987,11 @@ export class Center {
       const state = views.some((v) => v.running) ? "working" : views.some((v) => v.stale) ? "lost"
         : views.some((v) => v.failed) ? "needs-you" : "waiting";
       const agents = [...new Set(views.slice().reverse().map((v) => v.meta.agent))];
-      return { id: m.chat_id, project: m.project, title: m.title, created_at: m.created_at, last_at, state,
-        goals: attachedGoals(m).map((t) => t.goal), agents };
+      // title: the one to show (displayTitle). turns and auto_title_turns: for the titler (chat-title.ts).
+      return { id: m.chat_id, project: m.project, title: displayTitle(m), created_at: m.created_at, last_at, state,
+        goals: attachedGoals(m).map((t) => t.goal), agents,
+        auto_title: m.auto_title ?? null, title_source: m.title_source === "user" ? "user" : "auto",
+        turns: views.reduce((n, v) => n + v.turns, 0), auto_title_turns: m.auto_title_turns ?? null };
     });
     return out.sort((a, b) => cmpStr(b.last_at, a.last_at));
   }

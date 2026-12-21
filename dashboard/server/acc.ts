@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  attachedGoals, type ChatEvent, type ChatMeta, createChat, deleteChat, listChats, migrateDispatches, pruneChats, readChat,
+  attachedGoals, type ChatEvent, type ChatMeta, createChat, deleteChat, displayTitle, listChats, migrateDispatches, pruneChats, readChat,
   updateChat,
 } from "./chat.ts";
 import { setGoalStatus } from "./actions.ts";
@@ -711,7 +711,7 @@ async function turnMain(root: string, id: string): Promise<number> {
 
 const CHAT_USAGE = "usage: acc chat new <project> [--goal <goal>] [--title <title>]"
   + " | send <chat> --agent claude|codex [--model <model>] [--wait] -- <message>"
-  + " | attach [<chat>] <goal> | detach [<chat>] <goal> | rename <chat> <title> | rm <chat> | ls [<project>] [--json]";
+  + " | attach [<chat>] <goal> | detach [<chat>] <goal> | rename <chat> <title> | rename <chat> --auto | rm <chat> | ls [<project>] [--json]";
 const NEW_CHAT_TITLE = "New chat";
 const TITLE_MAX = 80;
 const SLUG_RE = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/;
@@ -836,7 +836,7 @@ async function chatMain(args: string[], root: string): Promise<number> {
     const a = rest[i];
     if (tail || !a.startsWith("-")) positional.push(a);
     else if (a === "--") tail = true;
-    else if (a === "--wait" || a === "--json") flags.add(a.slice(2));
+    else if (a === "--wait" || a === "--json" || a === "--auto") flags.add(a.slice(2));
     else if (["--goal", "--title", "--agent", "--model"].includes(a) && rest[i + 1] !== undefined) {
       (opts[a.slice(2)] ??= []).push(rest[++i]);
     } else return errorLine(CHAT_USAGE);
@@ -859,8 +859,9 @@ async function chatMain(args: string[], root: string): Promise<number> {
       if (t.startsWith("acc:")) return errorLine(t);
       if (!goals.includes(t)) goals.push(t);
     }
-    const title = one("title")?.trim() || NEW_CHAT_TITLE;
-    const chat = createChat(root, project, title);
+    // A title given here is the user's: no automatic titles for this chat.
+    const given = one("title")?.trim();
+    const chat = createChat(root, project, given || NEW_CHAT_TITLE, given ? "user" : "auto");
     if (goals.length) {
       const by = actor();
       updateChat(root, chat.chat_id, (m) => {
@@ -919,12 +920,19 @@ async function chatMain(args: string[], root: string): Promise<number> {
   }
 
   if (sub === "rename") {
+    // rename <chat> <title>: the user's title; automatic titles stop.
+    // rename <chat> --auto: back to the automatic title; the user's title stays as the fallback.
+    const auto = flags.has("auto");
     const title = positional[1]?.trim();
-    if (extra([]) || positional.length !== 2 || !title) return errorLine(CHAT_USAGE);
+    if (extra(["auto"]) || (auto ? positional.length !== 1 : positional.length !== 2 || !title)) return errorLine(CHAT_USAGE);
     const chat = findChat(root, positional[0]);
     if (typeof chat === "string") return errorLine(chat);
     updateChat(root, chat.chat_id, (m) => {
-      m.title = title;
+      if (auto) m.title_source = "auto";
+      else {
+        m.title = title as string;
+        m.title_source = "user";
+      }
     });
     return 0;
   }
@@ -948,7 +956,7 @@ async function chatMain(args: string[], root: string): Promise<number> {
       return 0;
     }
     await writeOut(chats.map((c) =>
-      [c.chat_id, c.project, c.title, c.goals.join(",")].join("  ").trimEnd() + "\n").join(""));
+      [c.chat_id, c.project, displayTitle(c), c.goals.join(",")].join("  ").trimEnd() + "\n").join(""));
     return 0;
   }
 
@@ -968,7 +976,7 @@ export const COMMANDS: AccCommand[] = [
   {
     name: "chat",
     summary: "Work with chats: chat new <project> [--goal g], send <chat> --agent a -- <message>,"
-      + " attach|detach [<chat>] <goal>, rename <chat> <title>, rm <chat>, ls [<project>] [--json]",
+      + " attach|detach [<chat>] <goal>, rename <chat> <title>|--auto, rm <chat>, ls [<project>] [--json]",
     run: chatMain,
   },
   { name: "sessions", summary: "List agent sessions that have not ended (--all, --json)", run: sessionsMain },
