@@ -50,10 +50,11 @@ const yes = (pairs: Record<string, unknown>) => Object.keys(pairs).filter((k) =>
 
 export const facts = {
   goal: (t: Goal): Facts => ({
-    project: [t.project], repo: t.repo ? [t.repo] : repoOf(t.worktree_id),
+    // The goal's repo: key and the repo of each of its worktrees.
+    project: [t.project], repo: [...new Set([...(t.repo ? [t.repo] : []), ...(t.worktree_ids ?? []).flatMap(repoOf)])],
     is: [BUCKET_IS[t.bucket]],
-    has: yes({ worktree: t.worktree_id, branch: t.branch, ticket: t.ticket && t.ticket !== "none", session: t.sessions.length }),
-    updated: t.last_activity, text: [t.id, t.title, t.branch, t.repo, t.ticket, t.worktree_id],
+    has: yes({ worktree: t.worktree_ids?.length, branch: t.branch, ticket: t.ticket && t.ticket !== "none", session: t.sessions.length }),
+    updated: t.last_activity, text: [t.id, t.title, t.branch, t.repo, t.ticket, ...(t.worktree_ids ?? [])],
   }),
   worktree: (w: Worktree): Facts => {
     const s = w.merge?.state

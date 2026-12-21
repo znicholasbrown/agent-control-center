@@ -14,19 +14,20 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import StateDot from "./StateDot.vue"
 import WorktreeFacts from "./WorktreeFacts.vue"
 import { END_REASON, SESSION, ago, lastEvent, plural, typed } from "@/lib/format"
-import { chats, getJSON, repoOf, sessions, worktreeById } from "@/lib/store"
+import { chats, getJSON, repoOf, sessions, worktreesOf } from "@/lib/store"
 import { copy, setGoalStatus } from "@/lib/actions"
 import { renderMarkdown } from "@/lib/markdown"
 import { ACTION_ICON, BUCKET_ICON, STATUS_ICON } from "@/lib/icons"
 import { chatTo, newChatTo } from "@/lib/ui"
 import { newestGoalChat } from "@/lib/chat"
 import { RouterLink } from "vue-router"
-import type { Session, Goal, Worktree } from "@/lib/types"
+import type { Session, Goal } from "@/lib/types"
 import { sessionNeeds } from "@/lib/sessions"
 
 const props = defineProps<{ goal: Goal; page?: boolean }>()
 const goal = computed(() => props.goal)
-const worktree = computed<Worktree | undefined>(() => (goal.value.worktree_id ? worktreeById.value.get(goal.value.worktree_id) : undefined))
+// Every worktree of the goal; the first carries the goal's own facts and actions.
+const ws = computed(() => worktreesOf(goal.value))
 const goalSessions = computed<Session[]>(() => sessions.value.filter((s) => goal.value.sessions.includes(s.id)))
 // The goal's newest chat: the panel offers to open it before a new one.
 const goalChat = computed(() => (goal.value.goal ? newestGoalChat(chats.value, goal.value.id) : undefined))
@@ -58,7 +59,7 @@ const status = computed({
   get: () => goal.value?.status_raw ?? "",
   set: (v: string) => { if (goal.value && v && v !== goal.value.status_raw) setGoalStatus(goal.value.id, v) },
 })
-const last = computed(() => lastEvent(goal.value, worktree.value, goalSessions.value.map((s) => s.last_activity), worktree.value ? repoOf(worktree.value) : undefined))
+const last = computed(() => lastEvent(goal.value, ws.value, goalSessions.value.map((s) => s.last_activity), repoOf))
 
 // The facts column's share of the panel's width, kept across visits.
 const storedShare = Number(localStorage.getItem("acc.panelRailShare"))
@@ -167,21 +168,22 @@ function startSplit(e: PointerEvent) {
           </SelectContent>
         </Select>
       </section>
-      <WorktreeFacts v-if="worktree" :worktree="worktree" show-name :show-blocker="goal.bucket === 'archived'">
-        <template #facts>
+      <WorktreeFacts v-for="(w, i) in ws" :key="w.id" :worktree="w" show-name :show-blocker="goal.bucket === 'archived'"
+        :class="i > 0 && 'border-t pt-6'">
+        <template v-if="i === 0" #facts>
           <template v-if="goal.goal">
             <dt>Ticket</dt>
             <dd><TicketLink :goal="goal" /></dd>
           </template>
           <template v-if="last"><dt>Updated</dt><dd>{{ ago(last.at) }} <span class="text-muted-foreground">({{ last.what.toLowerCase() }})</span></dd></template>
         </template>
-        <template #actions>
+        <template v-if="i === 0" #actions>
           <Button v-if="latestSession?.resume" variant="outline" size="sm" class="bg-background" :title="`From the session active ${ago(latestSession.last_activity)}`" @click="copy(latestSession.resume)"><Copy />Copy session resume command</Button>
           <Button v-if="goalChat" as-child variant="outline" size="sm" class="bg-background"><RouterLink :to="chatTo(goalChat.id)"><component :is="ACTION_ICON.chat" />Open chat</RouterLink></Button>
           <Button v-if="goal.goal" as-child variant="outline" size="sm" class="bg-background"><RouterLink :to="newChatTo(goal.id)"><component :is="ACTION_ICON.newChat" />New chat</RouterLink></Button>
         </template>
       </WorktreeFacts>
-      <template v-else>
+      <template v-if="!ws.length">
         <!-- A goal with no worktree: only the goal's own facts. -->
         <dl class="grid grid-cols-[6rem_minmax(0,1fr)] gap-x-3 gap-y-2.5 text-sm [&_dt]:text-muted-foreground">
           <template v-if="goal.goal"><dt>Worktree</dt><dd class="text-muted-foreground">None</dd></template>

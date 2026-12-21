@@ -30,10 +30,7 @@ const isOpen = computed({
   set: (v: boolean) => { if (!v) ui.selected = null },
 })
 const goal = computed(() => (ui.selected?.kind === "goal" ? goalById.value.get(ui.selected.id) : undefined))
-const worktree = computed<Worktree | undefined>(() => {
-  if (ui.selected?.kind === "worktree") return worktreeById.value.get(ui.selected.id)
-  return goal.value?.worktree_id ? worktreeById.value.get(goal.value.worktree_id) : undefined
-})
+const worktree = computed<Worktree | undefined>(() => (ui.selected?.kind === "worktree" ? worktreeById.value.get(ui.selected.id) : undefined))
 // findSession: a Codex dispatch's row id changes after its first turn; the dispatch id still finds it.
 const session = computed(() => (ui.selected?.kind === "session" ? findSession(sessions.value, ui.selected.id) : undefined))
 const repo = computed(() => (worktree.value ? worktreeRepo(worktree.value) : undefined))

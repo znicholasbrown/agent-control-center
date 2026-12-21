@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // A goal row: a checkbox for the selection bar, the title, where its code
-// lives, and its worktree track. Actions for one row are in the ⋯ menu (the
+// lives, and a track for each of its worktrees. Actions for one row are in the ⋯ menu (the
 // one this row's situation calls for comes first) and the details panel;
 // actions for many rows are in the selection bar.
 import RefBadge from "@/components/app/RefBadge.vue"
@@ -10,8 +10,8 @@ import ListRow from "./ListRow.vue"
 import RowMenu, { type MenuItem } from "./RowMenu.vue"
 import StateDot from "./StateDot.vue"
 import WorkTrack from "./WorkTrack.vue"
-import { SESSION, ago, lastEvent, plain } from "@/lib/format"
-import { chats, repoOf, sessions, worktreeById } from "@/lib/store"
+import { SESSION, ago, lastEvent, plain, plural } from "@/lib/format"
+import { chats, repoOf, sessions, worktreesOf } from "@/lib/store"
 import { chatTo, itemTo, newChatTo, open, openProject, router } from "@/lib/ui"
 import { newestGoalChat } from "@/lib/chat"
 import { isSelected, selecting, setSelected } from "@/lib/selection"
@@ -22,15 +22,18 @@ import type { Goal } from "@/lib/types"
 
 const props = defineProps<{ goal: Goal; group?: string; showProject?: boolean }>()
 const t = computed(() => props.goal)
-const w = computed(() => (t.value.worktree_id ? worktreeById.value.get(t.value.worktree_id) : undefined))
+const ws = computed(() => worktreesOf(t.value))
 const orphan = computed(() => t.value.kind === "orphan-worktree")
-const where = computed(() => (w.value ? `${w.value.repo}/${w.value.name}` : t.value.goal ?? ""))
+const named = (w: { repo: string; name: string }) => `${w.repo}/${w.name}`
 const branch = computed(() => {
   const b = t.value.branch
-  return b && b !== "none" && (!w.value || b !== w.value.name) && b !== where.value ? b : ""
+  return b && b !== "none" && !ws.value.some((w) => b === w.name || b === named(w)) && b !== (ws.value.length ? "" : t.value.goal) ? b : ""
 })
+// The worktrees that can go without losing work.
+const removable = computed(() => ws.value.filter((w) => w.cleanup?.safe))
+const removeLabel = computed(() => (removable.value.length > 1 ? `Remove ${plural(removable.value.length, "worktree")}` : "Remove worktree"))
 // One time per row: the most recent event, named in its tooltip.
-const last = computed(() => lastEvent(t.value, w.value, sessions.value.filter((s) => t.value.sessions.includes(s.id)).map((s) => s.last_activity), w.value ? repoOf(w.value) : undefined))
+const last = computed(() => lastEvent(t.value, ws.value, sessions.value.filter((s) => t.value.sessions.includes(s.id)).map((s) => s.last_activity), repoOf))
 const live = computed(() => sessions.value.filter((s) => t.value.sessions.includes(s.id) && s.state !== "ended"))
 const waiting = computed(() => live.value.filter(isWaiting))
 // Reasons the group heading already states are not repeated on the row,
@@ -48,18 +51,22 @@ const primary = computed<MenuItem | null>(() => {
     const st = g === "pr-closed" ? "abandoned" : g === "stale" ? "paused" : g === "unknown-status" ? "active" : "done"
     return { label: `Mark ${st}`, icon: STATUS_ICON[st], run: () => setGoalStatus(t.value.id, st) }
   }
-  if (w.value?.cleanup?.safe && (g === "done-worktree" || g === "no-goal" || g === "worktree-missing-dir")) {
-    return { label: "Remove worktree", icon: ACTION_ICON.remove, danger: true, run: () => removeWorktrees([w.value!]) }
+  if (removable.value.length && (g === "done-worktree" || g === "no-goal" || g === "worktree-missing-dir")) {
+    return { label: removeLabel.value, icon: ACTION_ICON.remove, danger: true, run: () => removeWorktrees(removable.value) }
   }
   return null
 })
 
 const menu = computed<MenuItem[]>(() => {
   const p = primary.value
-  const details = () => open(orphan.value ? "worktree" : "goal", orphan.value ? t.value.worktree_id! : t.value.id)
+  const details = () => open(orphan.value ? "worktree" : "goal", orphan.value ? t.value.worktree_ids[0] : t.value.id)
   const items: MenuItem[] = p ? [p] : []
   items.push({ label: "Open details", icon: ACTION_ICON.details, run: details, separatorBefore: !!p && !p.danger })
-  if (!orphan.value && w.value) items.push({ label: "Open worktree", icon: ACTION_ICON.worktree, run: () => open("worktree", w.value!.id) })
+  if (!orphan.value) {
+    for (const w of ws.value) {
+      items.push({ label: ws.value.length > 1 ? `Open worktree ${named(w)}` : "Open worktree", icon: ACTION_ICON.worktree, run: () => open("worktree", w.id) })
+    }
+  }
   items.push({ label: "Open project", icon: ACTION_ICON.project, run: () => openProject(t.value.project) })
   if (t.value.goal) {
     // The goal's newest chat first, when it has one: going back to it is the usual step.
@@ -71,14 +78,14 @@ const menu = computed<MenuItem[]>(() => {
     const marks = ["active", "paused", "done", "abandoned"].filter((st) => st !== t.value.status_raw && `Mark ${st}` !== p?.label)
     marks.forEach((st, i) => items.push({ label: `Mark ${st}`, icon: STATUS_ICON[st], run: () => setGoalStatus(t.value.id, st), separatorBefore: i === 0 }))
   }
-  if (w.value?.cleanup?.safe && p?.label !== "Remove worktree") items.push({ label: "Remove worktree", icon: ACTION_ICON.remove, run: () => removeWorktrees([w.value!]), danger: true, separatorBefore: true })
+  if (removable.value.length && p?.label !== removeLabel.value) items.push({ label: removeLabel.value, icon: ACTION_ICON.remove, run: () => removeWorktrees(removable.value), danger: true, separatorBefore: true })
   return items
 })
 </script>
 
 <template>
   <ListRow :title="plain(t.title)" :checked="isSelected(t.id)"
-    :kind="orphan ? 'worktree' : 'goal'" :id="orphan ? t.worktree_id! : t.id">
+    :kind="orphan ? 'worktree' : 'goal'" :id="orphan ? t.worktree_ids[0] : t.id">
     <template #select>
       <input type="checkbox" data-row-select :checked="isSelected(t.id)" :aria-label="`Select ${plain(t.title)}`"
         class="size-4 cursor-pointer accent-primary transition-opacity"
@@ -87,8 +94,12 @@ const menu = computed<MenuItem[]>(() => {
     </template>
     <template #meta>
       <ProjectLink v-if="showProject" :slug="t.project" />
-      <RefBadge v-if="!orphan && w && where !== plain(t.title)" :to="itemTo('worktree', w.id)">{{ where }}</RefBadge>
-      <RefBadge v-else-if="!orphan && where !== plain(t.title)">{{ where }}</RefBadge>
+      <template v-if="!orphan">
+        <template v-for="w in ws" :key="w.id">
+          <RefBadge v-if="named(w) !== plain(t.title)" :to="itemTo('worktree', w.id)">{{ named(w) }}</RefBadge>
+        </template>
+        <RefBadge v-if="!ws.length && t.goal && t.goal !== plain(t.title)">{{ t.goal }}</RefBadge>
+      </template>
       <RefBadge v-if="branch">{{ branch }}</RefBadge>
       <!-- Plain text: the row opens the goal's panel, which shows its sessions.
            A session waiting on you gets its own line below instead. -->
@@ -107,7 +118,10 @@ const menu = computed<MenuItem[]>(() => {
       </ul>
     </template>
     <template #side>
-      <div class="shrink-0 @3xl:w-[6.5rem]" :class="!w && 'hidden @3xl:block'"><WorkTrack v-if="w" :worktree="w" /></div>
+      <!-- One track per worktree, in the order of the badges. -->
+      <div class="flex shrink-0 flex-col gap-1 @3xl:w-[6.5rem]" :class="!ws.length && 'hidden @3xl:flex'">
+        <WorkTrack v-for="w in ws" :key="w.id" :worktree="w" />
+      </div>
       <span class="shrink-0 whitespace-nowrap text-right text-xs text-muted-foreground tabular @3xl:w-24"
         :title="last ? `${last.what} ${ago(last.at)}` : undefined">{{ last ? ago(last.at) : "unknown" }}</span>
     </template>

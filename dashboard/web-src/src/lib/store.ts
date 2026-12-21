@@ -226,6 +226,9 @@ export const projects = computed<Project[]>(() => snapshot.value?.projects ?? []
 export const chats = computed<ChatSummary[]>(() => snapshot.value?.chats ?? [])
 export const worktreeById = computed(() => new Map(worktrees.value.map((w) => [w.id, w])))
 export const goalById = computed(() => new Map(goals.value.map((t) => [t.id, t])))
+/** A goal's worktrees on this machine, in the order its goal file lists them. */
+export const worktreesOf = (t: Goal): Worktree[] =>
+  (t.worktree_ids ?? []).map((id) => worktreeById.value.get(id)).filter((w): w is Worktree => !!w)
 /** A project's active goals (with a goal file), the ones a chat can attach. */
 export const activeGoals = (slug: string) => goals.value.filter((t) => t.project === slug && t.goal && t.bucket === "inflight")
 export const projectName = (slug: string) => projects.value.find((p) => p.slug === slug)?.name ?? slug

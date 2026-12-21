@@ -16,7 +16,7 @@ import ShowMoreRow from "./ShowMoreRow.vue"
 import WorkTrack from "./WorkTrack.vue"
 import WorkingRing from "./WorkingRing.vue"
 import { ago, plain, plural } from "@/lib/format"
-import { projectName, worktreeById } from "@/lib/store"
+import { projectName, worktreesOf } from "@/lib/store"
 import { itemTo, ui } from "@/lib/ui"
 import type { Session, Goal } from "@/lib/types"
 
@@ -27,7 +27,7 @@ const SHOWN = 5
 const allGoals = ref(false)
 const shownGoals = computed(() => (allGoals.value || props.goals.length <= SHOWN + 1 ? props.goals : props.goals.slice(0, SHOWN)))
 const name = computed(() => (props.slug ? projectName(props.slug) : "Outside projects"))
-const wtOf = (t: Goal) => (t.worktree_id ? worktreeById.value.get(t.worktree_id) : undefined)
+const prsOf = (t: Goal) => worktreesOf(t).flatMap((w) => (w.pr ? [w.pr] : []))
 const selected = (t: Goal) => ui.selected?.kind === "goal" && ui.selected?.id === t.id
 </script>
 
@@ -56,13 +56,15 @@ const selected = (t: Goal) => ui.selected?.kind === "goal" && ui.selected?.id ==
           <li v-for="t in shownGoals" :key="t.id"
             class="group/row relative grid grid-cols-[5.75rem_minmax(0,1fr)_auto_auto] items-center gap-3 border-t px-4 py-2.5 first:border-t-0 hover:bg-muted/50"
             :class="selected(t) && 'bg-muted'">
-            <span class="relative z-10"><WorkTrack v-if="wtOf(t)" :worktree="wtOf(t)!" /></span>
+            <!-- One track per worktree, stacked. -->
+            <span class="relative z-10 flex flex-col gap-1"><WorkTrack v-for="w in worktreesOf(t)" :key="w.id" :worktree="w" /></span>
             <RouterLink :to="itemTo('goal', t.id)" :title="plain(t.title)" data-row-open
               class="truncate font-mono text-[14.5px] outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring"
               :aria-current="selected(t) ? 'true' : undefined">{{ t.goal }}</RouterLink>
-            <IconTip v-if="wtOf(t)?.pr" :icon="GitPullRequest" :label="`PR #${wtOf(t)!.pr!.number}`" icon-class="size-3"
-              class="relative z-10 text-xs text-state-active-foreground">#{{ wtOf(t)!.pr!.number }}</IconTip>
-            <span v-else />
+            <span class="flex flex-col items-end gap-0.5">
+              <IconTip v-for="pr in prsOf(t)" :key="pr.url" :icon="GitPullRequest" :label="`PR #${pr.number}`" icon-class="size-3"
+                class="relative z-10 text-xs text-state-active-foreground">#{{ pr.number }}</IconTip>
+            </span>
             <span class="text-xs whitespace-nowrap text-muted-foreground">{{ ago(t.last_activity) }}</span>
           </li>
         </ul>

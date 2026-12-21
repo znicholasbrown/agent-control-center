@@ -26,7 +26,10 @@ export interface Goal {
   ticket?: string | null
   /** Each ticket in `ticket`, placed by the project's tracker (server tickets.ts); empty for none. */
   ticket_links?: { url: string | null; label: string; kind: "linear" | "github" | "jira" | "link" | null }[]
-  worktree_id: string | null
+  /** The goal file's `worktrees:` list as written; orphan worktree rows have none. */
+  worktree_keys?: string[]
+  /** The listed worktrees found on this machine, in the listed order (an orphan row: its own). */
+  worktree_ids: string[]
   updated?: string | null
   last_activity: string | null
   sessions: string[]

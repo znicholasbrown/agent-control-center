@@ -16,7 +16,7 @@ import { SESSION, plural } from "@/lib/format"
 import { ACTION_ICON } from "@/lib/icons"
 import { sessionTitle } from "@/lib/sessions"
 import { SESSION_GLYPH } from "@/lib/chat-state"
-import { sessions, goalById, worktreeById } from "@/lib/store"
+import { sessions, goalById, worktreesOf } from "@/lib/store"
 import { itemTo, open } from "@/lib/ui"
 import { agentLabel, findSession, relatedSessions, sessionTokens } from "@/lib/chat"
 import { setIsolated } from "@/lib/dispatch"
@@ -72,9 +72,7 @@ async function setNotes(did: string, on: boolean) {
   }
 }
 
-const worktrees = computed(() => attached.value
-  .map((a) => (a.row?.worktree_id ? worktreeById.value.get(a.row.worktree_id) : undefined))
-  .filter((w): w is NonNullable<typeof w> => !!w))
+const worktrees = computed(() => attached.value.flatMap((a) => (a.row ? worktreesOf(a.row) : [])))
 const related = computed(() => relatedSessions(
   sessions.value.filter((s) => s.state !== "ended"),
   props.log.goals.map((a) => a.goal),

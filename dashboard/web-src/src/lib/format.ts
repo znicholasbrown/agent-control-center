@@ -134,16 +134,18 @@ export function removeBlocker(w: Worktree): string {
 export interface LastEvent { at: string; what: string }
 export function lastEvent(
   t: { last_activity: string | null; updated?: string | null },
-  w: Worktree | undefined,
+  ws: Worktree[],
   sessionTimes: (string | null | undefined)[],
-  repo?: Repo,
+  repoOf?: (w: Worktree) => Repo | undefined,
 ): LastEvent | null {
   const ev: [string | null | undefined, string][] = [
     [t.last_activity, "Last activity"],
     [t.updated, "Goal file updated"],
-    [w?.head?.date, "Last commit"],
-    [w?.pr?.mergedAt, "Merged"],
-    [w?.released?.state === "released" ? repo?.release.date : null, "Released"],
+    ...ws.flatMap((w): [string | null | undefined, string][] => [
+      [w.head?.date, "Last commit"],
+      [w.pr?.mergedAt, "Merged"],
+      [w.released?.state === "released" ? repoOf?.(w)?.release.date : null, "Released"],
+    ]),
     ...sessionTimes.map((at) => [at, "Session activity"] as [string | null | undefined, string]),
   ]
   let best: LastEvent | null = null

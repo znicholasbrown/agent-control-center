@@ -6,18 +6,15 @@
 import { computed, onBeforeUnmount, onMounted } from "vue"
 import { Button } from "@/components/ui/button"
 import { plural } from "@/lib/format"
-import { goalById, worktreeById } from "@/lib/store"
+import { goalById, worktreesOf } from "@/lib/store"
 import { bulkGoalStatus, removeWorktrees } from "@/lib/actions"
 import { clearSelection, selection } from "@/lib/selection"
 import { ACTION_ICON, STATUS_ICON } from "@/lib/icons"
-import type { Worktree } from "@/lib/types"
 
 const picked = computed(() => [...selection.value].map((id) => goalById.value.get(id)).filter((t) => !!t))
 // Rows for worktrees with no goal cannot take a status.
 const withFile = computed(() => picked.value.filter((t) => !!t.goal))
-const removable = computed(() => picked.value
-  .map((t) => (t.worktree_id ? worktreeById.value.get(t.worktree_id) : undefined))
-  .filter((w): w is Worktree => !!w && !!w.cleanup?.safe))
+const removable = computed(() => [...new Set(picked.value.flatMap(worktreesOf))].filter((w) => !!w.cleanup?.safe))
 const STATUSES = ["done", "paused", "active", "abandoned"] as const
 // A status every selected goal already has is not offered.
 const statuses = computed(() => STATUSES.filter((s) => withFile.value.some((t) => t.status_raw !== s)))

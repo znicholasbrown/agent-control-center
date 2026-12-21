@@ -28,7 +28,7 @@ const menu = computed<MenuItem[]>(() => [
   ...(w.value.cleanup?.safe || w.value.cleanup?.suggested ? [{ label: "Remove worktree", icon: ACTION_ICON.remove, run: () => removeWorktrees([w.value]), danger: true }] : []),
 ])
 // One time per row: the most recent event, named in its tooltip.
-const last = computed(() => lastEvent({ last_activity: w.value.last_activity }, w.value, sessions.value.filter((s) => s.worktree_id === w.value.id).map((s) => s.last_activity), repoOf(w.value)))
+const last = computed(() => lastEvent({ last_activity: w.value.last_activity }, [w.value], sessions.value.filter((s) => s.worktree_id === w.value.id).map((s) => s.last_activity), repoOf))
 </script>
 
 <template>
