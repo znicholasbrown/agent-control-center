@@ -1,7 +1,8 @@
 <script setup lang="ts">
-// One chat (/chats/<id>): a header (the title, which you click to rename; the
+// One chat (/chats/<id>): a header (the title, which you click to rename; a
+// pencil after a rename, whose tooltip shows the automatic title; the
 // project; the Show filter by harness; the panel toggle; More actions with
-// Rename and Delete chat), the conversation
+// Rename, Use automatic title, and Delete chat), the conversation
 // in a centered column, the message box under it, and the panel on the
 // right. The page fills the window: the conversation scrolls, the box stays.
 // The chat is fetched from /api/chat and fetched again when the snapshot
@@ -23,11 +24,12 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import ChatComposer from "@/components/app/ChatComposer.vue"
 import ChatPanel from "@/components/app/ChatPanel.vue"
 import ChatThread from "@/components/app/ChatThread.vue"
+import IconTip from "@/components/app/IconTip.vue"
 import ProjectIcon from "@/components/app/ProjectIcon.vue"
 import StateGlyph from "@/components/app/StateGlyph.vue"
-import { AGENTS, agentLabel, logLoader, splitAttachments } from "@/lib/chat"
+import { AGENTS, agentLabel, chatTitle, logLoader, splitAttachments } from "@/lib/chat"
 import { stopTurn, unqueue } from "@/lib/dispatch"
-import { deleteChat, fetchChat, renameChat, sendChat, type Attachments } from "@/lib/chats"
+import { deleteChat, fetchChat, renameChat, sendChat, revertToAutoTitle, type Attachments } from "@/lib/chats"
 import { ACTION_ICON } from "@/lib/icons"
 import { glyphOf, seeWhileOpen } from "@/lib/last-seen"
 import { openFile } from "@/lib/open-files"
@@ -67,7 +69,11 @@ const project = computed(() => {
   const slug = log.value?.chat.project ?? summary.value?.project
   return slug ? projects.value.find((p) => p.slug === slug) ?? { slug, name: slug, icon: null, color: null } : null
 })
-const title = computed(() => log.value?.chat.title ?? summary.value?.title ?? "Chat")
+const title = computed(() => (log.value ? chatTitle(log.value.chat) : summary.value?.title ?? "Chat"))
+// A rename stops automatic titles. The pencil marks it; Use automatic title shows only when there is one to go back to.
+const renamed = computed(() => (log.value?.chat.title_source ?? summary.value?.title_source) === "user")
+const autoTitle = computed(() => (log.value ? log.value.chat.auto_title : summary.value?.auto_title) ?? null)
+const renamedLabel = computed(() => (autoTitle.value ? `Renamed. Automatic title: ${autoTitle.value}` : "Renamed. No automatic title yet"))
 const chatSessions = computed(() => log.value?.sessions ?? [])
 const runningIds = computed(() => rows.value.filter((r) => r.dispatch?.running).map((r) => r.dispatch!.id))
 const runningAgents = computed(() => chatSessions.value
@@ -129,6 +135,14 @@ async function saveRename() {
   }
 }
 watch(id, () => { editing.value = false })
+async function revertTitle() {
+  try {
+    await revertToAutoTitle(id.value)
+    await reload()
+  } catch (e) {
+    error.value = (e as Error).message
+  }
+}
 // Rename from the menu: the menu holds the focus until it closes, so the
 // title box takes it then, instead of the menu's button.
 function onMenuClosed(e: Event) {
@@ -253,6 +267,7 @@ watch(log, async (l, old) => {
           <TooltipContent>Rename</TooltipContent>
         </Tooltip>
       </h1>
+      <IconTip v-if="renamed && !editing" :icon="ACTION_ICON.rename" :label="renamedLabel" class="shrink-0 text-muted-foreground" />
       <RouterLink v-if="project" :to="projectTo(project.slug)"
         class="inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
         <ProjectIcon :project="project" />{{ projectName(project.slug) }}
@@ -282,8 +297,9 @@ watch(log, async (l, old) => {
           </TooltipTrigger>
           <TooltipContent>More actions</TooltipContent>
         </Tooltip>
-        <DropdownMenuContent align="end" class="min-w-44 p-1.5" @close-auto-focus="onMenuClosed">
+        <DropdownMenuContent align="end" class="min-w-52 p-1.5" @close-auto-focus="onMenuClosed">
           <DropdownMenuItem class="px-2.5 py-2" @select="startRename"><component :is="ACTION_ICON.rename" aria-hidden="true" />Rename</DropdownMenuItem>
+          <DropdownMenuItem v-if="renamed && autoTitle" class="px-2.5 py-2" @select="revertTitle"><component :is="ACTION_ICON.autoTitle" aria-hidden="true" />Use automatic title</DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem variant="destructive" class="px-2.5 py-2" @select="removeChat"><component :is="ACTION_ICON.remove" aria-hidden="true" />Delete chat</DropdownMenuItem>
         </DropdownMenuContent>

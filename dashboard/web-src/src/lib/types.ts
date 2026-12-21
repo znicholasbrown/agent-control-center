@@ -178,6 +178,13 @@ export interface ChatSummary {
   /** "project/goal" ids now attached. */
   goals: string[]
   agents: string[]
+  /** title is the one to show; auto_title is the summarizer's, null until it gives one. */
+  auto_title: string | null
+  /** "user": the chat was renamed, and automatic titles stop. */
+  title_source: "auto" | "user"
+  /** Finished turns, and their count at the last automatic title run. */
+  turns: number
+  auto_title_turns: number | null
 }
 
 /** An attach or detach, as stored in the chat (server chat.ts). */
@@ -185,7 +192,11 @@ export interface ChatEvent { type: "attach" | "detach"; goal: string; by: string
 
 /** GET /api/chat?id=: one chat, its attached goals, and the log of each session, oldest first. */
 export interface ChatLog {
-  chat: { chat_id: string; project: string; title: string; created_at: string; events: ChatEvent[] }
+  chat: {
+    chat_id: string; project: string; title: string; created_at: string; events: ChatEvent[]
+    /** Missing in chats from before automatic titles: missing means null and "auto". */
+    auto_title?: string | null; title_source?: "auto" | "user"
+  }
   goals: { goal: string; by: string; at: string }[]
   /** Each session's log, with the messages queued for its running turn. */
   sessions: (DispatchLog & { queue?: { qid: string; message: string; model: string | null; at: string }[] })[]

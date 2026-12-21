@@ -2,7 +2,7 @@
 // Run: tests/web-chat.test.sh (node --test tests/web-chat.test.ts)
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { STALE_ERROR, agentLabel, pendingGoalStep, chatEntries, chatTurns, defaultAgent, findSession, logLoader, logTurns, modelSuggestions, newestDispatch, newestGoalChat, recentChats, relatedSessions, sessionTokens, showTurns, targetSession, goalChat } from "../dashboard/web-src/src/lib/chat.ts";
+import { STALE_ERROR, agentLabel, chatTitle, pendingGoalStep, chatEntries, chatTurns, defaultAgent, findSession, logLoader, logTurns, modelSuggestions, newestDispatch, newestGoalChat, recentChats, relatedSessions, sessionTokens, showTurns, targetSession, goalChat } from "../dashboard/web-src/src/lib/chat.ts";
 import { SESSION_GLYPH, chatGlyph, isUnread } from "../dashboard/web-src/src/lib/chat-state.ts";
 import { centerPath, fileKind, locate, openTab, splitMatch } from "../dashboard/web-src/src/lib/files.ts";
 import { renderDoc } from "../dashboard/web-src/src/lib/markdown-view.ts";
@@ -432,4 +432,11 @@ test("working, needs-you, and lost chats keep their state whatever was seen", ()
   }
   assert.equal(SESSION_GLYPH.ended, "idle");
   assert.equal(SESSION_GLYPH.waiting, "unread");
+});
+
+test("chatTitle: the renamed title, else the automatic one, else the first message line", () => {
+  assert.equal(chatTitle({ title: "First line" }), "First line");
+  assert.equal(chatTitle({ title: "First line", auto_title: null, title_source: "auto" }), "First line");
+  assert.equal(chatTitle({ title: "First line", auto_title: "Auto", title_source: "auto" }), "Auto");
+  assert.equal(chatTitle({ title: "Mine", auto_title: "Auto", title_source: "user" }), "Mine");
 });

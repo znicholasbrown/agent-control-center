@@ -1,7 +1,7 @@
 // One icon per goal status and per action, used by every menu, tab, button,
 // and status control, so a status looks the same wherever it appears.
 import type { Component } from "vue"
-import { Activity, Archive, MessageSquareText, Settings, Bell, Bot, Broom, CircleCheck, CirclePause, CircleQuestionMark, Copy, FilePen, House, FolderGit2, Keyboard, Monitor, Moon, RefreshCw, Sun, FolderKanban, FolderPlus, Folders, ListPlus, ListTodo, MessageSquare, MessageSquarePlus, PanelRight, Pencil, Tag, Trash2 } from "@lucide/vue"
+import { Activity, Archive, MessageSquareText, Settings, Bell, Bot, Broom, CircleCheck, CirclePause, CircleQuestionMark, Copy, FilePen, House, FolderGit2, Keyboard, Monitor, Moon, RefreshCw, Sun, FolderKanban, FolderPlus, Folders, ListPlus, ListTodo, MessageSquare, MessageSquarePlus, PanelRight, Pencil, Tag, Trash2, Undo2 } from "@lucide/vue"
 import CircleCheckSolid from "@/components/icons/CircleCheckSolid.vue"
 import TriangleAlertSolid from "@/components/icons/TriangleAlertSolid.vue"
 
@@ -35,7 +35,7 @@ export const SESSION_ICON: Record<string, Component> = {
 export const WAITING_ICON = Bell
 export const ACTION_ICON = {
   details: PanelRight, goal: ListTodo, worktree: FolderGit2, project: FolderKanban, copy: Copy, remove: Trash2,
-  refresh: RefreshCw, shortcuts: Keyboard, newProject: FolderPlus, newGoal: ListPlus, newChat: MessageSquarePlus, chat: MessageSquare, rename: Pencil,
+  refresh: RefreshCw, shortcuts: Keyboard, newProject: FolderPlus, newGoal: ListPlus, newChat: MessageSquarePlus, chat: MessageSquare, rename: Pencil, autoTitle: Undo2,
 } satisfies Record<string, Component>
 
 /** Each page's icon: the sidebar and the page title both use it. */

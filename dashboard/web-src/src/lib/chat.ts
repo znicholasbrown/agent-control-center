@@ -1,7 +1,7 @@
 // The dispatch chat's items grouped into turns: each user message starts a
 // turn, and the tool lines, agent text, and end that follow belong to it.
 // Pure, so the unit tests import it without the page (tests/web-chat.test.ts).
-import type { ChatEvent, ChatItem, Goal, Tokens } from "./types"
+import type { ChatEvent, ChatItem, ChatLog, Goal, Tokens } from "./types"
 
 export const STALE_ERROR = "The turn stopped without finishing"
 
@@ -377,4 +377,9 @@ export function attachGroups(goals: Goal[], project: string, attached: string[])
   return ATTACH_GROUPS
     .map(([bucket, title]) => ({ title, goals: mine.filter((t) => t.bucket === bucket).sort(newest) }))
     .filter((g) => g.goals.length)
+}
+
+/** The title to show (server chat.ts displayTitle): the renamed title, else the automatic one, else the first message line. */
+export function chatTitle(c: Pick<ChatLog["chat"], "title" | "auto_title" | "title_source">): string {
+  return c.title_source === "user" ? c.title : c.auto_title || c.title
 }
