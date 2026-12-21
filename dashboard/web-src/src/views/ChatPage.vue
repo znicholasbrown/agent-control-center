@@ -1,8 +1,8 @@
 <script setup lang="ts">
-// One chat (/chats/<id>): a header (the title, which you click to rename; a
-// pencil after a rename, whose tooltip shows the automatic title; the
-// project; the Show filter by harness; the panel toggle; More actions with
-// Rename, Use automatic title, and Delete chat), the conversation
+// One chat (/chats/<id>): the tab bar (TabBar), a header (the glyph and the
+// title; a pencil after a rename, whose tooltip shows the automatic title; the
+// project color and the goal, which opens its details; the Show filter by
+// harness; the panel toggle; More actions with the tab menu's items), the conversation
 // in a centered column, the message box under it, and the panel on the
 // right. The page fills the window: the conversation scrolls, the box stays.
 // The chat is fetched from /api/chat and fetched again when the snapshot
@@ -16,25 +16,28 @@ import { RouterLink } from "vue-router"
 import { useMediaQuery } from "@vueuse/core"
 import { Ellipsis, ListEnd, PanelRight, Paperclip, X } from "@lucide/vue"
 import { Button } from "@/components/ui/button"
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import ChatComposer from "@/components/app/ChatComposer.vue"
+import ChatMenu, { type MenuChat } from "@/components/app/ChatMenu.vue"
 import ChatPanel from "@/components/app/ChatPanel.vue"
 import ChatThread from "@/components/app/ChatThread.vue"
 import IconTip from "@/components/app/IconTip.vue"
-import ProjectIcon from "@/components/app/ProjectIcon.vue"
 import StateGlyph from "@/components/app/StateGlyph.vue"
+import TabBar from "@/components/app/TabBar.vue"
 import { AGENTS, agentLabel, chatTitle, logLoader, splitAttachments } from "@/lib/chat"
 import { stopTurn, unqueue } from "@/lib/dispatch"
-import { deleteChat, fetchChat, renameChat, sendChat, revertToAutoTitle, type Attachments } from "@/lib/chats"
+import { focusRename, renamingTab } from "@/lib/chat-tabs"
+import { fetchChat, sendChat, type Attachments } from "@/lib/chats"
 import { ACTION_ICON } from "@/lib/icons"
 import { glyphOf, seeWhileOpen } from "@/lib/last-seen"
 import { openFile } from "@/lib/open-files"
+import { colorVar, projectColor } from "@/lib/projectLook"
 import { chats, projectName, projects, sessions } from "@/lib/store"
-import { confirm, newChatTo, pageChatId, projectTo, router } from "@/lib/ui"
+import { open, pageChatId, projectTo } from "@/lib/ui"
 import type { ChatLog } from "@/lib/types"
 
 const id = computed(() => pageChatId.value ?? "")
@@ -50,10 +53,7 @@ const loader = logLoader(async (cid: string) => {
     throw e
   }
 }, (l) => { log.value = l })
-// True from a delete's success until the route changes: the chat is gone,
-// so a reload would fail and flash "Could not load this chat".
-const deleting = ref(false)
-const reload = () => (deleting.value ? Promise.resolve() : loader.load(id.value || null))
+const reload = () => loader.load(id.value || null)
 
 const summary = computed(() => chats.value.find((c) => c.id === id.value))
 seeWhileOpen(id, computed(() => summary.value?.last_at))
@@ -74,6 +74,17 @@ const title = computed(() => (log.value ? chatTitle(log.value.chat) : summary.va
 const renamed = computed(() => (log.value?.chat.title_source ?? summary.value?.title_source) === "user")
 const autoTitle = computed(() => (log.value ? log.value.chat.auto_title : summary.value?.auto_title) ?? null)
 const renamedLabel = computed(() => (autoTitle.value ? `Renamed. Automatic title: ${autoTitle.value}` : "Renamed. No automatic title yet"))
+const goal = computed(() => summary.value?.goals[0] ?? log.value?.goals[0]?.goal ?? null)
+// The menu's chat: the snapshot row, else (a chat just made) the loaded chat.
+const menuChat = computed<MenuChat | null>(() => summary.value ?? (log.value
+  ? { id: id.value, project: log.value.chat.project, goals: log.value.goals.map((a) => a.goal), title_source: renamed.value ? "user" : "auto", auto_title: autoTitle.value, archived: false }
+  : null))
+// Rename from More actions edits the title in the tab; the menu holds the focus until it closes.
+function onMenuClosed(e: Event) {
+  if (!renamingTab.value) return
+  e.preventDefault()
+  focusRename()
+}
 const chatSessions = computed(() => log.value?.sessions ?? [])
 const runningIds = computed(() => rows.value.filter((r) => r.dispatch?.running).map((r) => r.dispatch!.id))
 const runningAgents = computed(() => chatSessions.value
@@ -103,7 +114,7 @@ const panelOpen = computed({
   set: (v: boolean) => { if (wide.value) columnOpen.value = v; else sheetOpen.value = v },
 })
 
-// The error under the message box: a failed send, Stop, notes switch, attach, or rename.
+// The error under the message box: a failed send, Stop, notes switch, or attach.
 const error = ref<string | null>(null)
 watch(id, () => {
   const e = (window.history.state as { chatError?: unknown } | null)?.chatError
@@ -111,65 +122,6 @@ watch(id, () => {
   // Shown once: the state survives a reload, which would show the error again.
   if (e !== undefined) window.history.replaceState({ ...window.history.state, chatError: undefined }, "")
 }, { immediate: true })
-
-// Rename in place: click the title, Enter saves, Escape cancels.
-const editing = ref(false)
-const draft = ref("")
-const titleInput = ref<HTMLInputElement | null>(null)
-async function startRename() {
-  draft.value = title.value
-  editing.value = true
-  await nextTick()
-  titleInput.value?.select()
-}
-async function saveRename() {
-  if (!editing.value) return
-  editing.value = false
-  const t = draft.value.trim()
-  if (!t || t === title.value) return
-  try {
-    await renameChat(id.value, t)
-    await reload()
-  } catch (e) {
-    error.value = (e as Error).message
-  }
-}
-watch(id, () => { editing.value = false })
-async function revertTitle() {
-  try {
-    await revertToAutoTitle(id.value)
-    await reload()
-  } catch (e) {
-    error.value = (e as Error).message
-  }
-}
-// Rename from the menu: the menu holds the focus until it closes, so the
-// title box takes it then, instead of the menu's button.
-function onMenuClosed(e: Event) {
-  if (!editing.value) return
-  e.preventDefault()
-  titleInput.value?.select()
-}
-
-// Delete asks first. A refusal (a turn runs in the chat) shows under the message box.
-async function removeChat() {
-  const r = await confirm({
-    title: "Delete this chat?",
-    paragraphs: ["This deletes the chat and its sessions' transcripts. Files and goals stay."],
-    ok: "Delete",
-    danger: true,
-  })
-  if (!r.ok) return
-  deleting.value = true
-  try {
-    await deleteChat(id.value)
-  } catch (e) {
-    deleting.value = false
-    error.value = (e as Error).message
-    return
-  }
-  await router.push(newChatTo())
-}
 
 async function send(b: { agent: string; model?: string; message: string } & Attachments) {
   const cid = id.value
@@ -252,27 +204,33 @@ watch(log, async (l, old) => {
 
 <template>
   <div class="flex h-svh min-h-0 flex-col">
-    <header class="flex shrink-0 items-center gap-3 border-b px-5 py-3 md:px-6">
+    <TabBar />
+    <header class="flex h-14 shrink-0 items-center gap-2.5 border-b px-5 md:px-6">
       <SidebarTrigger class="-ml-1" />
       <StateGlyph v-if="summary" :glyph="glyphOf(summary)" />
-      <input v-if="editing" ref="titleInput" v-model="draft" aria-label="Chat title"
-        class="min-w-0 flex-1 rounded-md border bg-background px-2 py-1 text-lg font-semibold tracking-tight outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        @keydown.enter.prevent="saveRename" @keydown.escape.prevent="editing = false" @blur="saveRename" />
-      <h1 v-else class="min-w-0 text-lg font-semibold tracking-tight">
+      <h1 class="min-w-0 truncate text-[15px] font-semibold tracking-tight">{{ title }}</h1>
+      <IconTip v-if="renamed" :icon="ACTION_ICON.rename" :label="renamedLabel" class="shrink-0 text-muted-foreground" />
+      <span v-if="project" class="ml-auto flex min-w-0 items-center gap-2">
         <Tooltip>
           <TooltipTrigger as-child>
-            <button type="button" class="block max-w-full truncate rounded-md px-1 text-left outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
-              @click="startRename">{{ title }}</button>
+            <RouterLink :to="projectTo(project.slug)" :aria-label="projectName(project.slug)"
+              class="size-3 shrink-0 rounded-[3px] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+              :style="{ background: colorVar(projectColor(project)) }" />
           </TooltipTrigger>
-          <TooltipContent>Rename</TooltipContent>
+          <TooltipContent>{{ projectName(project.slug) }}</TooltipContent>
         </Tooltip>
-      </h1>
-      <IconTip v-if="renamed && !editing" :icon="ACTION_ICON.rename" :label="renamedLabel" class="shrink-0 text-muted-foreground" />
-      <RouterLink v-if="project" :to="projectTo(project.slug)"
-        class="inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
-        <ProjectIcon :project="project" />{{ projectName(project.slug) }}
-      </RouterLink>
-      <span class="ml-auto flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+        <Tooltip v-if="goal">
+          <TooltipTrigger as-child>
+            <button type="button" class="min-w-0 truncate rounded-sm bg-muted px-1.5 py-0.5 font-mono text-xs outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+              @click="open('goal', goal)">{{ goal.slice(goal.indexOf("/") + 1) }}</button>
+          </TooltipTrigger>
+          <TooltipContent>Goal details</TooltipContent>
+        </Tooltip>
+        <RouterLink v-else :to="projectTo(project.slug)" class="truncate text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
+          {{ projectName(project.slug) }}
+        </RouterLink>
+      </span>
+      <span class="flex shrink-0 items-center gap-2 text-xs text-muted-foreground" :class="!project && 'ml-auto'">
         <label for="chat-show">Show</label>
         <Select v-model="show">
           <SelectTrigger id="chat-show" variant="ghost" size="sm" class="min-w-20 text-xs"><SelectValue /></SelectTrigger>
@@ -298,10 +256,7 @@ watch(log, async (l, old) => {
           <TooltipContent>More actions</TooltipContent>
         </Tooltip>
         <DropdownMenuContent align="end" class="min-w-52 p-1.5" @close-auto-focus="onMenuClosed">
-          <DropdownMenuItem class="px-2.5 py-2" @select="startRename"><component :is="ACTION_ICON.rename" aria-hidden="true" />Rename</DropdownMenuItem>
-          <DropdownMenuItem v-if="renamed && autoTitle" class="px-2.5 py-2" @select="revertTitle"><component :is="ACTION_ICON.autoTitle" aria-hidden="true" />Use automatic title</DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem variant="destructive" class="px-2.5 py-2" @select="removeChat"><component :is="ACTION_ICON.remove" aria-hidden="true" />Delete chat</DropdownMenuItem>
+          <ChatMenu v-if="menuChat" :chat="menuChat" />
         </DropdownMenuContent>
       </DropdownMenu>
     </header>
@@ -312,7 +267,7 @@ watch(log, async (l, old) => {
         </div>
         <div ref="scroller" class="min-h-0 flex-1 overflow-y-auto" @scroll.passive="onScroll">
           <div class="mx-auto w-full max-w-[780px] px-5 py-6">
-            <p v-if="loadError && !log && !deleting" class="text-sm text-destructive" role="alert">Could not load this chat: {{ loadError }}</p>
+            <p v-if="loadError && !log" class="text-sm text-destructive" role="alert">Could not load this chat: {{ loadError }}</p>
             <p v-else-if="!log" class="text-sm text-muted-foreground">Loading…</p>
             <ChatThread v-else :chat-id="id" :project="log.chat.project" :sessions="chatSessions" :events="log.chat.events" :show="show" :running-ids="runningIds"
               @changed="reload" @error="onError" @open-file="onOpenFile" />

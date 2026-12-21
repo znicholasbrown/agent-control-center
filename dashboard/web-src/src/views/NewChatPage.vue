@@ -11,6 +11,7 @@ import { FolderClosed, X } from "@lucide/vue"
 import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { SidebarTrigger } from "@/components/ui/sidebar"
+import TabBar from "@/components/app/TabBar.vue"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import AttachGoalButton from "@/components/app/AttachGoalButton.vue"
 import ChatComposer from "@/components/app/ChatComposer.vue"
@@ -80,6 +81,7 @@ async function start(b: { agent: string; model?: string; message: string } & Att
 
 <template>
   <div class="flex min-h-svh flex-col">
+    <TabBar />
     <div class="px-5 pt-4 md:px-6"><SidebarTrigger class="-ml-1" /></div>
     <div class="mx-auto flex w-full max-w-[780px] flex-col gap-6 px-5 pt-20 pb-16">
       <h1 class="text-2xl font-semibold tracking-tight">New chat</h1>

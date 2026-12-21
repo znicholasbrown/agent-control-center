@@ -336,3 +336,6 @@
   .working-ring { animation: none; border-color: var(--state-active-foreground); }
   .working-edge { animation: none; background: color-mix(in oklab, var(--state-active-foreground) 60%, transparent); }
 }
+/* A tooltip that only informs (data-passive on TooltipContent): clicks go
+   through it to what lies under it, such as the chat header under a tab. */
+[data-reka-popper-content-wrapper]:has(> [data-passive]) { pointer-events: none; }

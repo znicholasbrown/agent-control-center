@@ -8,6 +8,7 @@ import { asksOnRow, chatsByGoal, filterPicksBucket, goalGlyph, listedByDefault, 
 import { parse } from "../dashboard/web-src/src/lib/query.ts";
 import { centerPath, fileKind, locate, openTab, splitMatch } from "../dashboard/web-src/src/lib/files.ts";
 import { renderDoc } from "../dashboard/web-src/src/lib/markdown-view.ts";
+import { moveTab, startingTabs, stepTab, tabHotkey, withTab, withoutTab } from "../dashboard/web-src/src/lib/tabs.ts";
 import type { ChatItem } from "../dashboard/web-src/src/lib/types.ts";
 
 const at = "2026-12-14T10:00:00Z";
@@ -482,4 +483,62 @@ test("chatsByGoal lists each chat under every goal it has, in order", () => {
   assert.deepEqual(m.get("p/x")?.map((c) => c.id), ["a", "b"]);
   assert.deepEqual(m.get("p/y")?.map((c) => c.id), ["b"]);
   assert.equal(m.size, 2);
+});
+
+test("a chat's tab is added at the end once and becomes active", () => {
+  assert.deepEqual(withTab({ open: ["a", "b"], active: "a" }, "c"), { open: ["a", "b", "c"], active: "c" });
+  assert.deepEqual(withTab({ open: ["a", "b"], active: "a" }, "b"), { open: ["a", "b"], active: "b" });
+});
+
+test("closing the active tab activates the tab to its right, else to its left", () => {
+  assert.deepEqual(withoutTab({ open: ["a", "b", "c"], active: "b" }, "b"), { open: ["a", "c"], active: "c" });
+  assert.deepEqual(withoutTab({ open: ["a", "b", "c"], active: "c" }, "c"), { open: ["a", "b"], active: "b" });
+  assert.deepEqual(withoutTab({ open: ["a"], active: "a" }, "a"), { open: [], active: null });
+  assert.deepEqual(withoutTab({ open: ["a", "b"], active: "a" }, "b"), { open: ["a"], active: "a" });
+  const t = { open: ["a"], active: "a" };
+  assert.equal(withoutTab(t, "x"), t);
+});
+
+test("a dragged tab takes the place of the tab under the pointer", () => {
+  assert.deepEqual(moveTab(["a", "b", "c", "d"], "a", "c"), ["b", "c", "a", "d"]);
+  assert.deepEqual(moveTab(["a", "b", "c", "d"], "d", "b"), ["a", "d", "b", "c"]);
+  const open = ["a", "b"];
+  assert.equal(moveTab(open, "a", "a"), open);
+  assert.equal(moveTab(open, "x", "a"), open);
+});
+
+test("previous and next tab wrap at the ends", () => {
+  assert.equal(stepTab(["a", "b", "c"], "c", 1), "a");
+  assert.equal(stepTab(["a", "b", "c"], "a", -1), "c");
+  assert.equal(stepTab(["a", "b", "c"], "b", 1), "c");
+  assert.equal(stepTab(["a", "b", "c"], null, 1), "a");
+  assert.equal(stepTab(["a", "b", "c"], "gone", -1), "c");
+  assert.equal(stepTab([], "a", 1), null);
+});
+
+test("tab hotkeys read the physical key with Option only", () => {
+  const key = (code: string, mods: Partial<Record<"altKey" | "metaKey" | "ctrlKey" | "shiftKey", boolean>> = {}) =>
+    tabHotkey({ code, altKey: true, metaKey: false, ctrlKey: false, shiftKey: false, ...mods });
+  assert.deepEqual(key("Digit1"), { index: 0 });
+  assert.deepEqual(key("Digit9"), { index: 8 });
+  assert.deepEqual(key("BracketLeft"), { step: -1 });
+  assert.deepEqual(key("BracketRight"), { step: 1 });
+  assert.equal(key("Digit0"), null);
+  assert.equal(key("KeyA"), null);
+  assert.equal(key("Digit1", { altKey: false }), null);
+  assert.equal(key("Digit1", { metaKey: true }), null);
+  assert.equal(key("Digit1", { shiftKey: true }), null);
+});
+
+test("a browser with no tabs opens the newest working and needs-you chats that are not archived", () => {
+  const c = (id: string, state: "working" | "needs-you" | "waiting" | "lost", last_at: string, archived = false) => ({ id, state, last_at, archived });
+  assert.deepEqual(startingTabs([
+    c("old", "working", "2026-12-20T10:00:00Z"),
+    c("idle", "waiting", "2026-12-21T12:00:00Z"),
+    c("new", "needs-you", "2026-12-21T11:00:00Z"),
+    c("lost", "lost", "2026-12-21T11:30:00Z"),
+    c("filed", "working", "2026-12-21T13:00:00Z", true),
+  ]), ["new", "old"]);
+  const many = Array.from({ length: 12 }, (_, i) => c(`w${i}`, "working", `2026-12-21T10:${String(i).padStart(2, "0")}:00Z`));
+  assert.deepEqual(startingTabs(many), ["w11", "w10", "w9", "w8", "w7", "w6", "w5", "w4", "w3"]);
 });

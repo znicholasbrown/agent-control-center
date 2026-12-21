@@ -42,6 +42,7 @@ import { ago } from "@/lib/format"
 import { connection, lastGood, now, refreshing, requestRefresh, snapshot, startLive } from "@/lib/store"
 import { newProjectOpen, openNewGoal, pageChatId, paletteOpen, ui } from "@/lib/ui"
 import { useShortcuts } from "@/lib/keyboard"
+import { useChatTabs } from "@/lib/chat-tabs"
 import { mode } from "@/lib/theme"
 import { keepAwakeWhileWorking } from "@/lib/wake-lock"
 
@@ -53,6 +54,7 @@ const headerSize = new ResizeObserver(([e]) => document.documentElement.style.se
 // The chat pages have no such header, so it comes and goes.
 watch(header, (el, old) => { if (old) headerSize.unobserve(old); if (el) headerSize.observe(el) })
 onBeforeUnmount(() => headerSize.disconnect())
+useChatTabs()
 useShortcuts(() => (document.getElementById("view-filter") as HTMLInputElement | null)?.focus())
 
 const PLACEHOLDER: Record<string, string> = {

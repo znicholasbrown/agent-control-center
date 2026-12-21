@@ -11,7 +11,7 @@ function typing(t: EventTarget | null) {
   const el = t as HTMLElement | null
   return !!el && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName))
 }
-function overlayOpen() {
+export function overlayOpen() {
   return !!document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"], [role="menu"]')
 }
 function moveRow(step: number) {

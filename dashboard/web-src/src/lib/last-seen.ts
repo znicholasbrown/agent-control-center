@@ -1,6 +1,6 @@
 // When this browser last saw each chat, for the unread glyph. Kept per
 // browser in localStorage under "acc.tabs" (never committed or synced); the
-// chat tabs keep their open ids and active id in the same key.
+// chat tabs (lib/chat-tabs.ts) keep their open ids and active id in the same key.
 import { useDocumentVisibility, useLocalStorage } from "@vueuse/core"
 import { watch, type Ref } from "vue"
 import { chatGlyph, type Glyph } from "./chat-state"
@@ -11,9 +11,13 @@ interface TabsState {
   seen: Record<string, string>
   /** When this browser started to keep last-seen times. */
   since: string
+  /** The chats open as tabs, in tab order. */
+  open: string[]
+  /** The active tab's chat id. */
+  active: string | null
 }
 
-export const tabsState = useLocalStorage<TabsState>("acc.tabs", { seen: {}, since: new Date().toISOString() }, { mergeDefaults: true })
+export const tabsState = useLocalStorage<TabsState>("acc.tabs", { seen: {}, since: new Date().toISOString(), open: [], active: null }, { mergeDefaults: true })
 
 /** Mark a chat seen now, or at its last activity when that is later (clock skew). */
 export function markSeen(id: string, lastAt?: string) {

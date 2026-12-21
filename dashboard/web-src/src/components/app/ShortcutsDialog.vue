@@ -18,6 +18,9 @@ const KEYS: [string[], string][] = [
   [["G", "S"], "Sessions"],
   [["G", "P"], "Projects"],
   [["R"], "Refresh"],
+  [["⌥", "1–9"], "Chat tab 1 to 9"],
+  [["⌥", "["], "Previous chat tab"],
+  [["⌥", "]"], "Next chat tab"],
   [["?"], "Keyboard shortcuts"],
 ]
 </script>
@@ -27,7 +30,7 @@ const KEYS: [string[], string][] = [
     <DialogContent class="sm:max-w-md">
       <DialogHeader>
         <DialogTitle>Keyboard shortcuts</DialogTitle>
-        <DialogDescription class="sr-only">Keys that work outside text fields</DialogDescription>
+        <DialogDescription class="sr-only">Keys that work outside text fields; the chat tab keys work in them too</DialogDescription>
       </DialogHeader>
       <dl class="grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-2 text-sm">
         <template v-for="[keys, what] in KEYS" :key="what">

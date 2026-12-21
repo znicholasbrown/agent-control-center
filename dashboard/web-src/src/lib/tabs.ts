@@ -1,0 +1,66 @@
+// The chat tab list (components/app/TabBar.vue): open chat ids in order and the
+// active one. Pure, so the unit tests import it without the page
+// (tests/web-chat.test.ts). The page keeps the list per browser (lib/chat-tabs.ts).
+import type { ChatSummary } from "./types"
+
+export interface TabList { open: string[]; active: string | null }
+
+/** Show a chat as a tab (at the end when it has none) and make it active. */
+export function withTab(t: TabList, id: string): TabList {
+  return { open: t.open.includes(id) ? t.open : [...t.open, id], active: id }
+}
+
+/**
+ * Hide a chat's tab. When it was active, the tab to its right becomes active,
+ * else the one to its left, else none.
+ */
+export function withoutTab(t: TabList, id: string): TabList {
+  const i = t.open.indexOf(id)
+  if (i === -1) return t
+  const open = t.open.filter((x) => x !== id)
+  if (t.active !== id) return { open, active: t.active }
+  return { open, active: open[Math.min(i, open.length - 1)] ?? null }
+}
+
+/** Move a tab to the place of another tab (drag to reorder). */
+export function moveTab(open: string[], id: string, to: string): string[] {
+  const from = open.indexOf(id), at = open.indexOf(to)
+  if (from === -1 || at === -1 || from === at) return open
+  const out = open.filter((x) => x !== id)
+  out.splice(at, 0, id)
+  return out
+}
+
+/** The tab `step` places from the active one, wrapping at the ends. With no active tab, the first or last. */
+export function stepTab(open: string[], active: string | null, step: number): string | null {
+  if (!open.length) return null
+  const i = active ? open.indexOf(active) : -1
+  if (i === -1) return step > 0 ? open[0] : open[open.length - 1]
+  return open[(((i + step) % open.length) + open.length) % open.length]
+}
+
+/**
+ * The tab hotkeys, by physical key (KeyboardEvent.code), so Option does not
+ * type a symbol in the message box: Option+1 to 9 open that tab, Option+[ and
+ * Option+] the previous and next one.
+ */
+export function tabHotkey(e: Pick<KeyboardEvent, "code" | "altKey" | "metaKey" | "ctrlKey" | "shiftKey">): { index: number } | { step: number } | null {
+  if (!e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return null
+  const d = /^Digit([1-9])$/.exec(e.code)
+  if (d) return { index: Number(d[1]) - 1 }
+  if (e.code === "BracketLeft") return { step: -1 }
+  if (e.code === "BracketRight") return { step: 1 }
+  return null
+}
+
+/** How many chats a browser with no tabs opens. */
+export const STARTING_TABS = 9
+
+/** The chats a browser with no tabs opens: the newest working and needs-you chats that are not archived. */
+export function startingTabs(chats: Pick<ChatSummary, "id" | "state" | "last_at" | "archived">[]): string[] {
+  return chats
+    .filter((c) => (c.state === "working" || c.state === "needs-you") && !c.archived)
+    .sort((a, b) => (a.last_at < b.last_at ? 1 : a.last_at > b.last_at ? -1 : 0))
+    .slice(0, STARTING_TABS)
+    .map((c) => c.id)
+}
