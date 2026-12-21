@@ -1,6 +1,7 @@
 <script setup lang="ts">
-// The chat page's right panel. Two tabs, Context and Files, so the tab row
-// never grows. Opening a file shows it beside a list of the open files:
+// The chat page's right panel. Three tabs, Goal, Context, and Files, so the
+// tab row never grows. Goal (ChatGoal.vue) shows the goal the goal list
+// picked (?goal=), else the chat's goal; leaving the tab drops ?goal=. Opening a file shows it beside a list of the open files:
 // - narrow panel: a column of file icons (each with its path in a tooltip,
 //   a dot for unsaved edits), plus Context, Files, and Search files;
 // - wide panel (WIDE px or more): the Context and Files column itself.
@@ -9,18 +10,20 @@
 // resets it. The chat keeps at least CHAT_MIN px. Below 1024px the chat page
 // shows the panel in a sheet (overlay): then it fills the sheet, never
 // resizes, and leaves room for the sheet's close button.
-import { computed, defineAsyncComponent, ref } from "vue"
+import { computed, defineAsyncComponent, ref, watch } from "vue"
 import { useWindowSize } from "@vueuse/core"
-import { Files, ListChecks, Search } from "@lucide/vue"
+import { Files, ListChecks, ListTodo, Search } from "@lucide/vue"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import ChatContext from "./ChatContext.vue"
 import ChatFiles from "./ChatFiles.vue"
+import ChatGoal from "./ChatGoal.vue"
 import FileIcon from "./files/FileIcon.vue"
 import FileSearch from "./files/FileSearch.vue"
 import { fileName, locate } from "@/lib/files"
-import { PANEL_DEFAULT, PANEL_MIN, closeFile, isEdited, openFile, panelFiles, panelWidth, type OpenFile } from "@/lib/open-files"
+import { PANEL_DEFAULT, PANEL_MIN, closeFile, isEdited, openFile, panelFiles, panelWidth, type OpenFile, type PanelTab } from "@/lib/open-files"
+import { panelGoalId, router, withQuery } from "@/lib/ui"
 import { confirm } from "@/lib/ui"
 import type { ChatLog } from "@/lib/types"
 
@@ -34,6 +37,8 @@ const chatId = computed(() => props.log.chat.chat_id)
 const project = computed(() => props.log.chat.project)
 const panel = computed(() => panelFiles(chatId.value))
 const shown = computed(() => panel.value.files.find((f) => f.path === panel.value.active) ?? null)
+const goalId = computed(() => panelGoalId.value ?? props.log.goals[0]?.goal ?? null)
+watch(() => panel.value.tab, (t) => { if (t !== "goal" && panelGoalId.value) void router.replace(withQuery({ goal: null })) })
 
 const { width: windowWidth } = useWindowSize()
 const maxWidth = computed(() => Math.max(PANEL_MIN, windowWidth.value - CHAT_MIN))
@@ -64,7 +69,7 @@ async function close(f: OpenFile) {
   }
   closeFile(chatId.value, f.path)
 }
-function showTab(tab: "context" | "files") {
+function showTab(tab: PanelTab) {
   panel.value.tab = tab
   panel.value.active = null
 }
@@ -95,10 +100,14 @@ const railButton = "relative inline-flex size-8 items-center justify-center roun
       :class="twoColumns ? 'w-80 shrink-0 border-r' : 'flex-1'">
       <div class="flex h-12 shrink-0 items-center border-b px-3" :class="overlay && 'pr-12'">
         <TabsList>
+          <TabsTrigger value="goal">Goal</TabsTrigger>
           <TabsTrigger value="context">Context</TabsTrigger>
           <TabsTrigger value="files">Files<span v-if="panel.files.length" class="text-xs text-muted-foreground tabular-nums">{{ panel.files.length }}</span></TabsTrigger>
         </TabsList>
       </div>
+      <TabsContent value="goal" class="min-h-0 flex-1 overflow-y-auto">
+        <ChatGoal :goal-id="goalId" :log="log" @changed="emit('changed')" @error="(m) => emit('error', m)" />
+      </TabsContent>
       <TabsContent value="context" class="min-h-0 flex-1 overflow-y-auto">
         <ChatContext :log="log" @changed="emit('changed')" @error="(m) => emit('error', m)" />
       </TabsContent>
@@ -109,6 +118,12 @@ const railButton = "relative inline-flex size-8 items-center justify-center roun
 
     <template v-if="shown">
       <nav v-if="!twoColumns" aria-label="Open files" class="flex w-11 shrink-0 flex-col items-center gap-1 border-r py-2">
+        <Tooltip>
+          <TooltipTrigger as-child>
+            <button type="button" :class="railButton" aria-label="Goal" @click="showTab('goal')"><ListTodo class="size-4" aria-hidden="true" /></button>
+          </TooltipTrigger>
+          <TooltipContent side="left">Goal</TooltipContent>
+        </Tooltip>
         <Tooltip>
           <TooltipTrigger as-child>
             <button type="button" :class="railButton" aria-label="Context" @click="showTab('context')"><ListChecks class="size-4" aria-hidden="true" /></button>

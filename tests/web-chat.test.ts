@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { STALE_ERROR, agentLabel, chatTitle, pendingGoalStep, chatEntries, chatTurns, defaultAgent, findSession, logLoader, logTurns, modelSuggestions, newestDispatch, newestGoalChat, relatedSessions, sessionTokens, showTurns, targetSession, goalChat } from "../dashboard/web-src/src/lib/chat.ts";
 import { SESSION_GLYPH, chatGlyph, isUnread } from "../dashboard/web-src/src/lib/chat-state.ts";
-import { asksOnRow, chatsByGoal, filterPicksBucket, goalGlyph, listedByDefault, newest, sessionGlyph } from "../dashboard/web-src/src/lib/goal-list.ts";
+import { STAGE_LABEL, asksOnRow, chatsByGoal, filterPicksBucket, goalGlyph, listedByDefault, newest, sessionGlyph, worktreeGroups } from "../dashboard/web-src/src/lib/goal-list.ts";
 import { parse } from "../dashboard/web-src/src/lib/query.ts";
 import { centerPath, fileKind, locate, openTab, splitMatch } from "../dashboard/web-src/src/lib/files.ts";
 import { renderDoc } from "../dashboard/web-src/src/lib/markdown-view.ts";
@@ -483,6 +483,18 @@ test("chatsByGoal lists each chat under every goal it has, in order", () => {
   assert.deepEqual(m.get("p/x")?.map((c) => c.id), ["a", "b"]);
   assert.deepEqual(m.get("p/y")?.map((c) => c.id), ["b"]);
   assert.equal(m.size, 2);
+});
+
+test("worktreeGroups makes one group per repo with a count per stage, stage 0 last", () => {
+  const ws = [
+    { repo: "ui", s: 2 }, { repo: "api", s: 1 }, { repo: "ui", s: 2 }, { repo: "ui", s: 0 }, { repo: "ui", s: 4 },
+  ];
+  const gs = worktreeGroups(ws, (w) => w.s);
+  assert.deepEqual(gs.map((g) => g.repo), ["ui", "api"]);
+  assert.equal(gs[0].worktrees.length, 4);
+  assert.deepEqual(gs[0].counts, [{ stage: 4, count: 1 }, { stage: 2, count: 2 }, { stage: 0, count: 1 }]);
+  assert.deepEqual(gs[1].counts, [{ stage: 1, count: 1 }]);
+  assert.equal(STAGE_LABEL.length, 6);
 });
 
 test("a chat's tab is added at the end once and becomes active", () => {

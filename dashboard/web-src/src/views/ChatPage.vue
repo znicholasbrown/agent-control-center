@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // One chat (/chats/<id>): the tab bar (TabBar), a header (the glyph and the
 // title; a pencil after a rename, whose tooltip shows the automatic title; the
-// project color and the goal, which opens its details; the Show filter by
+// project color and the goal, which opens the panel's Goal tab; the Show filter by
 // harness; the panel toggle; More actions with the tab menu's items), the conversation
 // in a centered column, the message box under it, and the panel on the
 // right. The page fills the window: the conversation scrolls, the box stays.
@@ -34,10 +34,10 @@ import { focusRename, renamingTab } from "@/lib/chat-tabs"
 import { fetchChat, sendChat, type Attachments } from "@/lib/chats"
 import { ACTION_ICON } from "@/lib/icons"
 import { glyphOf, seeWhileOpen } from "@/lib/last-seen"
-import { openFile } from "@/lib/open-files"
+import { openFile, panelFiles } from "@/lib/open-files"
 import { colorVar, projectColor } from "@/lib/projectLook"
 import { chats, projectName, projects, sessions } from "@/lib/store"
-import { open, pageChatId, projectTo } from "@/lib/ui"
+import { open, pageChatId, panelGoalId, projectTo, router, withQuery } from "@/lib/ui"
 import type { ChatLog } from "@/lib/types"
 
 const id = computed(() => pageChatId.value ?? "")
@@ -113,6 +113,16 @@ const panelOpen = computed({
   get: () => (wide.value ? columnOpen.value : sheetOpen.value),
   set: (v: boolean) => { if (wide.value) columnOpen.value = v; else sheetOpen.value = v },
 })
+// ?goal= (a goal list row, the header's goal chip) opens the panel on its Goal
+// tab. Hiding the panel drops ?goal=, so the same row opens it again.
+watch([panelGoalId, id], ([g]) => {
+  if (!g) return
+  const p = panelFiles(id.value)
+  p.tab = "goal"
+  p.active = null
+  panelOpen.value = true
+}, { immediate: true })
+watch(panelOpen, (v) => { if (!v && panelGoalId.value) void router.replace(withQuery({ goal: null })) })
 
 // The error under the message box: a failed send, Stop, notes switch, or attach.
 const error = ref<string | null>(null)

@@ -32,6 +32,7 @@ export const TAB_TITLE: Record<GoalTab, string> = { active: "Active", paused: "P
 //   /<view>  or  /projects/<slug>       the page
 //   /projects/<slug>/goals/<goal>      one goal as a full page (the panel's expand button)
 //   /chats/<id>                         one chat
+//   /chats/<id>?goal=<project/goal>     that goal on the chat panel's Goal tab
 //   /chats/new?goal=<project/goal>      the New chat screen; ?goal attaches that goal
 //                                       (here ?goal is not the goal panel)
 //   /projects/<slug>/goals|worktrees|sessions   that page for one project. The
@@ -106,6 +107,9 @@ export function withQuery(change: Query, path = route.value.path) {
 const KINDS = ["goal", "worktree", "session"] as const
 export type ItemKind = (typeof KINDS)[number]
 const noPanel = { goal: null, worktree: null, session: null }
+// On a chat page ?goal= is the panel's Goal tab, not a details panel: opening
+// or closing a worktree or session panel there keeps it.
+const clearPanel = () => (route.value.name === "chat" ? { worktree: null, session: null } : noPanel)
 // Values that belong to one page; going to another page drops them.
 const pageOnly = { ...noPanel, tab: null, repo: null }
 
@@ -135,6 +139,7 @@ export const ui = reactive({
   get selected(): null | { kind: ItemKind; id: string } {
     if (route.value.name === "chat-new") return null   // ?goal= attaches a goal there
     for (const kind of KINDS) {
+      if (kind === "goal" && route.value.name === "chat") continue   // the Goal tab (panelGoalId)
       const id = param(kind)
       if (id) return { kind, id }
     }
@@ -142,11 +147,11 @@ export const ui = reactive({
   },
   set selected(v: null | { kind: ItemKind; id: string }) {
     if (v) {
-      void router.push(withQuery({ ...noPanel, [v.kind]: v.id }))
+      void router.push(withQuery({ ...clearPanel(), [v.kind]: v.id }))
       return
     }
     // Closing a panel opened on this page goes back, so Forward reopens it.
-    const target = router.resolve(withQuery(noPanel)).fullPath
+    const target = router.resolve(withQuery(clearPanel())).fullPath
     if (window.history.state?.back === target) router.back()
     else void router.replace(target)
   },
@@ -171,6 +176,8 @@ export const chatTo = (id: string) => withQuery(pageOnly, `/chats/${encodeURICom
 export const newChatTo = (goal?: string) => withQuery({ ...pageOnly, goal: goal ?? null }, "/chats/new")
 /** The chat the chat page shows. */
 export const pageChatId = computed(() => (route.value.name === "chat" ? String(route.value.params.id) : null))
+/** The goal the chat panel's Goal tab shows (?goal= on a chat page); null shows the chat's own goal. */
+export const panelGoalId = computed(() => (route.value.name === "chat" ? param("goal") : null))
 /** The goal the New chat screen attaches first (?goal=). */
 export const newChatGoal = computed(() => (route.value.name === "chat-new" ? param("goal") : null))
 
@@ -182,7 +189,7 @@ export const goalTab = computed<GoalTab>(() => {
 /** The Releases page with one repo open. */
 export const releaseTo = (repoKey: string) => withQuery({ ...pageOnly, repo: repoKey }, "/releases")
 /** The current page with an item's panel open. */
-export const itemTo = (kind: ItemKind, id: string) => withQuery({ ...noPanel, [kind]: id })
+export const itemTo = (kind: ItemKind, id: string) => withQuery({ ...clearPanel(), [kind]: id })
 
 /** One query value as a ref, for state inside a view (an expanded row, a tab). Changes replace the history entry. */
 export function queryParam(name: string) {
