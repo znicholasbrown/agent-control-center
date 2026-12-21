@@ -11,6 +11,7 @@ import { centerPath, fileKind, locate, openTab, splitMatch } from "../dashboard/
 import { renderDoc } from "../dashboard/web-src/src/lib/markdown-view.ts";
 import { moveTab, startingTabs, stepTab, tabHotkey, withTab, withoutTab } from "../dashboard/web-src/src/lib/tabs.ts";
 import type { ChatItem } from "../dashboard/web-src/src/lib/types.ts";
+import { canContinueInChat } from "../dashboard/web-src/src/lib/chat-search.ts";
 
 const at = "2026-12-14T10:00:00Z";
 const tokens = { input: 10, output: 5, cache_read: 2 };
@@ -599,4 +600,37 @@ test("chat search: words, excerpts, and highlights", () => {
   ]);
   assert.deepEqual(markWords("a (b)", ["(b"]), [{ text: "a ", hit: false }, { text: "(b", hit: true }, { text: ")", hit: false }]);
   assert.deepEqual(markWords("plain", []), [{ text: "plain", hit: false }]);
+});
+
+test("terminal: a chat whose session runs in a terminal shows the terminal glyph and answers is:terminal", () => {
+  const since = "2026-12-20T00:00:00Z";
+  assert.equal(chatGlyph({ state: "terminal", last_at: "2026-12-21T10:00:00Z" }, "2030-01-01T00:00:00Z", since), "terminal");
+  const chat = {
+    id: "c1", project: "acc", title: "T", created_at: at, last_at: at, state: "terminal" as const, goals: [],
+    agents: ["claude"], auto_title: null, title_source: "auto" as const, turns: 1, auto_title_turns: null, archived: false,
+    resume: "cd /x && claude --resume s1", terminal: { session_id: "s1", agent: "claude", pid: 4, resume: null },
+  };
+  const f = chatFacts(chat, { glyph: "terminal", open: false, repos: [], found: [] });
+  assert.ok(matchItem(parse("is:terminal"), f, CHAT, SEARCH_PAGE, Date.parse(at)));
+  assert.ok(!matchItem(parse("-is:terminal"), f, CHAT, SEARCH_PAGE, Date.parse(at)));
+  assert.ok("terminal" in CHAT.is);
+});
+
+test("terminal: turns read from the transcript are marked, and only terminal sessions can continue in a chat", () => {
+  const items: ChatItem[] = [
+    { type: "user", text: "in the terminal", at: "2026-12-21T10:00:00Z", from: "terminal" },
+    { type: "agent", text: "ok", at: "2026-12-21T10:00:01Z" },
+    { type: "turn_end", at: "2026-12-21T10:00:01Z", ok: true, exit_code: 0, tokens: null },
+    { type: "user", text: "in the chat", at: "2026-12-21T11:00:00Z" },
+    { type: "turn_end", at: "2026-12-21T11:00:01Z", ok: true, exit_code: 0, tokens: null },
+  ];
+  const meta = { dispatch_id: "d1", agent: "claude", model: null, cwd: "/x", session_id: "s1", created_at: "2026-12-21T09:00:00Z" };
+  const turns = goalChat([{ meta, items, running: false, stale: false }]);
+  assert.deepEqual(turns.map((t) => [t.user, t.terminal]), [["in the terminal", true], ["in the chat", false]]);
+  const s = { dispatch: null, mode: "interactive" as const, project: "acc", agent: "claude" };
+  assert.ok(canContinueInChat(s));
+  assert.ok(!canContinueInChat({ ...s, project: null }));
+  assert.ok(!canContinueInChat({ ...s, agent: "opencode" }));
+  assert.ok(!canContinueInChat({ ...s, mode: "dispatched" }));
+  assert.ok(!canContinueInChat({ ...s, dispatch: { id: "d", running: false, failed: false, tokens: { input: 0, output: 0, cache_read: 0 }, chat_id: "c" } }));
 });

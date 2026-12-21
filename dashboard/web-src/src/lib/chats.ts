@@ -84,6 +84,16 @@ export async function archiveChat(id: string, archived: boolean): Promise<void> 
 }
 
 /** Deletes the chat and its sessions. Refused (409) while a turn runs in it. */
+/** Take over here: stop the terminal process of the chat's session. Waits until it exits (up to 10 s). */
+export async function takeOverChat(id: string): Promise<void> {
+  await post("/api/chat/takeover", { id })
+}
+
+/** Continue in chat: the chat for a session that started in a terminal (made when it has none). Returns its id. */
+export async function adoptSession(session: string): Promise<string> {
+  return (await post<{ id: string }>("/api/chat/adopt", { session })).id
+}
+
 export async function deleteChat(id: string): Promise<void> {
   await post("/api/chat/delete", { id })
 }

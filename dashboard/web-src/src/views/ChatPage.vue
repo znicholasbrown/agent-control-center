@@ -9,12 +9,14 @@
 // shows new activity in it (its row in the chat list, or one of its session
 // rows). A first message that failed on the New chat screen arrives in the
 // history state (chatError) and shows under the box. Messages queued for a
-// running turn show above the box. Below 1024px the panel
+// running turn show above the box. While the chat's session runs in a
+// terminal, a banner with the resume command and Take over here stands in for
+// the box; otherwise the header can copy the resume command. Below 1024px the panel
 // is a sheet over the page instead of a column, and starts closed.
 import { computed, nextTick, ref, watch } from "vue"
 import { RouterLink } from "vue-router"
 import { useMediaQuery } from "@vueuse/core"
-import { Ellipsis, ListEnd, PanelRight, Paperclip, X } from "@lucide/vue"
+import { Ellipsis, ListEnd, Loader2, PanelRight, Paperclip, Terminal, X } from "@lucide/vue"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet"
@@ -31,12 +33,13 @@ import TabBar from "@/components/app/TabBar.vue"
 import { AGENTS, agentLabel, chatTitle, logLoader, splitAttachments } from "@/lib/chat"
 import { stopTurn, unqueue } from "@/lib/dispatch"
 import { focusRename, renamingTab } from "@/lib/chat-tabs"
-import { fetchChat, sendChat, type Attachments } from "@/lib/chats"
+import { fetchChat, sendChat, takeOverChat, type Attachments } from "@/lib/chats"
+import { copy } from "@/lib/actions"
 import { ACTION_ICON } from "@/lib/icons"
 import { glyphOf, seeWhileOpen } from "@/lib/last-seen"
 import { openFile, panelFiles } from "@/lib/open-files"
 import { colorVar, projectColor } from "@/lib/projectLook"
-import { chats, projectName, projects, sessions } from "@/lib/store"
+import { chats, fetchState, projectName, projects, sessions } from "@/lib/store"
 import { open, pageChatId, panelGoalId, projectTo, router, withQuery } from "@/lib/ui"
 import type { ChatLog } from "@/lib/types"
 
@@ -123,6 +126,41 @@ watch([panelGoalId, id], ([g]) => {
   panelOpen.value = true
 }, { immediate: true })
 watch(panelOpen, (v) => { if (!v && panelGoalId.value) void router.replace(withQuery({ goal: null })) })
+
+// The chat's session runs in a terminal (T10c): the banner with the resume
+// command and Take over here stands in for the message box, so the chat does
+// not send while the terminal holds the session. Take over stops the terminal's
+// process (POST /api/chat/takeover waits up to 10 s for it to exit); the button
+// spins meanwhile (T10d). Once it exits, the banner stays hidden for that
+// process even before the next snapshot says so.
+const takenPid = ref<number | null>(null)
+const terminal = computed(() => {
+  const t = summary.value?.terminal
+  return t && t.pid !== takenPid.value ? t : null
+})
+const terminalCommand = computed(() => terminal.value?.resume ?? summary.value?.resume ?? null)
+const takeOverLabel = computed(() => (terminal.value
+  ? `Stops ${terminal.value.agent} in the terminal (pid ${terminal.value.pid}), then continues the session here`
+  : ""))
+const takingOver = ref(false)
+async function takeOver() {
+  const t = terminal.value
+  if (!t || takingOver.value) return
+  takingOver.value = true
+  error.value = null
+  try {
+    await takeOverChat(id.value)
+    takenPid.value = t.pid
+    await fetchState()
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    takingOver.value = false
+  }
+}
+watch(id, () => { takenPid.value = null })
+// Back in the chat (T10b): the header copies the command that continues the session in a terminal.
+const resumeCommand = computed(() => (terminal.value ? null : summary.value?.resume ?? null))
 
 // The error under the message box: a failed send, Stop, notes switch, or attach.
 const error = ref<string | null>(null)
@@ -221,6 +259,12 @@ watch(log, async (l, old) => {
       <h1 class="min-w-0 truncate text-[15px] font-semibold tracking-tight">{{ title }}</h1>
       <IconTip v-if="renamed" :icon="ACTION_ICON.rename" :label="renamedLabel" class="shrink-0 text-muted-foreground" />
       <span v-if="project" class="ml-auto flex min-w-0 items-center gap-2">
+        <Tooltip v-if="resumeCommand">
+          <TooltipTrigger as-child>
+            <Button variant="outline" size="icon-sm" aria-label="Copy resume command" @click="copy(resumeCommand)"><Terminal /></Button>
+          </TooltipTrigger>
+          <TooltipContent>Copy resume command</TooltipContent>
+        </Tooltip>
         <Tooltip>
           <TooltipTrigger as-child>
             <RouterLink :to="projectTo(project.slug)" :aria-label="projectName(project.slug)"
@@ -299,8 +343,30 @@ watch(log, async (l, old) => {
               </Tooltip>
             </li>
           </ul>
-          <ChatComposer ref="composer" v-model:error="error" :draft-key="id" :chat="id" :project="log?.chat.project" :sessions="chatSessions" :running-agents="runningAgents"
-            :send="send" :stop="stop" :disabled="!log" />
+          <template v-if="terminal">
+            <section aria-label="Running in a terminal" class="flex items-center gap-2.5 rounded-[14px] border bg-muted/40 py-3 pr-3 pl-3.5 text-[13px]">
+              <IconTip :icon="Terminal" label="Running in a terminal" icon-class="size-4" class="shrink-0" />
+              <Tooltip v-if="terminalCommand">
+                <TooltipTrigger as-child>
+                  <code tabindex="0" class="min-w-0 flex-1 truncate rounded-sm font-mono text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring">{{ terminalCommand }}</code>
+                </TooltipTrigger>
+                <TooltipContent class="max-w-[min(42rem,90vw)] font-mono [overflow-wrap:anywhere]">{{ terminalCommand }}</TooltipContent>
+              </Tooltip>
+              <span v-else class="min-w-0 flex-1 truncate text-muted-foreground">This session runs in a terminal.</span>
+              <Button v-if="terminalCommand" variant="outline" size="sm" class="shrink-0" @click="copy(terminalCommand)">Copy resume command</Button>
+              <Tooltip>
+                <TooltipTrigger as-child>
+                  <Button size="sm" class="shrink-0" :aria-busy="takingOver || undefined" @click="takeOver">
+                    <Loader2 v-if="takingOver" class="animate-spin" aria-hidden="true" />Take over here
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>{{ takeOverLabel }}</TooltipContent>
+              </Tooltip>
+            </section>
+            <p v-if="error" class="mt-2 text-sm text-destructive" role="alert">{{ error }}</p>
+          </template>
+          <ChatComposer v-show="!terminal" ref="composer" v-model:error="error" :draft-key="id" :chat="id" :project="log?.chat.project" :sessions="chatSessions" :running-agents="runningAgents"
+            :send="send" :stop="stop" :disabled="!log || !!terminal" />
         </div>
       </div>
       <ChatPanel v-if="wide && panelOpen && log" :log="log" @changed="reload" @error="onError" />

@@ -11,7 +11,7 @@
 // filters the turns by harness ("all", or one harness); attach lines always show.
 // A message's pasted images show as thumbnails under it; a click opens one.
 import { computed, ref, watch } from "vue"
-import { Bot, ChevronDown, ChevronRight, CircleX, FileText, Info, Link2, Square, Unlink } from "@lucide/vue"
+import { Bot, ChevronDown, ChevronRight, CircleX, FileText, Info, Link2, Square, Terminal, Unlink } from "@lucide/vue"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import IconTip from "./IconTip.vue"
 import WorkingRing from "./WorkingRing.vue"
@@ -40,7 +40,7 @@ const clock = useSecondClock()
 // key: stable while the chat grows (a turn's key and its part of the turn),
 // so an open fold stays on its entry when a running turn above it gains items.
 type Entry = { key: string } & (
-  | { kind: "msg"; who: "user" | "agent"; text: string; harness: string; note?: string | null; images?: { n: number; name: string }[]; files?: SentFile[] }
+  | { kind: "msg"; who: "user" | "agent"; text: string; harness: string; note?: string | null; images?: { n: number; name: string }[]; files?: SentFile[]; terminal?: boolean }
   | { kind: "event"; event: ChatEvent }
   | { kind: "work"; items: WorkItem[]; running: boolean }
   | { kind: "files"; paths: string[] }
@@ -61,7 +61,7 @@ const entries = computed<Entry[]>(() => {
     if (t.user) {
       // Attachments show as thumbnails and file chips, not as the file lines the agent got.
       const u = splitAttachments(t.user)
-      out.push({ key: `${t.key}:user`, kind: "msg", who: "user", text: u.text, harness: t.harness, note: t.note, images: u.images, files: u.files })
+      out.push({ key: `${t.key}:user`, kind: "msg", who: "user", text: u.text, harness: t.harness, note: t.note, images: u.images, files: u.files, terminal: t.terminal })
     }
     // The reply (the last text) stays open; the texts and tools before it fold.
     const { work, reply } = splitWork(t.work)
@@ -153,7 +153,10 @@ const running = computed(() => props.sessions
         <li v-else class="flex gap-2.5" :class="m.who === 'user' && 'justify-end'">
           <IconTip v-if="m.who === 'agent'" :icon="Bot" label="Agent" icon-class="size-4" class="mt-2 shrink-0 self-start text-muted-foreground" />
           <div class="min-w-0" :class="m.who === 'user' ? 'max-w-[85%] rounded-2xl rounded-br-md bg-muted px-3.5 py-2.5' : 'flex-1'">
-            <p class="mb-1 text-xs font-medium text-muted-foreground" :class="m.who === 'agent' && 'mt-1.5'">{{ m.who === "user" ? `To ${agentLabel(m.harness)}` : agentLabel(m.harness) }}</p>
+            <p class="mb-1 flex items-center gap-1.5 text-xs font-medium text-muted-foreground" :class="m.who === 'agent' && 'mt-1.5'">
+              <IconTip v-if="m.terminal" :icon="Terminal" label="Sent in the terminal" icon-class="size-3.5" />
+              {{ m.who === "user" ? `To ${agentLabel(m.harness)}` : agentLabel(m.harness) }}
+            </p>
             <div v-if="m.who === 'agent'" class="prose-goal text-sm [overflow-wrap:anywhere]" v-html="html(m.text)" />
             <p v-else class="text-sm leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">{{ m.text }}</p>
             <ul v-if="m.images?.length" class="mt-2 flex flex-wrap gap-2" aria-label="Pasted images">

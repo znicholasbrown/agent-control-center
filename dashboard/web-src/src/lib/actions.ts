@@ -5,7 +5,8 @@
 import { toast } from "vue-sonner"
 import { flash, pending } from "./feedback"
 import { ApiError, fetchState, patchSnapshot, post, projectName, projects, streamCheck, goalById } from "./store"
-import { confirm, ui, type StepControl } from "./ui"
+import { chatTo, confirm, router, ui, type StepControl } from "./ui"
+import { adoptSession } from "./chats"
 import { plain, plural } from "./format"
 import type { CheckResult, Session, Worktree } from "./types"
 import { sessionTitle } from "./sessions"
@@ -256,6 +257,21 @@ export async function setCenterAppearance(icon: string, color: string) {
   try { await post("/api/center/appearance", { icon, color }) }
   catch (e) { toast.error((e as Error).message) }
   done()
+}
+
+/**
+ * Continue in chat: open the chat for a session that started in a terminal.
+ * The server makes the chat the first time (POST /api/chat/adopt); the chat
+ * shows the session's earlier turns from its transcript.
+ */
+export async function continueInChat(session: Pick<Session, "id">) {
+  try {
+    const id = await adoptSession(session.id)
+    await fetchState()
+    await router.push(chatTo(id))
+  } catch (e) {
+    toast.error((e as Error).message)
+  }
 }
 
 export async function copy(text: string) {

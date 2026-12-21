@@ -10,7 +10,8 @@ import { SESSION, ago } from "@/lib/format"
 import { isWaiting, sessionNeeds, sessionTitle } from "@/lib/sessions"
 import { itemTo, open } from "@/lib/ui"
 import { goals } from "@/lib/store"
-import { copy, removeSessions } from "@/lib/actions"
+import { continueInChat, copy, removeSessions } from "@/lib/actions"
+import { canContinueInChat } from "@/lib/chat-search"
 import { WAITING_ICON } from "@/lib/icons"
 import type { Session } from "@/lib/types"
 
@@ -47,6 +48,7 @@ const goal = computed(() => goals.value.find((t) => t.goal && t.sessions.include
       <RowMenu :label="`More actions for session ${s.id.slice(0, 8)}`" :items="[
         { label: 'Open details', run: () => open('session', s.id) },
         ...(goal ? [{ label: 'Open goal', run: () => open('goal', goal!.id) }] : []),
+        ...(canContinueInChat(s) ? [{ label: 'Continue in chat', run: () => continueInChat(s) }] : []),
         ...(s.resume ? [{ label: 'Copy resume command', run: () => copy(s.resume!) }] : []),
         ...(s.state !== 'working' ? [{ label: 'Remove session', danger: true, run: () => removeSessions([s]) }] : []),
       ]" />

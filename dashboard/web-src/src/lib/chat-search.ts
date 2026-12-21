@@ -16,6 +16,7 @@ export const CHAT: Kind = {
     unread: "has a reply you did not read",
     idle: "waiting, and you read the reply",
     lost: "the runner stopped mid-turn",
+    terminal: "running in a terminal",
     open: "has a tab on this browser",
     archived: "archived chat",
   },
@@ -50,6 +51,14 @@ export function chatFacts(c: ChatSummary, x: ChatContext): Facts {
 
 /** A live session in a terminal (the goal list's terminal glyph). */
 export const inTerminal = (s: Pick<Session, "mode" | "state">) => s.mode === "interactive" && s.state !== "ended"
+
+/**
+ * True when a chat can continue the session (Continue in chat): a session
+ * that started in a terminal in a project, of a harness a chat runs, and that
+ * no chat resumes yet.
+ */
+export const canContinueInChat = (s: Pick<Session, "dispatch" | "mode" | "project" | "agent">) =>
+  !s.dispatch && s.mode === "interactive" && s.project !== null && (s.agent === "claude" || s.agent === "codex")
 
 /** A session's texts that a search can find, most telling first; the excerpt comes from the first that matches. */
 export const sessionTexts = (s: Session) =>

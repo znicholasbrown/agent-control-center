@@ -142,6 +142,8 @@ export interface GoalTurn extends ChatTurn {
   note: string | null
   /** Stable across refetches: the dispatch id and the turn's number in its session. */
   key: string
+  /** The turn ran in the terminal: read from the harness transcript, not sent from the chat. */
+  terminal: boolean
   /** When the turn started: its user message, or its first item. */
   at: string
 }
@@ -158,7 +160,7 @@ export function goalChat(sessions: SessionLog[]): GoalTurn[] {
       all.push({
         turn: {
           ...turn, harness: s.meta.agent, dispatchId: s.meta.dispatch_id, cwd: s.meta.cwd ?? "", model: user?.model ?? null, note: user?.note ?? null,
-          key: `${s.meta.dispatch_id}:${n}`, at: first.at,
+          key: `${s.meta.dispatch_id}:${n}`, at: first.at, terminal: user?.from === "terminal",
         },
         at: first.at,
       })

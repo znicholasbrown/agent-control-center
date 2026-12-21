@@ -24,7 +24,9 @@ import { isWaiting, sessionNeeds, sessionTitle } from "@/lib/sessions"
 import { SESSION_ICON } from "@/lib/icons"
 import { renderMarkdown } from "@/lib/markdown"
 import { getJSON, goalById, worktreeById } from "@/lib/store"
-import { copy, removeSessions } from "@/lib/actions"
+import { continueInChat, copy, removeSessions } from "@/lib/actions"
+import { canContinueInChat } from "@/lib/chat-search"
+import BusyButton from "./BusyButton.vue"
 import { chatTo, itemTo } from "@/lib/ui"
 import { RouterLink } from "vue-router"
 import type { Session } from "@/lib/types"
@@ -46,6 +48,12 @@ const open = ref(new Set<string>())
 const LONG = 600
 
 const chatId = computed(() => s.value.dispatch?.chat_id ?? null)
+const adoptable = computed(() => canContinueInChat(s.value))
+const adopting = ref(false)
+async function adopt() {
+  adopting.value = true
+  try { await continueInChat(s.value) } finally { adopting.value = false }
+}
 
 // Refetch when the session changes, or when it records something new.
 watch(() => [s.value.id, s.value.last_activity], async ([id]) => {
@@ -131,8 +139,14 @@ const count = (n: number) => n.toLocaleString()
         <!-- A dispatched session: you talk to it in its chat. -->
         <section v-if="chatId" class="flex items-center gap-3 rounded-lg border p-4 text-sm">
           <MessageSquare class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-          <span>This session runs in a chat.</span>
+          <span>{{ s.terminal ? "This chat session runs in a terminal now." : "This session runs in a chat." }}</span>
           <Button as-child size="sm" variant="outline" class="ml-auto"><RouterLink :to="chatTo(chatId)">Open chat</RouterLink></Button>
+        </section>
+        <!-- A terminal session: the chat continues it, with its earlier turns. -->
+        <section v-else-if="adoptable" class="flex items-center gap-3 rounded-lg border p-4 text-sm">
+          <MessageSquare class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <span>Continue this session in a chat. The chat shows its earlier turns.</span>
+          <BusyButton size="sm" variant="outline" class="ml-auto" :busy="adopting" @click="adopt">Continue in chat</BusyButton>
         </section>
 
         <!-- The recent conversation. -->

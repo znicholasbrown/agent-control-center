@@ -130,6 +130,8 @@ export interface Session {
   resume: string | null
   /** Set when the page started the session without a terminal (a dispatch). */
   dispatch?: { id: string; running: boolean; failed: boolean; tokens: Tokens; agent?: string; isolated?: boolean; chat_id?: string | null } | null
+  /** Set when a chat's session runs in a terminal now (mode is then interactive). */
+  terminal?: { pid: number }
 }
 
 /** Token counts of a dispatched session, summed over its turns. */
@@ -139,7 +141,8 @@ export interface Tokens { input: number; output: number; cache_read: number }
 export type ChatItem =
   // model: the model the turn ran with (null: the harness default).
   // note: the notes about other sessions that went to the agent before the text.
-  | { type: "user"; text: string; at: string; model?: string | null; note?: string }
+  // from: "terminal" on a message sent in the terminal (read from the harness transcript).
+  | { type: "user"; text: string; at: string; model?: string | null; note?: string; from?: "terminal" }
   | { type: "agent"; text: string; at: string }
   // paths and action: the files a Read or edit tool touched (other tools have neither).
   | { type: "tool"; name: string; summary: string; at: string; paths?: string[]; action?: "read" | "edit" }
@@ -148,7 +151,7 @@ export type ChatItem =
 
 /** GET /api/dispatch/log: the chat of one dispatch. */
 export interface DispatchLog {
-  meta: { dispatch_id: string; agent: string; model: string | null; goal?: string; chat_id?: string; cwd: string; session_id: string | null; created_at: string; isolated?: boolean }
+  meta: { dispatch_id: string; agent: string; model: string | null; goal?: string; chat_id?: string; cwd: string; session_id: string | null; created_at: string; isolated?: boolean; adopted_at?: string }
   items: ChatItem[]
   running: boolean
   /** The turn's runner died: a last turn without an end failed. */
@@ -176,8 +179,8 @@ export interface ChatSummary {
   created_at: string
   /** The newest dispatch activity, else created_at. */
   last_at: string
-  /** lost: the runner of a dispatch died mid-turn. */
-  state: "working" | "needs-you" | "lost" | "waiting"
+  /** lost: the runner of a dispatch died mid-turn. terminal: one of its sessions runs in a terminal. */
+  state: "working" | "needs-you" | "lost" | "waiting" | "terminal"
   /** "project/goal" ids now attached. */
   goals: string[]
   agents: string[]
@@ -190,6 +193,10 @@ export interface ChatSummary {
   auto_title_turns: number | null
   /** The user archived the chat (acc chat archive). */
   archived: boolean
+  /** The command that continues the chat's newest session in a terminal; null before it has a session id. */
+  resume: string | null
+  /** The session that runs in a terminal now: the chat does not send until it ends or you take it over. */
+  terminal: { session_id: string; agent: string; pid: number; resume: string | null } | null
 }
 
 /** An attach or detach, as stored in the chat (server chat.ts). */
