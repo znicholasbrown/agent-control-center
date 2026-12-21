@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# migrate-goals — moves a control center from "tasks" and "handoffs" to
+# "goals". Idempotent: a second run changes nothing. bin/link.sh runs it.
+#
+# Two independent parts:
+#   docs   projects/*/handoffs/ becomes projects/*/goals/, the goal files'
+#          frontmatter key task: becomes goal:, and handoffs/<file> path
+#          references in projects/**/*.md and memory/**/*.md become goals/.
+#          Committed: sync.sh push carries the result to other machines.
+#   state  .state/ is not synced, so every machine runs this part: the
+#          task field of session records and dispatch metas becomes goal,
+#          chat events {type, task} become {type, goal}, and a chat with
+#          several goals attached keeps the most recently attached one.
+#
+# Run it when no agent sessions run (acc sessions): a running session still
+# has the old hooks and writes the old field.
+#
+# Usage: migrate-goals [<center root>]   (default: the center of this script)
+set -euo pipefail
+
+ROOT="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
+[ $# -le 1 ] && [ -d "$ROOT" ] || { echo "usage: migrate-goals [<center root>]" >&2; exit 1; }
+ROOT="$(cd "$ROOT" && pwd)"
+say() { echo "migrate-goals: $1"; }
+fail=0
+changed=0
+
+# rewrite <file> <command...>: runs the command on the file and replaces the
+# file with its output when that differs. Returns 0 only for a change. A
+# failed command leaves the file as it was. The file keeps its modification
+# time: the status page dates a goal by its file's mtime.
+rewrite() {
+  local f="$1" tmp="$1.migrate-goals.$$"
+  shift
+  if ! "$@" "$f" >"$tmp"; then
+    rm -f "$tmp"
+    echo "migrate-goals: error: could not rewrite ${f#"$ROOT"/}; it is unchanged" >&2
+    fail=1
+    return 1
+  fi
+  if cmp -s "$tmp" "$f"; then rm -f "$tmp"; return 1; fi
+  touch -r "$f" "$tmp"
+  mv "$tmp" "$f"
+}
+
+# ---- docs: handoffs/ folders become goals/ --------------------------------
+for old in "$ROOT"/projects/*/handoffs; do
+  [ -d "$old" ] && [ ! -L "$old" ] || continue
+  new="$(dirname "$old")/goals"
+  rel="${old#"$ROOT"/}"
+  mkdir -p "$new"
+  for f in "$old"/* "$old"/.[!.]*; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    dest="$new/$(basename "$f")"
+    if [ ! -e "$dest" ] && [ ! -L "$dest" ]; then
+      mv "$f" "$dest"
+    elif [ -f "$f" ] && cmp -s "$f" "$dest"; then
+      rm "$f"
+    else
+      echo "migrate-goals: error: $rel/$(basename "$f") and ${new#"$ROOT"/}/$(basename "$f") both exist and differ; merge them by hand, then re-run" >&2
+      fail=1
+    fi
+  done
+  if rmdir "$old" 2>/dev/null; then
+    say "moved $rel/ to ${new#"$ROOT"/}/"
+    changed=1
+  fi
+done
+
+# ---- docs: frontmatter key task: becomes goal: ----------------------------
+for f in "$ROOT"/projects/*/goals/*.md; do
+  [ -f "$f" ] || continue
+  head -1 "$f" | grep -qx -- '---' || continue
+  if rewrite "$f" perl -0777 -pe '
+      if (/\A---\n(.*?\n)---\n/s) {
+        my $fm = $1;
+        if ($fm =~ /^task:/m && $fm !~ /^goal:/m) {
+          (my $n = $fm) =~ s/^task:/goal:/m;
+          substr($_, 4, length $fm) = $n;
+        }
+      }'; then
+    say "renamed task: to goal: in ${f#"$ROOT"/}"
+    changed=1
+  fi
+done
+
+# ---- docs: handoffs/ path references become goals/ ------------------------
+# Only path references to a file (handoffs/<file>) change, so links keep
+# working; history stays as written. A bare folder name and a line that
+# also names goals/ describe the rename itself and stay too. code/ trees
+# hold repos, not center docs, so they are skipped.
+while IFS= read -r -d '' f; do
+  grep -q 'handoffs/' "$f" || continue
+  if rewrite "$f" perl -pe 's#(?<![A-Za-z0-9_.-])handoffs/(?=[A-Za-z0-9_<{*])#goals/#g unless m#goals/#'; then
+    say "rewrote handoffs/ paths in ${f#"$ROOT"/}"
+    changed=1
+  fi
+done < <(
+  { [ -d "$ROOT/projects" ] && find "$ROOT/projects" \( -path "$ROOT/projects/*/code" -o -name .tmp \) -prune -o -type f -name '*.md' -print0
+    [ -d "$ROOT/memory" ] && find "$ROOT/memory" -name .tmp -prune -o -type f -name '*.md' -print0
+  } || true
+)
+
+# ---- state: session records, dispatch metas, chats ------------------------
+if [ -d "$ROOT/.state" ]; then
+  if ! command -v jq >/dev/null 2>&1; then
+    echo "migrate-goals: error: jq is not installed, so .state/ is not migrated (brew install jq, then re-run)" >&2
+    exit 1
+  fi
+  # Rename the key in place, so the other keys keep their order. A record
+  # that already has a goal value keeps it.
+  RENAME='def rename: if has("task") then
+      (if (.goal // null) != null then del(.task)
+       else del(.goal) | with_entries(if .key == "task" then .key = "goal" else . end) end)
+    else . end;'
+
+  n=0
+  for f in "$ROOT"/.state/sessions/*.json "$ROOT"/.state/dispatch/*/meta.json; do
+    [ -f "$f" ] || continue
+    jq -e 'type == "object" and has("task")' "$f" >/dev/null 2>&1 || continue
+    if rewrite "$f" jq "$RENAME rename"; then n=$((n + 1)); fi
+  done
+  [ $n -eq 0 ] || { say "renamed task to goal in $n session records and dispatch metas"; changed=1; }
+
+  # Chat events: rename the key, then apply the one-goal rule. The goals
+  # still attached are replayed as chat.ts attachedGoals does (a re-attach
+  # moves a goal to the end). When more than one is attached, the latest
+  # attach detaches the others, with its own author and time, as
+  # `acc chat attach` now does in the same write.
+  CHAT="$RENAME"'
+    .events |= map(rename)
+    | (reduce .events[] as $e ([];
+        map(select(.goal != $e.goal))
+        + (if $e.type == "attach" then [{goal: $e.goal, by: $e.by, at: $e.at}] else [] end))) as $att
+    | if ($att | length) > 1
+      then .events += [$att[:-1][] | {type: "detach", goal, by: $att[-1].by, at: $att[-1].at}]
+      else . end'
+  NEEDS='(.events | type == "array") and (
+      any(.events[]; has("task"))
+      or ((reduce .events[] as $e ([]; map(select(. != ($e.goal // $e.task)))
+            + (if $e.type == "attach" then [$e.goal // $e.task] else [] end))) | length > 1))'
+  n=0
+  for f in "$ROOT"/.state/chat/*/meta.json; do
+    [ -f "$f" ] || continue
+    jq -e "$NEEDS" "$f" >/dev/null 2>&1 || continue
+    if rewrite "$f" jq "$CHAT"; then n=$((n + 1)); fi
+  done
+  [ $n -eq 0 ] || { say "migrated the events of $n chats to one goal each"; changed=1; }
+fi
+
+[ $changed -eq 1 ] || [ $fail -eq 1 ] || say "nothing to migrate"
+exit $fail

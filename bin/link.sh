@@ -258,4 +258,10 @@ if [ -d "$CODEX_DIR" ] && command -v jq >/dev/null 2>&1; then
   fi
 fi
 
+# ---- Data: tasks and handoffs become goals ----------------------------------
+# The template update re-runs link.sh on every machine, so this carries the
+# migration to each machine's .state/. It is idempotent.
+"$CC_ROOT/bin/migrate-goals" "$CC_ROOT" \
+  || echo "error: bin/migrate-goals failed; fix the error above, then re-run link.sh" >&2
+
 say "done"

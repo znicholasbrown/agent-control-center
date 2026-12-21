@@ -1266,6 +1266,32 @@ test("migrateDispatches from two processes makes one chat per goal", async () =>
   assert.equal(readMeta(root, rows[0][0])!.chat_id, readMeta(root, rows[1][0])!.chat_id);
 });
 
+test("the scan names each kind of data from before the rename to goals", () => {
+  withStore((root) => {
+    const center = new Center(root);
+    const pr = { slug: "p", dir: path.join(root, "projects", "p") };
+    assert.deepEqual(center.oldDataErrors([pr]), []);
+    fs.mkdirSync(path.join(pr.dir, "handoffs"), { recursive: true });
+    const chat = createChat(root, "p", "Old");
+    updateChat(root, chat.chat_id, (m) => {
+      m.events.push({ type: "attach", task: "p/t", by: "user", at: "2026-12-15T09:00:00Z" } as unknown as ChatEvent);
+    });
+    createDispatch(root, { ...metaFor(ID_A), task: "p/t" } as unknown as DispatchMeta);
+    const sdir = path.join(root, ".state", "sessions");
+    fs.mkdirSync(sdir, { recursive: true });
+    for (const n of ["a", "b"]) fs.writeFileSync(path.join(sdir, `${n}.json`), JSON.stringify({ version: 1, task: "p/t" }));
+    fs.writeFileSync(path.join(sdir, "c.json"), JSON.stringify({ version: 1, goal: "p/t" }));
+    fs.writeFileSync(path.join(sdir, "torn.json"), "{");
+    const fix = "from before the rename to goals; run bin/migrate-goals";
+    assert.deepEqual(center.oldDataErrors([pr]), [
+      `projects/p/handoffs/: a folder ${fix}`,
+      `.state/sessions/: 2 records ${fix}`,
+      `.state/dispatch/: 1 record ${fix}`,
+      `.state/chat/: 1 record ${fix}`,
+    ]);
+  });
+});
+
 test("a scan of a sandbox lists a chat with its agents, goals, and state", () => {
   withStore((root) => {
     const chat = createChat(root, "p", "Two agents");

@@ -16,7 +16,7 @@ import type { Obj } from "./util.ts";
 import { readSummary } from "./summarizer.ts";
 import { readSessionRecord } from "./session-record.ts";
 import { attachedGoals, listChats } from "./chat.ts";
-import { type DispatchView, listDispatches } from "./dispatch.ts";
+import { type DispatchView, dispatchIds, listDispatches, readMeta } from "./dispatch.ts";
 import {
   attachClone, cacheAttached, cachePath, ensureCache, fetchCache, lastCacheFetch, listCaches, updateFromCache,
 } from "./git-cache.ts";
@@ -647,7 +647,7 @@ export class Center {
       assembled_at: iso(now()),
       scan_seconds: g.seconds,
       network: { at: iso(this.net.at), running: this.net.running, gh_ok: this.net.ghOk, errors: this.net.errors },
-      errors: g.errors,
+      errors: [...g.errors, ...this.oldDataErrors(projects)],
       stale_days: STALE_DAYS,
       projects: projectReports,
       repos: g.repos,
@@ -657,6 +657,35 @@ export class Center {
       chats: this.chats(),
       counts,
     };
+  }
+
+  /**
+   * Folders and records from before the rename to goals. The page would show
+   * them as empty, so each kind is one error that names the fix.
+   */
+  oldDataErrors(projects: Obj[]): string[] {
+    const old = "from before the rename to goals; run bin/migrate-goals";
+    const out: string[] = [];
+    for (const pr of projects) {
+      if (isDir(path.join(pr.dir, "handoffs"))) out.push(`projects/${pr.slug}/handoffs/: a folder ${old}`);
+    }
+    const hasTask = (o: unknown) => typeof o === "object" && o !== null && "task" in o;
+    const sdir = path.join(this.root, ".state", "sessions");
+    let sessions = 0;
+    for (const n of isDir(sdir) ? fs.readdirSync(sdir) : []) {
+      if (!n.endsWith(".json")) continue;
+      try {
+        if (hasTask(JSON.parse(fs.readFileSync(path.join(sdir, n), "utf8")))) sessions++;
+      } catch {
+        // a torn record: sessions() skips it too
+      }
+    }
+    const dispatches = dispatchIds(this.root).filter((id) => hasTask(readMeta(this.root, id))).length;
+    const chats = listChats(this.root).filter((m) => Array.isArray(m.events) && m.events.some(hasTask)).length;
+    for (const [where, n] of [[".state/sessions/", sessions], [".state/dispatch/", dispatches], [".state/chat/", chats]] as const) {
+      if (n) out.push(`${where}: ${n} ${n === 1 ? "record" : "records"} ${old}`);
+    }
+    return out;
   }
 
   // ---- merge, release, cleanup for one worktree ---------------------------
