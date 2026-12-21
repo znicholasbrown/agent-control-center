@@ -261,8 +261,8 @@ check "chat delete: a running turn is 409" "$code" 409
 check "chat delete: the CLI line"  "$(jq -r .error "$TMP/resp")" "acc: a turn is running in this chat; stop it first"
 check "chat delete: bad id is 400" "$(post "$TOKEN" /api/chat/delete '{"id":"--x"}')" 400
 # files API: read, search, and save inside the chat's project
-mkdir -p "$C/projects/p/handoffs" "$C/projects/p/notes" "$C/projects/p/code/r/main" "$C/projects/q"
-printf -- '---\nstatus: active\n---\nBody\n' >"$C/projects/p/handoffs/t.md"
+mkdir -p "$C/projects/p/goals" "$C/projects/p/notes" "$C/projects/p/code/r/main" "$C/projects/q"
+printf -- '---\nstatus: active\n---\nBody\n' >"$C/projects/p/goals/t.md"
 printf -- '---\nslug: p\n---\n' >"$C/projects/p/PROJECT.md"
 printf 'one\n' >"$C/projects/p/notes/n.md"
 printf 'main\n' >"$C/projects/p/code/r/main/f.md"
@@ -272,7 +272,7 @@ printf '\000\001' >"$C/projects/p/notes/bin.md"
 head -c 1100000 /dev/zero | tr '\0' a >"$C/projects/p/notes/big.md"
 get() { curl -s -o "$TMP/resp" -w "%{http_code}" "http://127.0.0.1:$PORT$1"; }
 FQ="/api/file?chat=$CID&path="
-check "GET file: reads a handoff" "$(get "${FQ}projects/p/handoffs/t.md")" 200
+check "GET file: reads a handoff" "$(get "${FQ}projects/p/goals/t.md")" 200
 check "GET file: the text"        "$(jq -r .text "$TMP/resp" | head -1)" "---"
 M1="$(jq .mtime "$TMP/resp")"
 check "GET file: outside the project is 400" "$(get "${FQ}projects/q/s.md")" 400
@@ -283,7 +283,7 @@ check "GET file: binary is 415"   "$(get "${FQ}projects/p/notes/bin.md")" 415
 check "GET file: bad chat id is 400" "$(get "/api/file?chat=nope&path=projects/p/notes/n.md")" 400
 check "GET file: unknown chat is 404" "$(get "/api/file?chat=dddddddd-0000-0000-0000-0000000000ff&path=projects/p/notes/n.md")" 404
 check "GET chat files: answers 200" "$(get "/api/chat/files?id=$CID")" 200
-check "GET chat files: docs"      "$(jq -c '[.docs[0], .docs[-1], (.recent | length), (.worktrees | length)]' "$TMP/resp")" '["projects/p/handoffs/t.md","projects/p/PROJECT.md",0,0]'
+check "GET chat files: docs"      "$(jq -c '[.docs[0], .docs[-1], (.recent | length), (.worktrees | length)]' "$TMP/resp")" '["projects/p/goals/t.md","projects/p/PROJECT.md",0,0]'
 check "GET chat search: answers 200" "$(get "/api/chat/search?id=$CID&q=NOTES/N.MD")" 200
 check "GET chat search: finds the note" "$(jq -c .paths "$TMP/resp")" '["projects/p/notes/n.md"]'
 check "GET chat search: in a path that is not one of the chat's worktrees is 400" "$(get "/api/chat/search?id=$CID&q=&in=projects/p/notes")" 400
@@ -309,17 +309,17 @@ check "save: a missing mtime is 400" "$(post "$TOKEN" /api/file/save "{\"chat\":
 kill "$srv"; wait "$srv" 2>/dev/null
 
 # page actions run as the user, even when the server started inside an agent's
-# turn: the server strips ACC_AGENT, ACC_CHAT, and ACC_TASK from the real acc.
+# turn: the server strips ACC_AGENT, ACC_CHAT, and ACC_GOAL from the real acc.
 C2="$TMP/center2"
-mkdir -p "$C2/bin" "$C2/dashboard" "$C2/projects/p/handoffs"
+mkdir -p "$C2/bin" "$C2/dashboard" "$C2/projects/p/goals"
 cp -R "$ROOT/dashboard/server" "$C2/dashboard/"
 ln -s "$ROOT/dashboard/web-src" "$C2/dashboard/web-src"
 cp "$ROOT/bin/acc" "$C2/bin/acc"
 echo "name=sandbox2" >"$C2/.control-center"
 printf -- '---\nslug: p\n---\n' >"$C2/projects/p/PROJECT.md"
-printf -- '---\nstatus: active\n---\n' >"$C2/projects/p/handoffs/t.md"
+printf -- '---\nstatus: active\n---\n' >"$C2/projects/p/goals/t.md"
 CID2="$("$C2/bin/acc" chat new p)"
-ACC_AGENT=claude ACC_CHAT="$CID2" ACC_TASK=p/t \
+ACC_AGENT=claude ACC_CHAT="$CID2" ACC_GOAL=p/t \
   node "$C2/dashboard/server/main.ts" --root "$C2" --port "$PORT" --no-network >"$TMP/env.log" 2>&1 &
 srv=$!
 for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$PORT/api/state" && break; sleep 0.2; done

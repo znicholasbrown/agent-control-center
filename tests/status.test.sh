@@ -3,7 +3,7 @@
 # dashboard server's write actions.
 #
 # Builds a sandbox center with a local bare remote (no GitHub, so the git
-# signals carry every merge decision) and one project whose handoffs and
+# signals carry every merge decision) and one project whose goal files and
 # worktrees cover each classification. Then starts the server on a free
 # port and exercises remove-worktree and set-status through HTTP.
 # Run: tests/status.test.sh
@@ -17,7 +17,7 @@ cleanup() { [ -n "$SERVER_PID" ] && { kill "$SERVER_PID"; wait "$SERVER_PID"; } 
 trap cleanup EXIT
 
 "$ROOT/dashboard/ensure-deps.sh" || exit 1   # the page's node modules
-mkdir -p "$C/bin/adapters" "$C/projects/demo/handoffs" "$C/projects/demo/code" "$C/dashboard"
+mkdir -p "$C/bin/adapters" "$C/projects/demo/goals" "$C/projects/demo/code" "$C/dashboard"
 cp -R "$ROOT/dashboard/server" "$C/dashboard/"
 ln -s "$ROOT/dashboard/web-src" "$C/dashboard/web-src"
 cp "$ROOT/bin/status" "$ROOT/bin/acc" "$C/bin/"
@@ -70,7 +70,7 @@ wt vanish-task -b vanish-b origin/main
 rm -rf "$C/projects/demo/code/repo/vanish-task"
 
 handoff() {  # slug status worktree
-  cat >"$C/projects/demo/handoffs/$1.md" <<EOF
+  cat >"$C/projects/demo/goals/$1.md" <<EOF
 ---
 task: $1
 project: demo
@@ -110,7 +110,7 @@ cat >"$C/.state/sessions/dead-1.json" <<EOF
 {"session_id":"dead-1","cwd":"$C/projects/demo/code/repo/local-task","last_event":"UserPromptSubmit","last_activity":"$now","started_at":"$now","pid":999999,"pid_started":"Mon Jan  1 00:00:00 2024"}
 EOF
 cat >"$C/.state/sessions/codex-1.json" <<EOF
-{"version":1,"session_id":"codex-1","agent":"codex","mode":"interactive","task":null,"state":"needs-you","cwd":"$C/projects/demo/code/repo/pushed-task","last_activity":"$now","started_at":"$now","pid":$$,"pid_started":"$(ps -o lstart= -p $$)","resume_command":"codex resume x1"}
+{"version":1,"session_id":"codex-1","agent":"codex","mode":"interactive","goal":null,"state":"needs-you","cwd":"$C/projects/demo/code/repo/pushed-task","last_activity":"$now","started_at":"$now","pid":$$,"pid_started":"$(ps -o lstart= -p $$)","resume_command":"codex resume x1"}
 EOF
 # dispatched sessions: a folder per dispatch in .state/dispatch/
 WT="$C/projects/demo/code/repo/pushed-task"
@@ -123,7 +123,7 @@ dispatch() {  # id session_id
 }
 drecord() {  # session_id
   cat >"$C/.state/sessions/$1.json" <<EOF
-{"version":1,"session_id":"$1","agent":"claude","mode":"dispatched","task":"demo/pushed-task","state":"idle","cwd":"$WT","last_activity":"$now","started_at":"$now","pid":999999,"pid_started":"Mon Jan  1 00:00:00 2024","ended_at":"$now","end_reason":"exited"}
+{"version":1,"session_id":"$1","agent":"claude","mode":"dispatched","goal":"demo/pushed-task","state":"idle","cwd":"$WT","last_activity":"$now","started_at":"$now","pid":999999,"pid_started":"Mon Jan  1 00:00:00 2024","ended_at":"$now","end_reason":"exited"}
 EOF
 }
 DA=aaaaaaaa-0000-0000-0000-00000000000a; DB=aaaaaaaa-0000-0000-0000-00000000000b
@@ -147,9 +147,9 @@ hook() {  # event, extra jq object merged into the event
     '{session_id:"hook-2",cwd:$c,hook_event_name:$e} + $x' | "$C/bin/adapters/claude-session.sh"
 }
 rec() { jq -r "$1" "$C/.state/sessions/hook-2.json"; }
-ACC_TASK=demo/pushed-task ACC_MODE=dispatched hook SessionStart '{"source":"startup"}'
+ACC_GOAL=demo/pushed-task ACC_MODE=dispatched hook SessionStart '{"source":"startup"}'
 hook UserPromptSubmit '{"prompt":"build it"}'
-HK_START="$(rec '[.version, .agent, .state, .turns, .first_prompt, .resume_command, .task, .mode] | map(tostring) | join("|")')"
+HK_START="$(rec '[.version, .agent, .state, .turns, .first_prompt, .resume_command, .goal, .mode] | map(tostring) | join("|")')"
 hook Notification '{"message":"Claude needs your permission to use Bash"}'
 HK_ASK="$(rec '[.state, .notification] | join("|")')"
 hook Notification '{"notification_type":"idle_prompt","message":"Claude is waiting for your input"}'
@@ -179,9 +179,9 @@ EOF
 jq -n --arg c "$HCWD" '{session_id:"hook-5",cwd:$c,hook_event_name:"Notification",notification_type:"idle_prompt",message:"waiting"}' \
   | "$C/bin/adapters/claude-session.sh"
 HK_OLDSTATE="$(jq -r '[.version, .state] | map(tostring) | join("|")' "$C/.state/sessions/hook-5.json")"
-# a resume without ACC_TASK keeps the task; the mode follows the new start
+# a resume without ACC_GOAL keeps the task; the mode follows the new start
 hook SessionStart '{"source":"resume"}'
-HK_RESUME="$(rec '[.task, .mode, .ended_at] | map(tostring) | join("|")')"
+HK_RESUME="$(rec '[.goal, .mode, .ended_at] | map(tostring) | join("|")')"
 # the agent process start time has no trailing padding
 jq -n --arg c "$HCWD" '{agent:"claude",session_id:"hook-6",cwd:$c,event:"start"}' \
   | "$C/bin/adapters/session-record.sh" --procs 'bash' --from $$
@@ -193,11 +193,11 @@ HK_QUOTE="$(jq -r .resume_command "$C/.state/sessions/hook-7.json")"
 
 # ---- two more projects for archive and clone removal ------------------------
 for p in old spare; do
-  mkdir -p "$C/projects/$p/handoffs" "$C/projects/$p/code/repo"
+  mkdir -p "$C/projects/$p/goals" "$C/projects/$p/code/repo"
   printf -- '---\nname: %s\nslug: %s\nstatus: active\nrepos:\n  - name: repo\n    default_branch: main\n---\n\n## Outcome\n\n' "$p" "$p" >"$C/projects/$p/PROJECT.md"
   git clone -q "$TMP/remote.git" "$C/projects/$p/code/repo/main"
 done
-printf -- '---\ntask: t1\nproject: old\nstatus: active\nupdated: 2026-01-01\n---\n\n## Goal\n\nOld work.\n' >"$C/projects/old/handoffs/t1.md"
+printf -- '---\ntask: t1\nproject: old\nstatus: active\nupdated: 2026-01-01\n---\n\n## Goal\n\nOld work.\n' >"$C/projects/old/goals/t1.md"
 printf '# Project registry\n\n| Slug | Status | Repos | Updated |\n|---|---|---|---|\n| [old](old/PROJECT.md) | active | repo | 2026-01-01 |\n' >"$C/projects/INDEX.md"
 echo "token=1" >"$C/projects/spare/code/repo/main/.env"
 # folders git does not track: a copy beside main, and a clone folder without main
@@ -280,7 +280,7 @@ hcheck "hook: end is not revived"        "$HK_END" "true|exited|waiting"
 hcheck "hook: old record is upgraded"     "$HK_OLD" "1|working|4|2|old start|false"
 hcheck "hook: late event on old ended record writes nothing" "$HK_LATE" "same"
 hcheck "hook: upgraded old record keeps its state" "$HK_OLDSTATE" "1|waiting"
-hcheck "hook: resume without ACC_TASK keeps the task" "$HK_RESUME" "demo/pushed-task|interactive|null"
+hcheck "hook: resume without ACC_GOAL keeps the task" "$HK_RESUME" "demo/pushed-task|interactive|null"
 hcheck "hook: pid_started has no padding" "$HK_PID" "true"
 hcheck "hook: folder with a space is quoted" "$HK_QUOTE" "cd '$HCWD/my dir' && claude --resume hook-7"
 
@@ -316,8 +316,8 @@ scheck "remove allows .env main also has" "$(post "$TOKEN" /api/worktree/remove 
 scheck "non-JSON-object body is refused" "$(post "$TOKEN" /api/task/status '[1]')" 400
 scheck "set status rejects bad value"    "$(post "$TOKEN" /api/task/status '{"id":"demo/pushed-task","status":"bogus"}')" 400
 scheck "set status to paused"            "$(post "$TOKEN" /api/task/status '{"id":"demo/pushed-task","status":"paused"}')" 200
-scheck "handoff frontmatter updated"     "$(sed -n 's/^status: //p' "$C/projects/demo/handoffs/pushed-task.md")" paused
-scheck "handoff body untouched"          "$(grep -c 'Next step of pushed-task' "$C/projects/demo/handoffs/pushed-task.md")" 1
+scheck "handoff frontmatter updated"     "$(sed -n 's/^status: //p' "$C/projects/demo/goals/pushed-task.md")" paused
+scheck "handoff body untouched"          "$(grep -c 'Next step of pushed-task' "$C/projects/demo/goals/pushed-task.md")" 1
 scheck "bad task id is refused"          "$(post "$TOKEN" /api/task/status '{"id":"../../etc/passwd","status":"done"}')" 400
 
 get() { curl -s "http://127.0.0.1:$PORT$1"; }
@@ -334,7 +334,7 @@ scheck "archive check streams its steps"  "$(get '/api/project/check?slug=old&st
 scheck "archive old"                     "$(post "$TOKEN" /api/project/archive '{"slug":"old","ignored":[]}')" 200
 scheck "old code/ is deleted"            "$([ -e "$C/projects/old/code" ] && echo yes || echo no)" no
 scheck "old PROJECT.md is done"          "$(sed -n 's/^status: //p' "$C/projects/old/PROJECT.md")" done
-scheck "old handoff is done"             "$(sed -n 's/^status: //p' "$C/projects/old/handoffs/t1.md")" done
+scheck "old handoff is done"             "$(sed -n 's/^status: //p' "$C/projects/old/goals/t1.md")" done
 scheck "registry row is done"            "$(grep -c '| \[old\](old/PROJECT.md) | done |' "$C/projects/INDEX.md")" 1
 scheck "clone check lists the .env"      "$(get '/api/clone/check?project=spare&repo=repo' | jq -r '.ignored[0]')" repo/main/.env
 scheck "clone check streams each step"   "$(get '/api/clone/check?project=spare&repo=repo&stream=1' | jq -sc '[.[] | select(.state == "done") | .step]')" '["scan","worktrees","folder","commits","ignored"]'

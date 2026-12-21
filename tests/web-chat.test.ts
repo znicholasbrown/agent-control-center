@@ -291,12 +291,12 @@ test("openTab keeps at most 5 tabs and closes the oldest unedited one first", ()
 test("centerPath turns an absolute or cwd-relative tool path into a project path", () => {
   const cwd = "/home/u/acc/projects/demo/code/r/t1";
   assert.equal(centerPath("src/a.ts", cwd, "demo"), "projects/demo/code/r/t1/src/a.ts");
-  assert.equal(centerPath("../../../handoffs/t1.md", cwd, "demo"), "projects/demo/handoffs/t1.md");
+  assert.equal(centerPath("../../../goals/t1.md", cwd, "demo"), "projects/demo/goals/t1.md");
   assert.equal(centerPath("/home/u/acc/projects/demo/notes/n.md", cwd, "demo"), "projects/demo/notes/n.md");
   assert.equal(centerPath("/etc/passwd", cwd, "demo"), null);
   assert.equal(centerPath("/home/u/acc/projects/other/x.md", cwd, "demo"), null);
   // A repo that itself holds projects/demo/...: the file stays in the worktree.
-  assert.equal(centerPath("projects/demo/handoffs/t1.md", cwd, "demo"), "projects/demo/code/r/t1/projects/demo/handoffs/t1.md");
+  assert.equal(centerPath("projects/demo/goals/t1.md", cwd, "demo"), "projects/demo/code/r/t1/projects/demo/goals/t1.md");
   assert.equal(centerPath("x.md", "/home/u/acc/projects/demo", "demo"), "projects/demo/x.md");
   assert.equal(centerPath("x.md", "/home/u/elsewhere", "demo"), null);
 });
@@ -377,7 +377,7 @@ test("a turn keeps its texts and tool calls in order; the last text is the reply
 
 test("locate splits a project file into repo, worktree, and the path inside", () => {
   assert.deepEqual(locate("projects/demo/code/acc/t1/dashboard/a.ts", "demo"), { repo: "acc", worktree: "t1", rel: "dashboard/a.ts" });
-  assert.deepEqual(locate("projects/demo/handoffs/t1.md", "demo"), { repo: null, worktree: null, rel: "handoffs/t1.md" });
+  assert.deepEqual(locate("projects/demo/goals/t1.md", "demo"), { repo: null, worktree: null, rel: "goals/t1.md" });
   // A file directly under code/<repo> is not in a worktree.
   assert.deepEqual(locate("projects/demo/code/acc", "demo"), { repo: null, worktree: null, rel: "code/acc" });
 });

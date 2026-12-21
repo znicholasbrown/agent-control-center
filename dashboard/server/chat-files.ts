@@ -1,6 +1,6 @@
 // Files for a chat: which project files the agents touched, which ones to
 // offer, and safe read and save paths. Every path here is relative to the
-// center root, for example projects/demo/handoffs/t1.md. A path is usable
+// center root, for example projects/demo/goals/t1.md. A path is usable
 // only when its real location (symlinks resolved) is inside the chat's
 // project, so neither ".." nor a symlink can reach another project.
 import { execFileSync } from "node:child_process";
@@ -102,7 +102,7 @@ export function projectDocs(root: string, chat: ChatMeta): string[] {
   for (const { task } of attachedTasks(chat)) {
     const [project, name] = task.split("/");
     if (project !== chat.project || !SLUG.test(name ?? "")) continue;
-    if (isFile(path.join(root, base, "handoffs", `${name}.md`))) out.push(`${base}/handoffs/${name}.md`);
+    if (isFile(path.join(root, base, "goals", `${name}.md`))) out.push(`${base}/goals/${name}.md`);
   }
   const notesDir = path.join(root, base, "notes");
   if (isDir(notesDir)) {
@@ -137,7 +137,7 @@ function worktreeDirs(root: string, chat: ChatMeta): { dir: string; rel: string;
     if (project !== chat.project || !SLUG.test(name ?? "")) continue;
     let text: string;
     try {
-      text = fs.readFileSync(path.join(root, "projects", project, "handoffs", `${name}.md`), "utf8");
+      text = fs.readFileSync(path.join(root, "projects", project, "goals", `${name}.md`), "utf8");
     } catch {
       continue;
     }

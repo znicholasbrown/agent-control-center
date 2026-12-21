@@ -30,7 +30,7 @@ export function validate(center: Center, body: any): NewTask {
     throw new ValueError("The file name must be letters, digits, '.', '_', or '-', and start with a letter or digit");
   }
   if (/[\r\n]/.test(t.ticket)) throw new ValueError("The ticket must be one line");
-  if (isFile(path.join(center.root, "projects", t.project, "handoffs", `${t.slug}.md`))) {
+  if (isFile(path.join(center.root, "projects", t.project, "goals", `${t.slug}.md`))) {
     throw new ValueError(`A task named ${t.slug} already exists in ${t.project}`);
   }
   return t;
@@ -39,8 +39,8 @@ export function validate(center: Center, body: any): NewTask {
 export async function createTask(center: Center, body: any, progress: Progress): Promise<CreatedTask> {
   const t = validate(center, body);
   progress("write", "running");
-  const args = [path.join(center.root, "bin", "task-new"), t.slug, "--project", t.project, "--title", t.name];
-  if (t.goal) args.push("--goal", t.goal);
+  const args = [path.join(center.root, "bin", "goal-new"), t.slug, "--project", t.project, "--title", t.name];
+  if (t.goal) args.push("--description", t.goal);
   if (t.ticket) args.push("--ticket", t.ticket);
   const [wrote, out] = await run(args, { timeout: 30, cwd: center.root });
   if (!wrote) {

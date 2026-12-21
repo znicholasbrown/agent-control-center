@@ -131,13 +131,13 @@ export function scaffold(center: Center, p: NewProject, date = today()): string 
   const projects = path.join(center.root, "projects");
   const dir = path.join(projects, p.slug);
   const notes = fromTemplate(center, "notes-index.md", { PROJECT_NAME: p.name });
-  let handoff = fromTemplate(center, "handoff.md", { TASK_SLUG: "project-setup", PROJECT_SLUG: p.slug, DATE: date });
-  if (p.goal) handoff = handoff.replace("<!-- What this task is trying to achieve. -->", p.goal);
+  let handoff = fromTemplate(center, "goal.md", { GOAL_SLUG: "project-setup", PROJECT_SLUG: p.slug, DATE: date });
+  if (p.goal) handoff = handoff.replace("<!-- What this goal is trying to achieve. -->", p.goal);
   fs.mkdirSync(dir);   // not recursive: fails if another request made it first
-  for (const d of ["handoffs", "notes", "code"]) fs.mkdirSync(path.join(dir, d));
+  for (const d of ["goals", "notes", "code"]) fs.mkdirSync(path.join(dir, d));
   fs.writeFileSync(path.join(dir, "PROJECT.md"), manifest(p, date));
   fs.writeFileSync(path.join(dir, "notes", "INDEX.md"), notes);
-  fs.writeFileSync(path.join(dir, "handoffs", "project-setup.md"), handoff);
+  fs.writeFileSync(path.join(dir, "goals", "project-setup.md"), handoff);
   const idx = path.join(projects, "INDEX.md");
   if (isFile(idx)) {
     let t = readText(idx);

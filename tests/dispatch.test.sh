@@ -12,7 +12,7 @@ C="$TMP/center"
 trap '[ -n "${KEEP-}" ] || rm -rf "$TMP"' EXIT
 command -v jq >/dev/null 2>&1 || { echo "  SKIP    jq missing"; exit 0; }
 
-mkdir -p "$C/bin" "$C/projects/demo/handoffs" "$C/dashboard" "$C/.state/sessions"
+mkdir -p "$C/bin" "$C/projects/demo/goals" "$C/dashboard" "$C/.state/sessions"
 cp -R "$ROOT/bin/." "$C/bin/"
 cp -R "$ROOT/dashboard/server" "$C/dashboard/"
 echo "name=sandbox" >"$C/.control-center"
@@ -21,11 +21,11 @@ printf -- '---\nname: Demo\nslug: demo\nstatus: active\nrepos: []\n---\n' >"$C/p
 # only list the sessions of one chat, so the groups that test notes add the
 # second session with `acc chat send`.
 for t in t1 nomsg cx model notes iso idle par stop cstop; do
-  printf -- '---\nstatus: active\n---\nBody\n' >"$C/projects/demo/handoffs/$t.md"
+  printf -- '---\nstatus: active\n---\nBody\n' >"$C/projects/demo/goals/$t.md"
 done
 # A task bound to a worktree: its dispatches still run in the project folder.
 mkdir -p "$C/projects/demo/code/repo/wt"
-printf -- '---\nstatus: active\nworktree: code/repo/wt\n---\nBody\n' >"$C/projects/demo/handoffs/wt.md"
+printf -- '---\nstatus: active\nworktree: code/repo/wt\n---\nBody\n' >"$C/projects/demo/goals/wt.md"
 
 ACC="$C/bin/acc"
 FIX="$ROOT/tests/fixtures/dispatch"
@@ -38,7 +38,7 @@ for agent in claude codex; do
 # One JSON line per run: the argv, the folder, and the dispatch env.
 # The argv goes through stdin: jq would read "-p" and similar as its own options.
 argv="\$(printf '%s\\0' "\$@" | jq -Rsc 'split("\\u0000")[:-1]')"
-jq -nc --arg name "$agent" --arg cwd "\$(pwd -P)" --arg mode "\${ACC_MODE-}" --arg task "\${ACC_TASK-}" \\
+jq -nc --arg name "$agent" --arg cwd "\$(pwd -P)" --arg mode "\${ACC_MODE-}" --arg task "\${ACC_GOAL-}" \\
   --argjson argv "\$argv" '{name: \$name, argv: \$argv, cwd: \$cwd, mode: \$mode, task: \$task}' >>"\$STUB_LOG"
 echo "STUB_ARGV=\$*" >>"\$STUB_LOG.argv"
 fixture="\${STUB_FIXTURE-}"
@@ -107,8 +107,8 @@ DEMO="$(cd "$C/projects/demo" && pwd -P)"
 # The first prompt of a dispatch: the chat prompt with its one task.
 prompt_for() {
   printf 'You work in the control-center project demo, in %s.\nAttached tasks:\n- demo/%s: read %s first.\n' \
-    "$C/projects/demo" "$1" "$C/projects/demo/handoffs/$1.md"
-  printf '%s\n' 'When this chat starts work on a task, attach it with `acc chat attach <task>`. Detach a finished one with `acc chat detach <task>`. For new work, create the task with `task-new <task>`, and its worktree with `wt-new <repo> <task>` when you start to edit code, then attach the task.'
+    "$C/projects/demo" "$1" "$C/projects/demo/goals/$1.md"
+  printf '%s\n' 'When this chat starts work on a task, attach it with `acc chat attach <task>`. Detach a finished one with `acc chat detach <task>`. For new work, create the task with `goal-new <task>`, and its worktree with `wt-new <repo> <task>` when you start to edit code, then attach the task.'
 }
 PROMPT="$(prompt_for t1)"
 DD="$C/.state/dispatch"
@@ -150,7 +150,7 @@ check "turn_end ok with tokens" 'jq -e "select(.type==\"turn_end\") | .ok == tru
 want="$(jq -nc --arg id "$id" --arg p "$PROMPT"$'\n\nhello' '["-p","--session-id",$id,"--permission-mode","auto","--output-format","stream-json","--verbose","--",$p]')"
 check "stub argv is the first-turn line" '[ "$(jq -c .argv "$STUB_LOG")" = "$want" ]'
 check "harness runs in the project folder" '[ "$(jq -r .cwd "$STUB_LOG")" = "$DEMO" ]'
-check "env has ACC_MODE=dispatched and ACC_TASK" '[ "$(jq -r "[.mode,.task]|join(\",\")" "$STUB_LOG")" = "dispatched,demo/t1" ]'
+check "env has ACC_MODE=dispatched and ACC_GOAL" '[ "$(jq -r "[.mode,.task]|join(\",\")" "$STUB_LOG")" = "dispatched,demo/t1" ]'
 check "sync log is pull then push" '[ "$(cat "$TMP/sync.log")" = "$(printf "pull\npush")" ]'
 check "no lock remains" 'unlocked "$id"'
 check "turn file is gone" '[ ! -e "$DD/$id/next-turn.json" ]'
@@ -214,7 +214,7 @@ check "untrusted codex --id exits 2 with the trust line" '[ $rc = 2 ] && [ "$(ca
 
 # --- errors ---------------------------------------------------------------------------
 disp demo/nope hi
-check "unknown task exits 2 with one line" '[ $rc = 2 ] && [ "$(cat "$TMP/err")" = "acc: no handoff projects/demo/handoffs/nope.md" ]'
+check "unknown task exits 2 with one line" '[ $rc = 2 ] && [ "$(cat "$TMP/err")" = "acc: no handoff projects/demo/goals/nope.md" ]'
 disp demo/t1 --agent nope
 check "unknown agent exits 2" '[ $rc = 2 ] && grep -q "unknown agent" "$TMP/err" && [ "$(wc -l <"$TMP/err" | tr -d " ")" = 1 ]'
 disp

@@ -548,7 +548,7 @@ export function makeServer(state: State, token: string,
       const tid = unquote(q.id ?? "");
       const m = TASK_ID.exec(tid);
       if (!m) return send(res, 400, { error: "bad task id" });
-      const f = path.join(state.center.root, "projects", m[1], "handoffs", `${m[2]}.md`);
+      const f = path.join(state.center.root, "projects", m[1], "goals", `${m[2]}.md`);
       if (!isFile(f)) return send(res, 404, { error: "no such handoff" });
       return send(res, 200, { id: tid, text: fs.readFileSync(f, "utf8") });
     }
@@ -658,7 +658,7 @@ export function makeServer(state: State, token: string,
     // `onError` adds fields to an error answer (the chat id of a chat whose first send failed).
     // Page actions are the user's. The server may have started inside an agent's turn,
     // so drop the variables that make acc record that agent as the actor.
-    const { ACC_AGENT: _a, ACC_CHAT: _c, ACC_TASK: _t, ...pageEnv } = process.env;
+    const { ACC_AGENT: _a, ACC_CHAT: _c, ACC_GOAL: _t, ...pageEnv } = process.env;
     const accCmd = (prefix: string, badCode: number, kind: string, target: string, args: string[],
       answer: (out: string) => object, onExit1?: object, onError: object = {}) => {
       const bin = path.join(state.center.root, "bin", "acc");
@@ -944,7 +944,7 @@ export function makeServer(state: State, token: string,
       const status = str("status");
       const m = TASK_ID.exec(tid);
       if (!m) return send(res, 400, { error: "bad task id" });
-      const f = path.join(state.center.root, "projects", m[1], "handoffs", `${m[2]}.md`);
+      const f = path.join(state.center.root, "projects", m[1], "goals", `${m[2]}.md`);
       if (!isFile(f)) return send(res, 404, { error: "no such handoff" });
       try {
         actions.setTaskStatus(f, status, truthy(body.restore));

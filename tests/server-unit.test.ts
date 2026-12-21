@@ -375,7 +375,7 @@ test("createProject writes the docs, clones each repo, and pushes", async () => 
     assert.equal(fm.tracker.type, "linear");
     assert.deepEqual(fm.repos.map((x: any) => [x.name, x.default_branch]), [["src-repo", "trunk"], ["gone", "main"]]);
     assert.ok(fs.existsSync(path.join(dir, "code", "src-repo", "main", ".git")));
-    assert.match(fs.readFileSync(path.join(dir, "handoffs", "project-setup.md"), "utf8"), /Ship it\./);
+    assert.match(fs.readFileSync(path.join(dir, "goals", "project-setup.md"), "utf8"), /Ship it\./);
     assert.match(fs.readFileSync(path.join(root, "projects", "INDEX.md"), "utf8"), /\| \[new-thing\]\(new-thing\/PROJECT\.md\) \| active \| src-repo, gone \|/);
     assert.throws(() => validate(center, { name: "X", slug: "new-thing" }), /exists/);
   } finally {
@@ -383,7 +383,7 @@ test("createProject writes the docs, clones each repo, and pushes", async () => 
   }
 });
 
-test("createTask writes the handoff with bin/task-new and pushes", async () => {
+test("createTask writes the handoff with bin/goal-new and pushes", async () => {
   const fs = await import("node:fs");
   const os = await import("node:os");
   const { createTask, validate } = await import("../dashboard/server/new-task.ts");
@@ -393,8 +393,8 @@ test("createTask writes the handoff with bin/task-new and pushes", async () => {
     fs.writeFileSync(path.join(root, "projects", "demo", "PROJECT.md"), "---\nname: Demo\n---\n");
     fs.cpSync(path.resolve("templates"), path.join(root, "templates"), { recursive: true });
     fs.mkdirSync(path.join(root, "bin"));
-    fs.copyFileSync(path.resolve("bin", "task-new"), path.join(root, "bin", "task-new"));
-    fs.chmodSync(path.join(root, "bin", "task-new"), 0o755);
+    fs.copyFileSync(path.resolve("bin", "goal-new"), path.join(root, "bin", "goal-new"));
+    fs.chmodSync(path.join(root, "bin", "goal-new"), 0o755);
     fs.writeFileSync(path.join(root, "bin", "sync.sh"), "#!/bin/sh\necho pushed\n", { mode: 0o755 });
     const center = { root } as any;
     const good = { project: "demo", slug: "fix-login", name: "Fix login" };
@@ -411,7 +411,7 @@ test("createTask writes the handoff with bin/task-new and pushes", async () => {
       (step, st) => steps.push(`${step}:${st}`));
     assert.deepEqual(r, { id: "demo/fix-login", pushed: true, push_error: null });
     assert.deepEqual(steps, ["write:running", "write:done", "push:running", "push:done"]);
-    const text = fs.readFileSync(path.join(root, "projects", "demo", "handoffs", "fix-login.md"), "utf8");
+    const text = fs.readFileSync(path.join(root, "projects", "demo", "goals", "fix-login.md"), "utf8");
     assert.match(text, /^# Fix login$/m);
     assert.match(text, /^Users land on the home page\.$/m);
     assert.match(text, /^ticket: ENG-1$/m);
@@ -451,7 +451,7 @@ test("parseContext splits saved messages by speaker and keeps blank lines inside
 
 test("readSessionRecord reads a version 1 record", () => {
   const rec = {
-    version: 1, session_id: "c1", agent: "codex", mode: "dispatched", task: "demo/fix",
+    version: 1, session_id: "c1", agent: "codex", mode: "dispatched", goal: "demo/fix",
     state: "needs-you", cwd: "/w", transcript_path: "/t.jsonl",
     started_at: "2026-01-01T00:00:00Z", last_activity: "2026-01-01T00:01:00Z",
     notification: "Approve?", turns: 4, turn_started: "2026-01-01T00:00:30Z",
@@ -606,7 +606,7 @@ test("codex parser records paths and action on a file change", () => {
 });
 
 const CHAT_TAIL = "When this chat starts work on a task, attach it with `acc chat attach <task>`."
-  + " Detach a finished one with `acc chat detach <task>`. For new work, create the task with `task-new <task>`,"
+  + " Detach a finished one with `acc chat detach <task>`. For new work, create the task with `goal-new <task>`,"
   + " and its worktree with `wt-new <repo> <task>` when you start to edit code, then attach the task.";
 
 test("chatPrompt with no tasks", () => {
@@ -620,12 +620,12 @@ test("chatPrompt with no tasks", () => {
 test("chatPrompt with two tasks", () => {
   assert.equal(chatPrompt({
     project: "demo", projectDir: "projects/demo",
-    tasks: [{ task: "demo/a", handoff: "projects/demo/handoffs/a.md" }, { task: "demo/b", handoff: "projects/demo/handoffs/b.md" }],
+    tasks: [{ task: "demo/a", handoff: "projects/demo/goals/a.md" }, { task: "demo/b", handoff: "projects/demo/goals/b.md" }],
   }), [
     "You work in the control-center project demo, in projects/demo.",
     "Attached tasks:",
-    "- demo/a: read projects/demo/handoffs/a.md first.",
-    "- demo/b: read projects/demo/handoffs/b.md first.",
+    "- demo/a: read projects/demo/goals/a.md first.",
+    "- demo/b: read projects/demo/goals/b.md first.",
     CHAT_TAIL,
   ].join("\n"));
 });
@@ -1132,15 +1132,15 @@ test("sessionNote lists attach and detach events", () => {
   const ev = (type: "attach" | "detach", task: string, by: string, handoff?: string) =>
     ({ type, task, by, at: "2026-12-15T10:01:00+00:00", ...(handoff ? { handoff } : {}) });
   const events = [
-    ev("attach", "demo/a", "user", "projects/demo/handoffs/a.md"),
+    ev("attach", "demo/a", "user", "projects/demo/goals/a.md"),
     ev("detach", "demo/b", "codex"),
-    ev("attach", "demo/c", "claude", "projects/demo/handoffs/c.md"),
+    ev("attach", "demo/c", "claude", "projects/demo/goals/c.md"),
   ];
   assert.equal(noteFor({}, self, [], events), [
     "Task changes since your last message:",
-    "- You attached demo/a. Handoff: projects/demo/handoffs/a.md",
+    "- You attached demo/a. Handoff: projects/demo/goals/a.md",
     "- Codex detached demo/b.",
-    "- Claude attached demo/c. Handoff: projects/demo/handoffs/c.md",
+    "- Claude attached demo/c. Handoff: projects/demo/goals/c.md",
     NOTE_TAIL,
   ].join("\n"));
   const other = viewFor(ID_B, "codex", "2026-12-15T10:05:00+00:00", { running: true });
@@ -1305,8 +1305,8 @@ function filesCenter() {
     fs.writeFileSync(path.join(root, rel), text);
   };
   w("projects/demo/PROJECT.md", "---\nslug: demo\n---\n");
-  w("projects/demo/handoffs/t1.md", "---\nstatus: active\nworktree: code/r/t1\n---\nBody\n");
-  w("projects/demo/handoffs/t2.md", "---\nstatus: active\nworktree: code/r/gone\n---\n");
+  w("projects/demo/goals/t1.md", "---\nstatus: active\nworktree: code/r/t1\n---\nBody\n");
+  w("projects/demo/goals/t2.md", "---\nstatus: active\nworktree: code/r/gone\n---\n");
   w("projects/demo/notes/old.md", "old");
   w("projects/demo/notes/new.md", "new");
   fs.utimesSync(path.join(root, "projects/demo/notes/old.md"), 1000, 1000);
@@ -1328,18 +1328,18 @@ function filesCenter() {
 test("resolveProjectPath refuses dot-dot, symlinks to another project, and writes into main", () => {
   const { root } = filesCenter();
   const ok = (rel: string, write: boolean) => resolveProjectPath(root, "demo", rel, write);
-  assert.equal(ok("projects/demo/handoffs/t1.md", false), path.join(root, "projects/demo/handoffs/t1.md"));
+  assert.equal(ok("projects/demo/goals/t1.md", false), path.join(root, "projects/demo/goals/t1.md"));
   assert.equal(ok("projects/demo/../other/secret.md", false), null);
   assert.equal(ok("projects/other/secret.md", false), null);
   assert.equal(ok("projects/demo/notes/link.md", false), null);
   assert.equal(ok("/etc/hosts", false), null);
-  assert.equal(ok("projects/demo/handoffs/none.md", false), null);
-  assert.equal(ok("projects/demo/handoffs", false), null, "a folder is not a file");
+  assert.equal(ok("projects/demo/goals/none.md", false), null);
+  assert.equal(ok("projects/demo/goals", false), null, "a folder is not a file");
   assert.ok(ok("projects/demo/code/r/main/f.md", false), "read of main is allowed");
   assert.equal(ok("projects/demo/code/r/main/f.md", true), null);
   assert.equal(ok("projects/demo/notes/tomain.md", true), null);
   assert.ok(ok("projects/demo/code/r/t1/README.md", true));
-  assert.equal(ok("projects/demo/handoffs", true), null, "a folder is not writable");
+  assert.equal(ok("projects/demo/goals", true), null, "a folder is not writable");
   assert.equal(resolveProjectPath(root, "../other", "projects/other/secret.md", false), null);
 });
 
@@ -1358,7 +1358,7 @@ test("recentFiles keeps the newest action per path, newest first, inside the pro
   const chat = createChat(root, "demo", "c");
   const d = "aaaaaaaa-0000-0000-0000-000000000001";
   createDispatch(root, { dispatch_id: d, agent: "claude", model: null, cwd: wt, session_id: null, created_at: "2026-12-15T09:00:00Z", chat_id: chat.chat_id });
-  const rel = path.join(root, "projects/demo/handoffs/t1.md");
+  const rel = path.join(root, "projects/demo/goals/t1.md");
   appendItems(root, d, [
     { type: "tool", name: "Read", summary: "r", at: "2026-12-15T09:01:00Z", paths: [rel], action: "read" },
     { type: "tool", name: "Edit", summary: "e", at: "2026-12-15T09:02:00Z", paths: ["README.md"], action: "edit" },
@@ -1367,7 +1367,7 @@ test("recentFiles keeps the newest action per path, newest first, inside the pro
     { type: "tool", name: "Bash", summary: "ls", at: "2026-12-15T09:05:00Z" },
   ]);
   assert.deepEqual(recentFiles(root, chat.chat_id), [
-    { path: "projects/demo/handoffs/t1.md", action: "edit", agent: "claude", at: "2026-12-15T09:03:00Z" },
+    { path: "projects/demo/goals/t1.md", action: "edit", agent: "claude", at: "2026-12-15T09:03:00Z" },
     { path: "projects/demo/code/r/t1/README.md", action: "edit", agent: "claude", at: "2026-12-15T09:02:00Z" },
   ]);
   assert.deepEqual(recentFiles(root, "00000000-0000-0000-0000-000000000000"), []);
@@ -1379,11 +1379,11 @@ test("projectDocs, searchFiles, and chatWorktrees follow the attached tasks", ()
     m.events.push({ type: "attach", task: "demo/t1", by: "user", at: "1" }, { type: "attach", task: "demo/t2", by: "user", at: "2" });
   });
   const docs = projectDocs(root, chat);
-  assert.deepEqual(docs.slice(0, 2), ["projects/demo/handoffs/t1.md", "projects/demo/handoffs/t2.md"]);
+  assert.deepEqual(docs.slice(0, 2), ["projects/demo/goals/t1.md", "projects/demo/goals/t2.md"]);
   assert.ok(docs.indexOf("projects/demo/notes/new.md") < docs.indexOf("projects/demo/notes/old.md"));
   assert.equal(docs.at(-1), "projects/demo/PROJECT.md");
   assert.deepEqual(searchFiles(root, chat, "WIDGET"), ["projects/demo/code/r/t1/src/Widget.vue"]);
-  assert.ok(searchFiles(root, chat, "t1").includes("projects/demo/handoffs/t1.md"));
+  assert.ok(searchFiles(root, chat, "t1").includes("projects/demo/goals/t1.md"));
   assert.equal(searchFiles(root, chat, "").length <= 50, true);
   fs.writeFileSync(path.join(root, "projects/demo/code/r/t1/src/Fresh.vue"), "new");
   assert.deepEqual(searchFiles(root, chat, "fresh"), ["projects/demo/code/r/t1/src/Fresh.vue"]);
@@ -1393,7 +1393,7 @@ test("projectDocs, searchFiles, and chatWorktrees follow the attached tasks", ()
 test("searchFiles within a worktree lists only its files, whatever the docs and other worktrees hold", () => {
   const { root } = filesCenter();
   for (let i = 0; i < 60; i++) fs.writeFileSync(path.join(root, `projects/demo/notes/n${i}.md`), "n");
-  fs.writeFileSync(path.join(root, "projects/demo/handoffs/t3.md"), "---\nstatus: active\nworktree: code/r/t3\n---\n");
+  fs.writeFileSync(path.join(root, "projects/demo/goals/t3.md"), "---\nstatus: active\nworktree: code/r/t3\n---\n");
   const wt3 = path.join(root, "projects/demo/code/r/t3");
   fs.mkdirSync(path.join(wt3, "lib"), { recursive: true });
   spawnSync("git", ["init", "-q"], { cwd: wt3 });
@@ -1486,11 +1486,11 @@ test("attached files: any type, kept under their name, named with the images at 
     assert.equal(fs.readFileSync(stored, "utf8"), "hello");
     assert.equal(uploadFile(dir, "files/../../etc/passwd"), null);
     assert.equal(uploadFile(dir, `files/${"0".repeat(64)}/x.txt`), null, "a name with no file");
-    const project = (rel: string) => (rel === "projects/p/handoffs/t.md" ? "/c/projects/p/handoffs/t.md" : null);
+    const project = (rel: string) => (rel === "projects/p/goals/t.md" ? "/c/projects/p/goals/t.md" : null);
     assert.equal(withAttachments(dir, "hi", [], [], project), "hi");
     assert.equal(withAttachments(dir, "see [File #2], [Image #1], [File #3]", [{ n: 1, name: img.name }],
-      [{ n: 3, path: "projects/p/handoffs/t.md" }, { n: 2, name: doc.name }], project),
-      `see [File #2], [Image #1], [File #3]\n\n[Image #1]: ${path.join(dir, img.name)}\n[File #2]: ${stored}\n[File #3]: /c/projects/p/handoffs/t.md`);
+      [{ n: 3, path: "projects/p/goals/t.md" }, { n: 2, name: doc.name }], project),
+      `see [File #2], [Image #1], [File #3]\n\n[Image #1]: ${path.join(dir, img.name)}\n[File #2]: ${stored}\n[File #3]: /c/projects/p/goals/t.md`);
     assert.throws(() => withAttachments(dir, "x", [], [{ n: 1, path: "projects/other/x.md" }], project), /no attached file/);
     assert.throws(() => withAttachments(dir, "x", [], [{ n: 0, name: doc.name }], project), /bad file number/);
   } finally {

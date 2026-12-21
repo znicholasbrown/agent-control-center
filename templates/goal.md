@@ -1,15 +1,15 @@
 ---
-task: {{TASK_SLUG}}
+goal: {{GOAL_SLUG}}
 project: {{PROJECT_SLUG}}
 status: active   # active | paused | done | abandoned
 updated: {{DATE}}
 ---
 
-# {{TASK_SLUG}}
+# {{GOAL_SLUG}}
 
 ## Goal
 
-<!-- What this task is trying to achieve. -->
+<!-- What this goal is trying to achieve. -->
 
 ## Current state
 

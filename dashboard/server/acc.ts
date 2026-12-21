@@ -111,7 +111,7 @@ export function resolveTask(root: string, target: string): ResolvedTask | string
   const m = TASK_RE.exec(target);
   if (!m) return `acc: '${target}' is not <project>/<task>`;
   const [, project, task] = m;
-  const rel = `projects/${project}/handoffs/${task}.md`;
+  const rel = `projects/${project}/goals/${task}.md`;
   const handoff = path.join(root, rel);
   if (!fs.existsSync(handoff)) return `acc: no handoff ${rel}`;
   const projectDir = path.join(root, "projects", project);
@@ -173,7 +173,7 @@ async function runMain(args: string[], root: string): Promise<number> {
     return 2;
   }
   const argv = harness.start(taskPrompt(project, task, handoff), model);
-  const env = { ACC_TASK: `${project}/${task}`, ACC_MODE: "interactive" };
+  const env = { ACC_GOAL: `${project}/${task}`, ACC_MODE: "interactive" };
   if (dry) {
     process.stdout.write(JSON.stringify({ cwd, argv, env }, null, 1) + "\n");
     return 0;
@@ -489,19 +489,19 @@ function firstPrompt(root: string, meta: DispatchMeta, chat: ChatMeta | null): s
 }
 
 /**
- * The environment of a harness turn. ACC_TASK is set only when the chat has exactly one task.
+ * The environment of a harness turn. ACC_GOAL is set only when the chat has exactly one task.
  * <root>/bin goes first on PATH: the session runs in projects/<slug>/, and its prompt names
  * `acc` and `wt-new` without a folder.
  */
 function turnEnv(root: string, meta: DispatchMeta, chat: ChatMeta | null): NodeJS.ProcessEnv {
   // The runner inherits the caller's environment, which may be another agent's turn.
-  const { ACC_TASK: _t, ACC_CHAT: _c, ACC_AGENT: _a, ...env } = process.env;
+  const { ACC_GOAL: _t, ACC_CHAT: _c, ACC_AGENT: _a, ...env } = process.env;
   const tasks = chat ? attachedTasks(chat).map((t) => t.task) : meta.task ? [meta.task] : [];
   return {
     ...env, PATH: [path.join(root, "bin"), env.PATH].filter(Boolean).join(path.delimiter),
     ACC_MODE: "dispatched", ACC_AGENT: meta.agent,
     ...(chat ? { ACC_CHAT: chat.chat_id } : {}),
-    ...(tasks.length === 1 ? { ACC_TASK: tasks[0] } : {}),
+    ...(tasks.length === 1 ? { ACC_GOAL: tasks[0] } : {}),
   };
 }
 
@@ -724,7 +724,7 @@ function actor(): string {
 
 const handoffPath = (root: string, task: string) => {
   const [project, slug] = task.split("/");
-  return path.join(root, "projects", project, "handoffs", `${slug}.md`);
+  return path.join(root, "projects", project, "goals", `${slug}.md`);
 };
 
 /** Attaching a paused task to a chat restarts it: set its status to active. Other statuses stay. */
@@ -989,7 +989,7 @@ export const COMMANDS: AccCommand[] = [
         process.stderr.write("usage: acc task new <task> [--project p] [--title t] [--goal g] [--ticket r]\n");
         return 2;
       }
-      return runScript(root, "bin/task-new", args.slice(1));
+      return runScript(root, "bin/goal-new", args.slice(1));
     },
   },
   { name: "sync", summary: "Pull or push the control-center docs: sync pull|push", run: script("bin/sync.sh") },

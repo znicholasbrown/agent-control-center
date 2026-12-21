@@ -11,7 +11,7 @@ C="$TMP/center"
 trap 'rm -rf "$TMP"' EXIT
 command -v jq >/dev/null 2>&1 || { echo "  SKIP    jq missing"; exit 0; }
 
-mkdir -p "$C/bin" "$C/projects/demo/handoffs" "$C/dashboard" "$C/.state/sessions"
+mkdir -p "$C/bin" "$C/projects/demo/goals" "$C/dashboard" "$C/.state/sessions"
 cp -R "$ROOT/bin/." "$C/bin/"
 cp -R "$ROOT/dashboard/server" "$C/dashboard/"
 echo "name=sandbox" >"$C/.control-center"
@@ -19,7 +19,7 @@ printf -- '---\nname: Demo\nslug: demo\nstatus: active\nrepos: []\n---\n' >"$C/p
 NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 jq -n --arg now "$NOW" --arg cwd "$C/projects/demo" '{
   version: 1, session_id: "abcdef1234567890", agent: "codex", mode: "interactive",
-  task: "demo/t1", state: "waiting", cwd: $cwd, transcript_path: null,
+  goal: "demo/t1", state: "waiting", cwd: $cwd, transcript_path: null,
   started_at: $now, last_activity: $now, notification: null, turns: 1,
   turn_started: null, first_prompt: "hi", last_prompt: "hi", last_message: null,
   title: null, compactions: 0, pid: null, pid_started: null, ended_at: null,
@@ -27,7 +27,7 @@ jq -n --arg now "$NOW" --arg cwd "$C/projects/demo" '{
   >"$C/.state/sessions/abcdef1234567890.json"
 jq -n --arg now "$NOW" --arg cwd "$C/projects/demo" '{
   version: 1, session_id: "ended00000000000", agent: "claude", mode: "interactive",
-  task: null, state: "idle", cwd: $cwd, transcript_path: null,
+  goal: null, state: "idle", cwd: $cwd, transcript_path: null,
   started_at: $now, last_activity: $now, notification: null, turns: 0,
   turn_started: null, first_prompt: null, last_prompt: null, last_message: null,
   title: null, compactions: 0, pid: null, pid_started: null, ended_at: $now,
@@ -60,10 +60,10 @@ check "acc wt alone exits 2" '[ $rc = 2 ]'
 check "acc wt alone prints usage" 'grep -q "usage: acc wt" <<<"$out"'
 
 # --- task ----------------------------------------------------------------------
-mkdir -p "$C/templates" && cp "$ROOT/templates/handoff.md" "$C/templates/"
+mkdir -p "$C/templates" && cp "$ROOT/templates/goal.md" "$C/templates/"
 out="$("$ACC" task new t-acc --project demo --title 'From acc' 2>&1)"; rc=$?
-check "acc task new exits 0 and prints the handoff" '[ $rc = 0 ] && [ "$out" = "$C/projects/demo/handoffs/t-acc.md" ]'
-check "acc task new passes the options" 'grep -qx "# From acc" "$C/projects/demo/handoffs/t-acc.md"'
+check "acc task new exits 0 and prints the handoff" '[ $rc = 0 ] && [ "$out" = "$C/projects/demo/goals/t-acc.md" ]'
+check "acc task new passes the options" 'grep -qx "# From acc" "$C/projects/demo/goals/t-acc.md"'
 out="$("$ACC" task 2>&1)"; rc=$?
 check "acc task alone exits 2" '[ $rc = 2 ]'
 check "acc task alone prints usage" 'grep -q "usage: acc task new" <<<"$out"'
@@ -103,7 +103,7 @@ for agent in claude codex; do
   echo "name=$(basename "$0")"
   for a in "$@"; do echo "arg=$a"; done
   echo "cwd=$(pwd -P)"
-  echo "task=${ACC_TASK-}"
+  echo "task=${ACC_GOAL-}"
   echo "mode=${ACC_MODE-}"
 } >"$STUB_OUT"
 [ -n "${STUB_SIGNAL-}" ] && { kill -"$STUB_SIGNAL" $PPID; kill -"$STUB_SIGNAL" $$; }
@@ -117,7 +117,7 @@ echo "\$1" >>"$TMP/sync.log"
 exit "\${SYNC_EXIT:-0}"
 STUB
 chmod +x "$C/bin/sync.sh"
-H1="$C/projects/demo/handoffs"
+H1="$C/projects/demo/goals"
 printf -- '---\nstatus: active\nworktree: code/repo/pushed-task\n---\nBody\n' >"$H1/pushed-task.md"
 printf -- '---\nstatus: active\n---\nBody\n' >"$H1/plain.md"
 printf -- '---\nstatus: active\nworktree: none\n---\nBody\n' >"$H1/none.md"
@@ -127,14 +127,14 @@ printf -- '---\nstatus: active\nworktree: ../other/code/x\n---\nBody\n' >"$H1/es
 export STUB_OUT="$TMP/stub.out"
 WT="$(cd "$C/projects/demo/code/repo/pushed-task" && pwd -P)"
 DEMO="$(cd "$C/projects/demo" && pwd -P)"
-prompt() { echo "Continue the control-center task demo/$1. Read $C/projects/demo/handoffs/$1.md first, then work from its Next steps."; }
+prompt() { echo "Continue the control-center task demo/$1. Read $C/projects/demo/goals/$1.md first, then work from its Next steps."; }
 runacc() { rm -f "$STUB_OUT" "$TMP/sync.log"; PATH="$STUBS:$PATH" "$ACC" run "$@" >"$TMP/run.out" 2>"$TMP/run.err"; rc=$?; }
 
 runacc demo/pushed-task
 check "acc run exits 0" '[ $rc = 0 ]'
 check "acc run starts claude in the worktree" 'grep -qx "cwd=$WT" "$STUB_OUT" && grep -qx "name=claude" "$STUB_OUT"'
 check "acc run passes the task prompt" '[ "$(grep "^arg=" "$STUB_OUT")" = "arg=$(prompt pushed-task)" ]'
-check "acc run sets ACC_TASK and ACC_MODE" 'grep -qx "task=demo/pushed-task" "$STUB_OUT" && grep -qx "mode=interactive" "$STUB_OUT"'
+check "acc run sets ACC_GOAL and ACC_MODE" 'grep -qx "task=demo/pushed-task" "$STUB_OUT" && grep -qx "mode=interactive" "$STUB_OUT"'
 check "acc run syncs pull then push" '[ "$(cat "$TMP/sync.log")" = "$(printf "pull\npush")" ]'
 
 runacc demo/plain
@@ -174,7 +174,7 @@ check "acc run prints one note for a failed push" '[ "$(grep -c "sync push faile
 
 runacc demo/nope
 check "acc run unknown task exits 2" '[ $rc = 2 ]'
-check "acc run unknown task message" '[ "$(cat "$TMP/run.err")" = "acc: no handoff projects/demo/handoffs/nope.md" ]'
+check "acc run unknown task message" '[ "$(cat "$TMP/run.err")" = "acc: no handoff projects/demo/goals/nope.md" ]'
 check "acc run unknown task does not sync" '[ ! -e "$TMP/sync.log" ]'
 runacc demo/plain --agent nope
 check "acc run unknown agent exits 2" '[ $rc = 2 ]'
@@ -193,7 +193,7 @@ check "acc run with a missing harness does not sync" '[ ! -e "$TMP/sync.log" ]'
 runacc demo/pushed-task --dry-run
 check "acc run --dry-run exits 0 and starts nothing" '[ $rc = 0 ] && [ ! -e "$STUB_OUT" ] && [ ! -e "$TMP/sync.log" ]'
 want="$(jq -nc --arg cwd "$C/projects/demo/code/repo/pushed-task" --arg p "$(prompt pushed-task)" \
-  '{cwd: $cwd, argv: ["claude", $p], env: {ACC_TASK: "demo/pushed-task", ACC_MODE: "interactive"}}')"
+  '{cwd: $cwd, argv: ["claude", $p], env: {ACC_GOAL: "demo/pushed-task", ACC_MODE: "interactive"}}')"
 check "acc run --dry-run prints cwd, argv, and env" '[ "$(jq -c . <"$TMP/run.out")" = "$want" ]'
 
 # --- global acc outside a center ------------------------------------------------

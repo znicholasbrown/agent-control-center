@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for bin/wt-new branch setup.
 # Builds a sandbox center with a local bare remote and checks that a
-# fresh task worktree gets a branch with NO upstream. With no upstream,
+# fresh goal worktree gets a branch with NO upstream. With no upstream,
 # a user's push.autoSetupRemote makes the first `git push` create the
 # same-name remote branch; an inherited origin/main upstream makes
 # `git push` fail under push.default=simple.
@@ -15,8 +15,8 @@ trap 'rm -rf "$TMP"' EXIT
 
 mkdir -p "$CENTER/bin" "$CENTER/templates" "$CENTER/projects/demo/code"
 cp "$ROOT/bin/wt-new" "$CENTER/bin/wt-new"
-cp "$ROOT/bin/task-new" "$CENTER/bin/task-new"
-cp "$ROOT/templates/handoff.md" "$CENTER/templates/handoff.md"
+cp "$ROOT/bin/goal-new" "$CENTER/bin/goal-new"
+cp "$ROOT/templates/goal.md" "$CENTER/templates/goal.md"
 : >"$CENTER/projects/demo/PROJECT.md"
 
 git init -q --bare -b main "$TMP/remote.git"
@@ -44,36 +44,36 @@ fi
 
 upstream="$(git -C "$WT" rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || true)"
 if [ -z "$upstream" ]; then
-  echo "  ok      fresh task branch has no upstream"
+  echo "  ok      fresh goal branch has no upstream"
 else
-  echo "  FAIL    fresh task branch has no upstream (got: $upstream)"
+  echo "  FAIL    fresh goal branch has no upstream (got: $upstream)"
   fail=1
 fi
 
 # --- template has no binding placeholders ---------------------------------
-if grep -qE '\{\{(REPO_NAME|BRANCH)\}\}' "$ROOT/templates/handoff.md"; then
+if grep -qE '\{\{(REPO_NAME|BRANCH)\}\}' "$ROOT/templates/goal.md"; then
   echo "  FAIL    template has no binding placeholders"
   fail=1
 else
   echo "  ok      template has no binding placeholders"
 fi
 
-# --- fresh handoff gets the binding ---------------------------------------
-H1="$CENTER/projects/demo/handoffs/task-x.md"
+# --- fresh goal file gets the binding ---------------------------------------
+H1="$CENTER/projects/demo/goals/task-x.md"
 if grep -q '^repo: repo$' "$H1" &&
    grep -q '^branch: task-x$' "$H1" &&
    grep -q '^worktree: code/repo/task-x$' "$H1"; then
-  echo "  ok      fresh handoff bound"
+  echo "  ok      fresh goal file bound"
 else
-  echo "  FAIL    fresh handoff bound"
+  echo "  FAIL    fresh goal file bound"
   fail=1
 fi
 
-# --- pre-existing unbound handoff gains binding, body preserved -----------
-H2="$CENTER/projects/demo/handoffs/task-y.md"
+# --- pre-existing unbound goal file gains binding, body preserved -----------
+H2="$CENTER/projects/demo/goals/task-y.md"
 cat >"$H2" <<'EOF'
 ---
-task: task-y
+goal: task-y
 project: demo
 status: active
 updated: 2026-01-01
@@ -89,17 +89,17 @@ body_after="$(awk '/^---$/{f++; next} f>=2' "$H2")"
 if grep -q '^worktree: code/repo/task-y$' "$H2" &&
    grep -q '^repo: repo$' "$H2" &&
    [ "$body_before" = "$body_after" ]; then
-  echo "  ok      unbound handoff gains binding, body preserved"
+  echo "  ok      unbound goal file gains binding, body preserved"
 else
-  echo "  FAIL    unbound handoff gains binding, body preserved"
+  echo "  FAIL    unbound goal file gains binding, body preserved"
   fail=1
 fi
 
-# --- legacy 'worktree: none' handoff is healed ----------------------------
-H3="$CENTER/projects/demo/handoffs/task-z.md"
+# --- legacy 'worktree: none' goal file is healed ----------------------------
+H3="$CENTER/projects/demo/goals/task-z.md"
 cat >"$H3" <<'EOF'
 ---
-task: task-z
+goal: task-z
 project: demo
 repo: repo
 branch: none
@@ -121,14 +121,14 @@ else
 fi
 
 # --- foreign binding is never clobbered -----------------------------------
-H4="$CENTER/projects/demo/handoffs/task-w.md"
+H4="$CENTER/projects/demo/goals/task-w.md"
 cat >"$H4" <<'EOF'
 ---
-task: task-w
+goal: task-w
 project: demo
 repo: repo
 branch: other-branch
-worktree: code/repo/other-task
+worktree: code/repo/other-goal
 status: active
 updated: 2026-01-01
 ---
@@ -145,7 +145,7 @@ else
   fail=1
 fi
 
-# --- a slug task-new refuses creates nothing ---------------------------------
+# --- a slug goal-new refuses creates nothing ---------------------------------
 if ! "$CENTER/bin/wt-new" repo _bad --project demo >/dev/null 2>&1 &&
    [ ! -e "$CENTER/projects/demo/code/repo/_bad" ] &&
    ! git -C "$CENTER/projects/demo/code/repo/main" show-ref --verify --quiet refs/heads/_bad; then

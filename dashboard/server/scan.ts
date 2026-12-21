@@ -902,7 +902,7 @@ export class Center {
       const { wt, project } = where(s.cwd);
       const id = s.session_id;
       return {
-        id, agent: s.agent, mode: dv ? "dispatched" : s.mode, task: s.task,
+        id, agent: s.agent, mode: dv ? "dispatched" : s.mode, task: s.goal,
         state, cwd: s.cwd, project,
         worktree_id: wt ? wt.id : null,
         started_at: s.started_at, last_activity: iso(last), ended_at: s.ended_at,
@@ -975,7 +975,7 @@ export class Center {
     const workspaces = new Set(projects.map((p) => linearWorkspace(p.tracker)).filter(Boolean));
     const fallbackLinear = workspaces.size === 1 ? [...workspaces][0] : null;
     for (const pr of projects) {
-      for (const f of globSuffix(path.join(pr.dir, "handoffs"), ".md")) {
+      for (const f of globSuffix(path.join(pr.dir, "goals"), ".md")) {
         let text: string;
         try {
           text = readText(f);
@@ -1014,7 +1014,7 @@ export class Center {
           worktree_key: wtKey, worktree_id: wt ? wt.id : null,
           updated: get(fm, "updated"), last_activity: iso(last),
           sessions: ss.map((s) => s.id),
-          handoff_path: f, handoff_rel: `projects/${pr.slug}/handoffs/${path.basename(f)}`,
+          handoff_path: f, handoff_rel: `projects/${pr.slug}/goals/${path.basename(f)}`,
         };
         [t.bucket, t.reasons] = this.classify(t, pr, wt, ss);
         out.push(t);

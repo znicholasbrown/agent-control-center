@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# status — one view of every task, worktree, session, and release.
+# status — one view of every goal, worktree, session, and release.
 #
 # Usage: status [--project <slug>] [--json] [--no-network] [--archived]
-#   Same as `acc status`. Classifies every task as in flight, paused,
+#   Same as `acc status`. Classifies every goal as in flight, paused,
 #   dangling, or archived, and every worktree by how far its work has
 #   gone. --no-network skips git fetch and GitHub. Read-only.
 #   For the same data in a browser, run bin/dashboard.

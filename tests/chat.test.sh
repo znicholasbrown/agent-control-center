@@ -12,7 +12,7 @@ C="$TMP/center"
 trap '[ -n "${KEEP-}" ] || rm -rf "$TMP"' EXIT
 command -v jq >/dev/null 2>&1 || { echo "  SKIP    jq missing"; exit 0; }
 
-mkdir -p "$C/bin" "$C/projects/demo/handoffs" "$C/projects/other/handoffs" "$C/dashboard" "$C/.state/sessions"
+mkdir -p "$C/bin" "$C/projects/demo/goals" "$C/projects/other/goals" "$C/dashboard" "$C/.state/sessions"
 cp -R "$ROOT/bin/." "$C/bin/"
 cp -R "$ROOT/dashboard/server" "$C/dashboard/"
 echo "name=sandbox" >"$C/.control-center"
@@ -20,9 +20,9 @@ for p in demo other; do
   printf -- '---\nname: %s\nslug: %s\nstatus: active\nrepos: []\n---\n' "$p" "$p" >"$C/projects/$p/PROJECT.md"
 done
 for t in t1 t2 t3; do
-  printf -- '---\nstatus: active\n---\nBody\n' >"$C/projects/demo/handoffs/$t.md"
+  printf -- '---\nstatus: active\n---\nBody\n' >"$C/projects/demo/goals/$t.md"
 done
-printf -- '---\nstatus: active\n---\nBody\n' >"$C/projects/other/handoffs/x.md"
+printf -- '---\nstatus: active\n---\nBody\n' >"$C/projects/other/goals/x.md"
 
 ACC="$C/bin/acc"
 FIX="$ROOT/tests/fixtures/dispatch"
@@ -36,7 +36,7 @@ for agent in claude codex; do
 # An unset variable logs as __unset__, so that unset and empty differ.
 argv="\$(printf '%s\\0' "\$@" | jq -Rsc 'split("\\u0000")[:-1]')"
 jq -nc --arg name "$agent" --arg cwd "\$(pwd -P)" --arg mode "\${ACC_MODE-__unset__}" \\
-  --arg task "\${ACC_TASK-__unset__}" --arg chat "\${ACC_CHAT-__unset__}" --arg agent "\${ACC_AGENT-__unset__}" \\
+  --arg task "\${ACC_GOAL-__unset__}" --arg chat "\${ACC_CHAT-__unset__}" --arg agent "\${ACC_AGENT-__unset__}" \\
   --arg path0 "\${PATH%%:*}" --argjson argv "\$argv" \\
   '{name: \$name, argv: \$argv, cwd: \$cwd, mode: \$mode, task: \$task, chat: \$chat, agent: \$agent, path0: \$path0}' >>"\$STUB_LOG"
 case "$agent \$*" in
@@ -67,15 +67,15 @@ trusted_hash = "sha256:bbb"
 TOML
 export HOME="$H"
 export PATH="$STUBS:$PATH"
-unset ACC_CHAT ACC_AGENT ACC_TASK
+unset ACC_CHAT ACC_AGENT ACC_GOAL
 
 DEMO="$(cd "$C/projects/demo" && pwd -P)"
 CD="$C/.state/chat"
 DD="$C/.state/dispatch"
-ATTACH_HELP='When this chat starts work on a task, attach it with `acc chat attach <task>`. Detach a finished one with `acc chat detach <task>`. For new work, create the task with `task-new <task>`, and its worktree with `wt-new <repo> <task>` when you start to edit code, then attach the task.'
+ATTACH_HELP='When this chat starts work on a task, attach it with `acc chat attach <task>`. Detach a finished one with `acc chat detach <task>`. For new work, create the task with `goal-new <task>`, and its worktree with `wt-new <repo> <task>` when you start to edit code, then attach the task.'
 chat_prompt() {
   printf 'You work in the control-center project demo, in %s.\nAttached tasks:\n' "$C/projects/demo"
-  for t in "$@"; do printf -- '- demo/%s: read %s first.\n' "$t" "$C/projects/demo/handoffs/$t.md"; done
+  for t in "$@"; do printf -- '- demo/%s: read %s first.\n' "$t" "$C/projects/demo/goals/$t.md"; done
   printf '%s' "$ATTACH_HELP"
 }
 
@@ -124,7 +124,7 @@ check "the dispatch cwd is the project folder" '[ "$(jq -r .cwd "$DD/$cl/meta.js
 check "the stub runs in projects/demo" '[ "$(jq -r .cwd "$STUB_LOG")" = "$DEMO" ]'
 check "env: ACC_MODE, ACC_CHAT, ACC_AGENT" '[ "$(jq -r "[.mode, .chat, .agent] | join(\",\")" "$STUB_LOG")" = "dispatched,$chat,claude" ]'
 check "env: PATH starts with the center's bin, so acc and wt-new run" '[ "$(jq -r .path0 "$STUB_LOG")" = "$C/bin" ]'
-check "env: ACC_TASK is the one attached task" '[ "$(jq -r .task "$STUB_LOG")" = demo/t1 ]'
+check "env: ACC_GOAL is the one attached task" '[ "$(jq -r .task "$STUB_LOG")" = demo/t1 ]'
 want="$(chat_prompt t1)"$'\n\nFix the login page\nand the tests'
 check "the first prompt is the chat prompt, then the message" '[ "$(jq -r ".argv[-1]" "$STUB_LOG")" = "$want" ]'
 check "the title becomes the first message line" '[ "$(jq -r .title "$CD/$chat/meta.json")" = "Fix the login page" ]'
@@ -168,8 +168,8 @@ reset
 run chat send "$chat" --agent codex --wait -- four
 note="$(last_user "$cx" note)"
 check "the next Codex note has the attach line" \
-  'grep -qxF -- "- Claude attached demo/t2. Handoff: $C/projects/demo/handoffs/t2.md" <<<"$note"'
-check "env: ACC_TASK is unset with two tasks" '[ "$(jq -r .task "$STUB_LOG")" = __unset__ ]'
+  'grep -qxF -- "- Claude attached demo/t2. Handoff: $C/projects/demo/goals/t2.md" <<<"$note"'
+check "env: ACC_GOAL is unset with two tasks" '[ "$(jq -r .task "$STUB_LOG")" = __unset__ ]'
 check "env: ACC_AGENT is codex" '[ "$(jq -r .agent "$STUB_LOG")" = codex ]'
 
 run chat detach "$chat" demo/t2
@@ -180,30 +180,30 @@ run chat detach "$chat" t2
 check "detach of a detached task exits 0 and changes nothing" '[ $rc = 0 ] && [ "$(jq ".events | length" "$CD/$chat/meta.json")" = "$n" ]'
 reset
 run chat send "$chat" --agent codex --wait -- five
-check "env: ACC_TASK is set again with one task" '[ "$(jq -r .task "$STUB_LOG")" = demo/t1 ]'
+check "env: ACC_GOAL is set again with one task" '[ "$(jq -r .task "$STUB_LOG")" = demo/t1 ]'
 check "the next Codex note has the detach line" 'grep -qxF -- "- You detached demo/t2." <<<"$(last_user "$cx" note)"'
 
 # --- attaching a paused task makes it active --------------------------------------------------
-for t in p1 p2 p3; do printf -- '---\nstatus: paused\nupdated: 2026-01-01\n---\nBody\n' >"$C/projects/demo/handoffs/$t.md"; done
-printf -- '---\nstatus: done\n---\nBody\n' >"$C/projects/demo/handoffs/d1.md"
-status_of() { sed -n 's/^status: *//p' "$C/projects/demo/handoffs/$1.md"; }
+for t in p1 p2 p3; do printf -- '---\nstatus: paused\nupdated: 2026-01-01\n---\nBody\n' >"$C/projects/demo/goals/$t.md"; done
+printf -- '---\nstatus: done\n---\nBody\n' >"$C/projects/demo/goals/d1.md"
+status_of() { sed -n 's/^status: *//p' "$C/projects/demo/goals/$1.md"; }
 run chat attach "$chat" p1
 check "attach of a paused task sets it active" '[ $rc = 0 ] && [ "$(status_of p1)" = active ]'
-check "attach of a paused task updates its date" 'grep -qx "updated: $(date +%F)" "$C/projects/demo/handoffs/p1.md"'
+check "attach of a paused task updates its date" 'grep -qx "updated: $(date +%F)" "$C/projects/demo/goals/p1.md"'
 run chat new demo --task p2
 check "chat new with a paused task sets it active" '[ $rc = 0 ] && [ "$(status_of p2)" = active ]'
 run chat rm "$out"
 run chat attach "$chat" d1
 check "attach of a done task leaves its status" '[ $rc = 0 ] && [ "$(status_of d1)" = done ]'
-sum="$(cksum <"$C/projects/demo/handoffs/t1.md")"
+sum="$(cksum <"$C/projects/demo/goals/t1.md")"
 run chat attach "$chat" t3
-check "attach of an active task leaves its handoff unchanged" '[ $rc = 0 ] && [ "$(cksum <"$C/projects/demo/handoffs/t1.md")" = "$sum" ]'
+check "attach of an active task leaves its handoff unchanged" '[ $rc = 0 ] && [ "$(cksum <"$C/projects/demo/goals/t1.md")" = "$sum" ]'
 run chat attach "$chat" p3
 run chat detach "$chat" p3
-printf -- '---\nstatus: paused\n---\nBody\n' >"$C/projects/demo/handoffs/p3.md"
+printf -- '---\nstatus: paused\n---\nBody\n' >"$C/projects/demo/goals/p3.md"
 run chat attach "$chat" p3
 check "re-attach after a detach sets a paused task active again" '[ "$(status_of p3)" = active ]'
-printf -- '---\nstatus: paused\n---\nBody\n' >"$C/projects/demo/handoffs/p3.md"
+printf -- '---\nstatus: paused\n---\nBody\n' >"$C/projects/demo/goals/p3.md"
 run chat attach "$chat" p3
 check "attach of an already attached task changes nothing" '[ $rc = 0 ] && [ "$(status_of p3)" = paused ]'
 for t in p1 d1 t3 p3; do run chat detach "$chat" "$t"; done
@@ -242,7 +242,7 @@ check "a second send joins the queue" '[ $rc = 0 ] && [ "$(wc -l <"$DD/$busy/que
 check "the queued messages run as one next turn, with the newest model" \
   '[ "$(jq -sc "[.[] | select(.type == \"user\") | [.text, .model]]" "$DD/$busy/turns.jsonl")" = "[[\"one\",null],[\"again\\n\\nthird\",\"opus\"]]" ]'
 check "the queue is empty after it ran" '[ ! -e "$DD/$busy/queue.jsonl" ] && [ ! -e "$DD/$busy/turn.lock" ]'
-check "env: ACC_TASK is unset for a chat with two tasks" '[ "$(tail -1 "$STUB_LOG" | jq -r .task)" = __unset__ ]'
+check "env: ACC_GOAL is unset for a chat with two tasks" '[ "$(tail -1 "$STUB_LOG" | jq -r .task)" = __unset__ ]'
 STUB_SLEEP=3 run chat send "$two" --agent claude -- four
 run chat send "$two" --agent claude -- five
 run dispatch --stop "$busy"
@@ -284,7 +284,7 @@ check "acc chat migrates an old dispatch into a one-task chat" \
 reset
 run dispatch --id "$old" --wait -- go
 check "a migrated dispatch keeps its first prompt: the task prompt" \
-  '[ $rc = 0 ] && [ "$(jq -r ".argv[-1]" "$STUB_LOG")" = "Continue the control-center task demo/t1. Read $C/projects/demo/handoffs/t1.md first, then work from its Next steps."$'"'"'\n\ngo'"'"' ]'
+  '[ $rc = 0 ] && [ "$(jq -r ".argv[-1]" "$STUB_LOG")" = "Continue the control-center task demo/t1. Read $C/projects/demo/goals/t1.md first, then work from its Next steps."$'"'"'\n\ngo'"'"' ]'
 
 
 # --- chat rm ----------------------------------------------------------------------------------
@@ -304,7 +304,7 @@ gx="$out"
 gsids="$(jq -nc --arg a "$(jq -r .session_id "$DD/$gd/meta.json")" --arg b "$(jq -r .session_id "$DD/$gx/meta.json")" '[$a, $b] | sort')"
 now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 for sid in $(jq -r '.[]' <<<"$gsids"); do
-  printf '{"version":1,"session_id":"%s","agent":"claude","mode":"dispatched","task":null,"state":"ended","cwd":"%s","last_activity":"%s","started_at":"%s","ended_at":"%s","pid":null}\n' \
+  printf '{"version":1,"session_id":"%s","agent":"claude","mode":"dispatched","goal":null,"state":"ended","cwd":"%s","last_activity":"%s","started_at":"%s","ended_at":"%s","pid":null}\n' \
     "$sid" "$C/projects/demo" "$now" "$now" "$now" >"$C/.state/sessions/$sid.json"
 done
 # Rows of these sessions that belong to this chat or to no dispatch. (Every Codex
