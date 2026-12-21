@@ -24,6 +24,8 @@ import { chatPrompt, HARNESSES } from "../dashboard/server/harness.ts";
 import { Center } from "../dashboard/server/scan.ts";
 import { readSessionRecord } from "../dashboard/server/session-record.ts";
 import { sessionNote } from "../dashboard/server/session-note.ts";
+import { parseTranscript, withTerminalTurns } from "../dashboard/server/chat-transcript.ts";
+import { chatTerminal, takeOver } from "../dashboard/server/terminal.ts";
 import {
   firstLine, goalWorktrees, iso, normalizeStatus, parseFrontmatter, parseTime, pySplitLines, pyStrip, section,
 } from "../dashboard/server/util.ts";
@@ -1663,4 +1665,177 @@ test("chat find: words in a chat's messages, with an excerpt of the newest match
 test("chat find: the excerpt drops Markdown bold and code marks", async () => {
   const { excerpt } = await import("../dashboard/server/chat-find.ts");
   assert.equal(excerpt("**PR:** run `acc chat ls`", 0, 2), "PR: run acc chat ls");
+});
+
+// ---- terminal sessions ----
+
+test("parseTranscript reads Claude messages and tools, not injected text, sidechains, or meta lines", () => {
+  const lines = [
+    { type: "user", timestamp: "2026-12-20T10:00:00.400Z", message: { role: "user", content: "Fix the header" } },
+    { type: "user", timestamp: "2026-12-20T10:00:00.500Z", message: { content: "<command-name>/clear</command-name>" } },
+    { type: "user", timestamp: "2026-12-20T10:00:00.600Z", isMeta: true, message: { content: "meta" } },
+    { type: "assistant", timestamp: "2026-12-20T10:00:01Z", message: { content: [
+      { type: "thinking", thinking: "x" },
+      { type: "tool_use", name: "Edit", input: { file_path: "/a/b.ts" } },
+      { type: "text", text: "Done." },
+    ] } },
+    { type: "assistant", timestamp: "2026-12-20T10:00:02Z", isSidechain: true, message: { content: [{ type: "text", text: "sub" }] } },
+    { type: "user", timestamp: "2026-12-20T10:00:03Z", message: { content: [{ type: "tool_result", content: "ok" }] } },
+    { type: "queue-operation", timestamp: "2026-12-20T10:00:04Z" },
+  ].map((l) => JSON.stringify(l)).join("\n") + "\nnot json\n";
+  assert.deepEqual(parseTranscript("claude", lines), [
+    { type: "user", text: "Fix the header", from: "terminal", at: "2026-12-20T10:00:00Z" },
+    { type: "tool", name: "Edit", summary: "/a/b.ts", paths: ["/a/b.ts"], action: "edit", at: "2026-12-20T10:00:01Z" },
+    { type: "agent", text: "Done.", at: "2026-12-20T10:00:01Z" },
+  ]);
+});
+
+test("parseTranscript reads a Codex session file: user and assistant messages and tool calls", () => {
+  const item = (timestamp: string, payload: object) => JSON.stringify({ timestamp, type: "response_item", payload });
+  const text = [
+    JSON.stringify({ timestamp: "2026-12-20T10:00:00Z", type: "session_meta", payload: { id: "t" } }),
+    item("2026-12-20T10:00:00Z", { type: "message", role: "developer", content: [{ type: "input_text", text: "rules" }] }),
+    item("2026-12-20T10:00:01Z", { type: "message", role: "user", content: [
+      { type: "input_text", text: "# AGENTS.md instructions for /x" }, { type: "input_text", text: "<environment_context>x" }] }),
+    item("2026-12-20T10:00:02Z", { type: "message", role: "user", content: [{ type: "input_text", text: "Run the tests" }] }),
+    item("2026-12-20T10:00:03Z", { type: "function_call", name: "shell", arguments: '{"command":"npm test"}' }),
+    item("2026-12-20T10:00:04Z", { type: "custom_tool_call", name: "exec", input: "ls -la" }),
+    item("2026-12-20T10:00:05Z", { type: "message", role: "assistant", content: [{ type: "output_text", text: "All pass." }] }),
+  ].join("\n");
+  assert.deepEqual(parseTranscript("codex", text), [
+    { type: "user", text: "Run the tests", from: "terminal", at: "2026-12-20T10:00:02Z" },
+    { type: "tool", name: "shell", summary: "npm test", at: "2026-12-20T10:00:03Z" },
+    { type: "tool", name: "exec", summary: "ls -la", at: "2026-12-20T10:00:04Z" },
+    { type: "agent", text: "All pass.", at: "2026-12-20T10:00:05Z" },
+  ]);
+});
+
+test("withTerminalTurns puts in the terminal's turns at their time and drops the chat's own turns", () => {
+  const u = (text: string, at: string, from?: "terminal"): ChatItem => ({ type: "user", text, at, ...(from ? { from } : {}) });
+  const a = (text: string, at: string): ChatItem => ({ type: "agent", text, at });
+  const end = (at: string): ChatItem => ({ type: "turn_end", at, ok: true, exit_code: 0, tokens: null });
+  const own = [u("chat 1", "2026-12-20T11:00:00Z"), a("reply 1", "2026-12-20T11:00:09Z"), end("2026-12-20T11:00:10Z"),
+    u("chat 2", "2026-12-20T13:00:00Z")]; // running: no end yet
+  const transcript = [
+    u("before", "2026-12-20T10:00:00Z", "terminal"), a("ok before", "2026-12-20T10:00:05Z"),
+    u("chat 1", "2026-12-20T11:00:01Z", "terminal"), a("reply 1", "2026-12-20T11:00:09Z"), a("late", "2026-12-20T11:00:11Z"),
+    u("between", "2026-12-20T12:00:00Z", "terminal"),
+    u("chat 2", "2026-12-20T13:00:01Z", "terminal"),
+  ];
+  const texts = withTerminalTurns(own, transcript).map((i) => (i.type === "user" || i.type === "agent" ? i.text : i.type));
+  assert.deepEqual(texts, ["before", "ok before", "turn_end", "chat 1", "reply 1", "turn_end", "between", "turn_end", "chat 2"]);
+  assert.equal(withTerminalTurns(own, []), own);
+});
+
+/** A process that is not a child of this test: a shell starts it in the background and exits. */
+function orphanSleep(ignoreTerm = false): number {
+  const body = ignoreTerm ? "trap '' TERM; exec sleep 60" : "exec sleep 60";
+  const r = spawnSync("sh", ["-c", `(${body}) </dev/null >/dev/null 2>&1 & echo $!`], { encoding: "utf8" });
+  return Number(r.stdout.trim());
+}
+
+function terminalRecord(root: string, sid: string, pid: number, over: Record<string, unknown> = {}) {
+  fs.mkdirSync(path.join(root, ".state", "sessions"), { recursive: true });
+  fs.writeFileSync(path.join(root, ".state", "sessions", `${sid}.json`), JSON.stringify({
+    version: 1, session_id: sid, agent: "claude", mode: "interactive", state: "waiting", cwd: "/x",
+    pid, pid_started: processStart(pid), ended_at: null, resume_command: `cd /x && claude --resume ${sid}`, ...over,
+  }));
+}
+
+const isAlive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const tmpStore = () => {
+  fs.mkdirSync(path.join(ROOT, ".tmp"), { recursive: true });
+  return fs.mkdtempSync(path.join(ROOT, ".tmp", "takeover-"));
+};
+
+test("takeOver stops the terminal process of the chat's session and waits for it to exit", async () => {
+  const root = tmpStore();
+  const pid = orphanSleep();
+  try {
+    const chat = createChat(root, "p", "T");
+    createDispatch(root, { ...metaFor(ID_A), chat_id: chat.chat_id, session_id: "sess-1" });
+    terminalRecord(root, "sess-1", pid);
+    assert.equal(chatTerminal(root, chat.chat_id)?.record.pid, pid);
+    const r = await takeOver(root, chat.chat_id, 5000, 50);
+    assert.deepEqual(r, { ok: true, pid });
+    assert.equal(isAlive(pid), false);
+    assert.equal(chatTerminal(root, chat.chat_id), null);
+    assert.equal((await takeOver(root, chat.chat_id, 500, 50)).ok, false);
+  } finally {
+    try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("takeOver reports a process that does not exit and signals no pid it cannot prove", async () => {
+  const root = tmpStore();
+  const stubborn = orphanSleep(true);
+  const other = orphanSleep();
+  const child = spawn("sleep", ["60"], { stdio: "ignore" });
+  try {
+    await new Promise((r) => setTimeout(r, 200)); // the stubborn shell sets its trap before the signal
+    const chat = createChat(root, "p", "T");
+    createDispatch(root, { ...metaFor(ID_A), chat_id: chat.chat_id, session_id: "sess-1" });
+    terminalRecord(root, "sess-1", stubborn);
+    const r = await takeOver(root, chat.chat_id, 400, 50);
+    assert.equal(r.ok, false);
+    assert.match((r as { error: string }).error, /did not stop within 0 seconds/);
+    assert.equal(isAlive(stubborn), true);
+    // A reused pid: the start time differs, so it is not the session's process.
+    terminalRecord(root, "sess-1", other, { pid_started: "Mon Jan  1 00:00:00 2001" });
+    assert.equal((await takeOver(root, chat.chat_id, 400, 50)).ok, false);
+    // No start time: nothing proves it is the same process.
+    terminalRecord(root, "sess-1", other, { pid_started: null });
+    assert.equal((await takeOver(root, chat.chat_id, 400, 50)).ok, false);
+    // A dispatched or ended record is not a terminal.
+    terminalRecord(root, "sess-1", other, { mode: "dispatched" });
+    assert.equal((await takeOver(root, chat.chat_id, 400, 50)).ok, false);
+    terminalRecord(root, "sess-1", other, { ended_at: "2026-12-20T10:00:00Z" });
+    assert.equal((await takeOver(root, chat.chat_id, 400, 50)).ok, false);
+    assert.equal(isAlive(other), true);
+    // A process this server started.
+    terminalRecord(root, "sess-1", child.pid!);
+    assert.equal((await takeOver(root, chat.chat_id, 400, 50)).ok, false);
+    assert.equal(isAlive(child.pid!), true);
+    // Another chat's terminal is not this chat's.
+    const chat2 = createChat(root, "p", "U");
+    terminalRecord(root, "sess-1", other);
+    assert.equal((await takeOver(root, chat2.chat_id, 400, 50)).ok, false);
+    assert.equal(isAlive(other), true);
+  } finally {
+    for (const p of [stubborn, other, child.pid!]) try { process.kill(p, "SIGKILL"); } catch { /* gone */ }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a scan shows a chat whose session runs in a terminal as terminal, with the resume command", async () => {
+  const root = tmpStore();
+  const pid = orphanSleep();
+  try {
+    const chat = createChat(root, "p", "T");
+    createDispatch(root, { ...metaFor(ID_A), chat_id: chat.chat_id, session_id: ID_A, cwd: "/x y", created_at: new Date().toISOString() });
+    const c = new Center(root);
+    // No record: the resume command is made from the dispatch.
+    const before = c.chats(await c.sessions([], []))[0];
+    assert.equal(before.state, "waiting");
+    assert.equal(before.terminal, null);
+    assert.equal(before.resume, `cd '/x y' && claude --resume ${ID_A}`);
+    terminalRecord(root, ID_A, pid);
+    const rows = await c.sessions([], []);
+    const row = rows.find((r) => r.id === ID_A)!;
+    assert.deepEqual([row.mode, row.state, row.terminal], ["interactive", "waiting", { pid }]);
+    const now = c.chats(rows)[0];
+    assert.equal(now.state, "terminal");
+    assert.deepEqual(now.terminal, { session_id: ID_A, agent: "claude", pid, resume: `cd /x && claude --resume ${ID_A}` });
+    assert.equal(now.resume, `cd /x && claude --resume ${ID_A}`);
+    // The process is gone: the chat continues the session.
+    process.kill(pid, "SIGKILL");
+    await new Promise((r) => setTimeout(r, 200));
+    const after = await c.sessions([], []);
+    assert.equal(after.find((r) => r.id === ID_A)!.mode, "dispatched");
+    assert.equal(c.chats(after)[0].state, "waiting");
+  } finally {
+    try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

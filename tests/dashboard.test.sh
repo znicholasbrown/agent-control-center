@@ -159,6 +159,7 @@ case "$1 $2" in
     echo "$D"; exit 0 ;;
   "chat attach") [ "$4" = "p/bad" ] && { echo "acc: no such goal: p/bad" >&2; exit 2; }; exit 0 ;;
   "chat detach"|"chat rename"|"chat archive"|"chat unarchive") exit 0 ;;
+  "chat adopt") [ "$3" = "nope" ] && { echo "acc: no session nope" >&2; exit 2; }; echo "$CID"; exit 0 ;;
   "chat rm") [ "$3" = "dddddddd-0000-0000-0000-0000000000bb" ] && { echo "acc: a turn is running in this chat; stop it first" >&2; exit 2; }; exit 0 ;;
 esac
 case " $* " in
@@ -270,6 +271,16 @@ code="$(post "$TOKEN" /api/chat/delete '{"id":"dddddddd-0000-0000-0000-000000000
 check "chat delete: a running turn is 409" "$code" 409
 check "chat delete: the CLI line"  "$(jq -r .error "$TMP/resp")" "acc: a turn is running in this chat; stop it first"
 check "chat delete: bad id is 400" "$(post "$TOKEN" /api/chat/delete '{"id":"--x"}')" 400
+# terminal sessions: adopt runs the CLI; take over without a terminal session changes nothing
+code="$(post "$TOKEN" /api/chat/adopt '{"session":"sess-1"}')"
+check "chat adopt answers 200 with the chat id" "$code:$(jq -r .id "$TMP/resp")" "200:$CID"
+check "chat adopt args"            "$(tail -1 "$C/acc.args")" "chat adopt sess-1"
+check "chat adopt: unknown session is 400" "$(post "$TOKEN" /api/chat/adopt '{"session":"nope"}')" 400
+check "chat adopt: bad session id is 400" "$(post "$TOKEN" /api/chat/adopt '{"session":"-x"}')" 400
+code="$(post "$TOKEN" /api/chat/takeover '{"id":"'"$CID"'"}')"
+check "chat takeover: no terminal session is 409" "$code:$(jq -r .error "$TMP/resp")" "409:The session does not run in a terminal"
+check "chat takeover: bad id is 400" "$(post "$TOKEN" /api/chat/takeover '{"id":"--x"}')" 400
+check "chat takeover: unknown chat is 404" "$(post "$TOKEN" /api/chat/takeover '{"id":"dddddddd-0000-0000-0000-0000000000ff"}')" 404
 # files API: read, search, and save inside the chat's project
 mkdir -p "$C/projects/p/goals" "$C/projects/p/notes" "$C/projects/p/code/r/main" "$C/projects/q"
 printf -- '---\nstatus: active\n---\nBody\n' >"$C/projects/p/goals/t.md"

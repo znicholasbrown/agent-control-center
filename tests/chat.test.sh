@@ -402,4 +402,38 @@ wait "$race"; rc=$?
 check "a send to a chat deleted while it waits exits 2 with the no-chat line" \
   '[ $rc = 2 ] && [ "$(cat "$TMP/race.err")" = "acc: no chat $racing" ]'
 
+# --- terminal sessions: adopt a session, and no send while a terminal holds it ----------------
+tsid="33333333-3333-4333-8333-333333333333"
+cat >"$TMP/transcript.jsonl" <<'JSONL'
+{"type":"user","timestamp":"2026-12-20T10:00:00.100Z","message":{"role":"user","content":"Fix the header"}}
+{"type":"assistant","timestamp":"2026-12-20T10:00:05.000Z","message":{"content":[{"type":"text","text":"Done."}]}}
+JSONL
+# A fake terminal session: a sleep stands in for the agent process. No real agent runs.
+sleep 300 </dev/null >/dev/null 2>&1 &
+live=$!
+started="$(ps -o lstart= -p "$live" | sed 's/[[:space:]]*$//')"
+jq -n --arg sid "$tsid" --arg cwd "$C/projects/demo" --argjson pid "$live" --arg st "$started" --arg tp "$TMP/transcript.jsonl" \
+  '{version: 1, session_id: $sid, agent: "claude", mode: "interactive", goal: "demo/t1", state: "waiting", cwd: $cwd,
+    transcript_path: $tp, title: "Fix the header", pid: $pid, pid_started: $st, ended_at: null}' >"$C/.state/sessions/$tsid.json"
+run chat adopt "$tsid"
+ad="$out"
+check "adopt exits 0 and prints a chat id" '[ $rc = 0 ] && [[ "$ad" =~ ^[0-9a-f-]{36}$ ]]'
+check "adopt: the chat is in the session's project, titled from it, with its goal" \
+  '[ "$(jq -c "[.project, .title, [.events[] | [.type, .goal]]]" "$CD/$ad/meta.json")" = "[\"demo\",\"Fix the header\",[[\"attach\",\"demo/t1\"]]]" ]'
+adm="$(grep -l "\"chat_id\": \"$ad\"" "$DD"/*/meta.json)"
+check "adopt: one dispatch resumes the session in its folder, with the transcript" \
+  '[ "$(jq -c "[.agent, .session_id, .cwd, .transcript_path, (.adopted_at != null)]" "$adm")" = "[\"claude\",\"$tsid\",\"$C/projects/demo\",\"$TMP/transcript.jsonl\",true]" ]'
+run chat adopt "$tsid"
+check "adopt again prints the same chat and makes no new one" '[ $rc = 0 ] && [ "$out" = "$ad" ] && [ "$(grep -l "\"session_id\": \"$tsid\"" "$DD"/*/meta.json | wc -l | tr -d " ")" = 1 ]'
+reset
+run chat send "$ad" --agent claude --wait -- hi
+check "send while the terminal holds the session exits 2 and starts no turn" \
+  '[ $rc = 2 ] && [ "$(cat "$TMP/err")" = "acc: the session runs in a terminal; stop it there, or take it over on the status page" ] && [ ! -e "$STUB_LOG" ]'
+kill "$live"; wait "$live" 2>/dev/null
+run chat send "$ad" --agent claude --wait -- hi
+check "after the terminal exits, send resumes the session in its folder" \
+  '[ $rc = 0 ] && [ "$(jq -c "[.argv[1], .argv[2], .cwd]" "$STUB_LOG")" = "[\"--resume\",\"$tsid\",\"$DEMO\"]" ]'
+run chat adopt nope
+check "adopt of an unknown session exits 2 with one line" '[ $rc = 2 ] && one_err'
+
 exit $fail

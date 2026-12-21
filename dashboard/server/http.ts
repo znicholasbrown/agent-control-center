@@ -30,8 +30,11 @@ import { attachedGoals, readChat } from "./chat.ts";
 import { IMAGE_MAX, imageDir, imageFile, saveImage, saveUpload, uploadFile, withAttachments, type FileRef } from "./chat-images.ts";
 import { chatWorktrees, projectDocs, recentFiles, resolveProjectPath, searchFiles } from "./chat-files.ts";
 import { findInChats } from "./chat-find.ts";
+import { readTranscript, withTerminalTurns } from "./chat-transcript.ts";
+import { readRecord, takeOver } from "./terminal.ts";
 import { harnessModels } from "./models.ts";
-import { chatDispatches, dequeue, dispatchDir, isIsolated, lockState, readItems, readMeta, readQueue } from "./dispatch.ts";
+import { chatDispatches, dequeue, dispatchDir, type DispatchMeta, isIsolated, lockState, readItems, readMeta, readQueue } from "./dispatch.ts";
+import type { ChatItem } from "./dispatch-types.ts";
 import { ValueError, asciiJson, isFile, iso, now, pyStr, truthy } from "./util.ts";
 
 const HTML = "text/html; charset=utf-8";
@@ -264,6 +267,16 @@ function settingsView(state: State): Obj {
   };
 }
 
+/**
+ * A chat session's items for the page: its own items, with the turns it ran in
+ * a terminal (read from the harness transcript) put in at their time.
+ */
+function chatItems(root: string, meta: DispatchMeta): ChatItem[] {
+  const own = readItems(root, meta.dispatch_id);
+  const file = meta.transcript_path ?? (meta.session_id ? readRecord(root, meta.session_id)?.transcript_path : null);
+  return withTerminalTurns(own, readTranscript(meta.agent, file));
+}
+
 function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
@@ -493,7 +506,7 @@ export function makeServer(state: State, token: string,
       if (!chat) return send(res, 404, { error: "no such chat" });
       const sessions = chatDispatches(root, id)
         .sort((a, b) => (a.meta.created_at < b.meta.created_at ? -1 : a.meta.created_at > b.meta.created_at ? 1 : 0))
-        .map((v) => ({ meta: v.meta, items: readItems(root, v.id), running: v.running, stale: v.stale, queue: readQueue(root, v.id) }));
+        .map((v) => ({ meta: v.meta, items: chatItems(root, v.meta), running: v.running, stale: v.stale, queue: readQueue(root, v.id) }));
       return send(res, 200, { chat, goals: attachedGoals(chat), sessions });
     }
     if (p === "/api/chat/find") {
@@ -793,6 +806,24 @@ export function makeServer(state: State, token: string,
       if ("error" in full) return send(res, 400, { error: full.error });
       return accCmd("chat", 409, "chat-send", id,
         ["send", id, "--agent", agent, ...(model ? ["--model", model] : []), "--", full.message], () => ({ id }));
+    }
+    if (p === "/api/chat/takeover") {
+      // Take over here: stop the terminal process of the chat's session (terminal.ts), so the chat can send.
+      const id = chatId();
+      if (!id) return send(res, 400, { error: "bad chat id" });
+      if (!readChat(state.center.root, id)) return send(res, 404, { error: "no such chat" });
+      const r = await takeOver(state.center.root, id);
+      state.record("chat-takeover", id, r.ok, r.ok ? `chat-takeover ${id}: stopped pid ${r.pid}` : r.error);
+      state.assembled = null;
+      state.wake();
+      void state.checkChanged();
+      return r.ok ? send(res, 200, { ok: true }) : send(res, r.code, { error: r.error });
+    }
+    if (p === "/api/chat/adopt") {
+      // Continue in chat: a chat for a session that started in a terminal. Returns the chat id.
+      const session = str("session");
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(session)) return send(res, 400, { error: "bad session id" });
+      return accCmd("chat", 400, "chat-adopt", session, ["adopt", session], (out) => ({ id: out.split("\n")[0] }));
     }
     if (p === "/api/chat/attach" || p === "/api/chat/detach") {
       const id = chatId();

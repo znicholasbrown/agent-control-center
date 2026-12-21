@@ -14,7 +14,7 @@ import {
 import { setGoalStatus } from "./actions.ts";
 import { statusMain } from "./cli.ts";
 import {
-  appendItems, chatDispatches, closeStale, createDispatch, type DispatchMeta, dispatchDir, lockState, pruneDispatches,
+  appendItems, chatDispatches, closeStale, createDispatch, type DispatchMeta, dispatchDir, dispatchIds, lockState, pruneDispatches,
   readItems, readLock, readMeta, releaseLock, setIsolated, takeLock, updateMeta, viewDispatch, writeLock,
   clearQueue, enqueueIfRunning, finishTurn,
 } from "./dispatch.ts";
@@ -22,6 +22,7 @@ import type { ChatItem, Tokens } from "./dispatch-types.ts";
 import { chatPrompt, codexHooksTrusted, HARNESSES, goalPrompt } from "./harness.ts";
 import { Center } from "./scan.ts";
 import { sessionNote } from "./session-note.ts";
+import { isLiveTerminal, readRecord } from "./terminal.ts";
 import { goalWorktrees, iso, now, parseFrontmatter, ValueError } from "./util.ts";
 
 export interface AccCommand {
@@ -561,7 +562,8 @@ async function turnMain(root: string, id: string): Promise<number> {
         // Claude: the dispatch id names the session, and any earlier turn, even a
         // stopped one, started it. Codex: the thread id arrives in the stream, and
         // without one there is no thread to resume.
-        const first = meta.agent === "claude"
+        // An adopted session started in a terminal: there is always one to resume.
+        const first = meta.adopted_at ? false : meta.agent === "claude"
           ? !readItems(root, id).some((i) => i.type === "user")
           : meta.session_id === null;
         // Built after the pull, before this turn's user item, so that "since your
@@ -714,8 +716,9 @@ async function turnMain(root: string, id: string): Promise<number> {
 
 const CHAT_USAGE = "usage: acc chat new <project> [--goal <goal>] [--title <title>]"
   + " | send <chat> --agent claude|codex [--model <model>] [--wait] -- <message>"
-  + " | attach [<chat>] <goal> | detach [<chat>] <goal> | rename <chat> <title> | rename <chat> --auto | archive <chat> | unarchive <chat> | rm <chat> | ls [<project>] [--json]";
+  + " | adopt <session> | attach [<chat>] <goal> | detach [<chat>] <goal> | rename <chat> <title> | rename <chat> --auto | archive <chat> | unarchive <chat> | rm <chat> | ls [<project>] [--json]";
 const NEW_CHAT_TITLE = "New chat";
+const IN_TERMINAL = "acc: the session runs in a terminal; stop it there, or take it over on the status page";
 const TITLE_MAX = 80;
 const SLUG_RE = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/;
 
@@ -812,6 +815,9 @@ async function sendChat(
   } catch (e: any) {
     return errorLine(`acc: ${e.message}`);
   }
+  // One writer at a time: while the session runs in a terminal, the chat does not send.
+  const record = meta.session_id ? readRecord(root, meta.session_id) : null;
+  if (record && isLiveTerminal(record)) return errorLine(IN_TERMINAL);
   // A turn runs: the message waits in the queue and runs as the next turn.
   if (lockState(root, id) === "running") {
     let queued;
@@ -827,6 +833,48 @@ async function sendChat(
   }
   // meta.model is null except in folders from before the model became per turn.
   return startTurn(root, id, message, model ?? meta.model, wait);
+}
+
+/**
+ * Give a session that started in a terminal a chat, and print the chat id.
+ * The chat's one dispatch resumes the session in the session's own folder, and
+ * the chat shows the earlier turns from the transcript. A session that a chat
+ * already resumes prints that chat. The session may still run in the
+ * terminal: the chat then waits until it ends or the user takes it over.
+ */
+async function adoptSession(root: string, sessionId: string): Promise<number> {
+  const record = readRecord(root, sessionId);
+  if (!record) return errorLine(`acc: no session ${sessionId}`);
+  const sid = record.session_id;
+  for (const did of dispatchIds(root)) {
+    const m = findDispatch(root, did);
+    if (m?.session_id === sid && m.chat_id && readChat(root, m.chat_id)) {
+      await writeOut(`${m.chat_id}\n`);
+      return 0;
+    }
+  }
+  if (!HARNESSES[record.agent]) return errorLine(unknownAgent(record.agent));
+  if (codexRefused(record.agent)) return errorLine(CODEX_UNTRUSTED);
+  const projects = path.join(root, "projects");
+  const fromCwd = record.cwd.startsWith(projects + path.sep) ? record.cwd.slice(projects.length + 1).split(path.sep)[0] : "";
+  const project = record.goal?.split("/")[0] || fromCwd;
+  if (!project || !SLUG_RE.test(project) || !fs.existsSync(path.join(projects, project, "PROJECT.md"))) {
+    return errorLine(`acc: session ${sid} is not in a project`);
+  }
+  if (!record.cwd || !fs.existsSync(record.cwd)) return errorLine(`acc: the folder of session ${sid} is gone`);
+  const goal = record.goal ? chatGoal(root, project, record.goal) : null;
+  const chat = createChat(root, project, titleFrom(record.title ?? record.first_prompt ?? "") || "Terminal session");
+  const at = stamp();
+  updateChat(root, chat.chat_id, (m) => {
+    if (goal && !goal.startsWith("acc:")) m.events.push({ type: "attach", goal, by: "user", at });
+    createDispatch(root, {
+      dispatch_id: crypto.randomUUID(), agent: record.agent, model: null, chat_id: m.chat_id, cwd: record.cwd,
+      session_id: sid, created_at: at, adopted_at: at,
+      ...(record.transcript_path ? { transcript_path: record.transcript_path } : {}),
+    });
+  });
+  await writeOut(`${chat.chat_id}\n`);
+  return 0;
 }
 
 async function chatMain(args: string[], root: string): Promise<number> {
@@ -888,6 +936,12 @@ async function chatMain(args: string[], root: string): Promise<number> {
     if (!HARNESSES[agent]) return errorLine(unknownAgent(agent));
     if (codexRefused(agent)) return errorLine(CODEX_UNTRUSTED);
     return sendChat(root, chat.chat_id, agent, positional[1], one("model") ?? null, flags.has("wait"));
+  }
+
+  if (sub === "adopt") {
+    // Continue a terminal session in a chat: a chat with one dispatch that resumes the session.
+    if (extra([]) || positional.length !== 1) return errorLine(CHAT_USAGE);
+    return adoptSession(root, positional[0]);
   }
 
   if (sub === "attach" || sub === "detach") {
@@ -993,7 +1047,7 @@ export const COMMANDS: AccCommand[] = [
   {
     name: "chat",
     summary: "Work with chats: chat new <project> [--goal g], send <chat> --agent a -- <message>,"
-      + " attach|detach [<chat>] <goal>, rename <chat> <title>|--auto, archive|unarchive <chat>, rm <chat>, ls [<project>] [--json]",
+      + " adopt <session>, attach|detach [<chat>] <goal>, rename <chat> <title>|--auto, archive|unarchive <chat>, rm <chat>, ls [<project>] [--json]",
     run: chatMain,
   },
   { name: "sessions", summary: "List agent sessions that have not ended (--all, --json)", run: sessionsMain },

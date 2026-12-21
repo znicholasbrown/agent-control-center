@@ -182,7 +182,7 @@ old key until then, and `wt-new` refuses to bind such a goal file.
 | `acc status` | Shows every goal, worktree, session, and release (same as `bin/status`). |
 | `acc run <project>/<goal> [--agent claude\|codex] [--model <model>] [--dry-run]` | Pulls the docs, starts the agent in the goal's worktree with a prompt that points at the goal file, then pushes the docs when the agent exits. `--dry-run` prints the command and starts nothing. |
 | `acc dispatch <project>/<goal> [--agent claude\|codex] [--model <model>] [--wait] [-- <message>]` | Starts a session without a terminal and prints its dispatch id. `acc dispatch --id <id> [--model <model>] [--wait] [--] <message>` continues it; `--model` applies to that turn only. `acc dispatch --stop <id>` stops the running turn. `acc dispatch --isolate <id> on\|off` turns the notes about other sessions off or on. `acc dispatch --wait-idle <id> [--timeout <seconds>]` waits until no turn runs (default 300 s); it exits 1 on timeout. |
-| `acc chat new <project> [--goal <goal>] [--title <title>]` | Starts a chat in the project and prints its id. `acc chat send <chat> --agent claude\|codex [--model <model>] [--wait] -- <message>` sends a message to that harness's session in the chat; while that session runs a turn, the message is queued (the command prints `queued <id>`) and runs as its next turn. `acc chat attach [<chat>] <goal>` and `acc chat detach [<chat>] <goal>` attach or detach a goal; in a chat turn, the chat id is optional. `acc chat rename <chat> <title>` renames it, which stops automatic titles for the chat; `acc chat rename <chat> --auto` goes back to the automatic title. `acc chat archive <chat>` archives it (the chat and its sessions stay) and `acc chat unarchive <chat>` brings it back, as does a new message. `acc chat ls [<project>] [--json]` lists chats. |
+| `acc chat new <project> [--goal <goal>] [--title <title>]` | Starts a chat in the project and prints its id. `acc chat send <chat> --agent claude\|codex [--model <model>] [--wait] -- <message>` sends a message to that harness's session in the chat; while that session runs a turn, the message is queued (the command prints `queued <id>`) and runs as its next turn. `acc chat attach [<chat>] <goal>` and `acc chat detach [<chat>] <goal>` attach or detach a goal; in a chat turn, the chat id is optional. `acc chat rename <chat> <title>` renames it, which stops automatic titles for the chat; `acc chat rename <chat> --auto` goes back to the automatic title. `acc chat archive <chat>` archives it (the chat and its sessions stay) and `acc chat unarchive <chat>` brings it back, as does a new message. `acc chat adopt <session>` gives a session that started in a terminal a chat (or prints the chat that already continues it). `acc chat ls [<project>] [--json]` lists chats. |
 | `acc sessions [--json] [--all]` | Lists agent sessions that have not ended, with the command that resumes each one. `--all` includes ended sessions. |
 | `acc dashboard` | Starts, stops, or inspects the status page. |
 | `acc goal new <goal> [--project <slug>] [--title <text>] [--description <text>] [--ticket <ref>]` | Creates a goal file without a worktree (same as `bin/goal-new`). |
@@ -226,6 +226,28 @@ title` on the page, sets it back to `auto`. The page shows the renamed
 title when `title_source` is `user`, else the automatic title, else the
 first line of the first message. A failed run leaves the title as it is.
 Titles run only while the status page server runs.
+
+A chat and a terminal can take turns with one session. Only one of them
+writes to the session at a time:
+
+- While a chat's session runs in a terminal (its session record is
+  interactive, has not ended, and its process has the recorded start
+  time), the chat shows the resume command, Copy resume command, and
+  Take over here in place of the message box, and `acc chat send`
+  refuses. Take over here (`POST /api/chat/takeover`) checks the
+  process's start time, sends it SIGTERM, and waits up to 10 seconds
+  for it to exit. If it does not exit, the page says so and the chat
+  stays as it was.
+- Continue in chat, on a terminal session's details or row menu
+  (`acc chat adopt <session>`, `POST /api/chat/adopt`), makes a chat
+  that resumes the session in its own folder.
+- A chat reads the harness transcript (`transcript_path`: a Claude Code
+  JSONL file or a Codex session file) and shows the turns that ran in
+  the terminal, marked with a terminal icon, with its own turns in time
+  order. They are read each time, not stored in the chat.
+- The chat header copies the command that continues the session in a
+  terminal: the session record's `resume_command`, else
+  `cd <folder> && <harness> --resume <id>`.
 
 The sessions of one chat can run turns at the same time. Each session
 has its own lock. Before each message, the control center adds a note

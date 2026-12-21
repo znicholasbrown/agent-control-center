@@ -34,7 +34,7 @@ function num(v: unknown): number {
 }
 
 // One line, at most SUMMARY_MAX characters.
-function oneLine(text: string): string {
+export function oneLine(text: string): string {
   const line = text.trim().split(/\r?\n/)[0].trim();
   return line.length > SUMMARY_MAX ? line.slice(0, SUMMARY_MAX - 1) + "…" : line;
 }
@@ -48,7 +48,7 @@ function parseJson(line: string): Obj | null {
   }
 }
 
-function claudeSummary(input: unknown): string {
+export function claudeSummary(input: unknown): string {
   if (!isObj(input)) return "";
   for (const key of ["command", "file_path", "pattern"]) {
     const v = str(input[key]);
@@ -60,7 +60,7 @@ function claudeSummary(input: unknown): string {
   return "";
 }
 
-const CLAUDE_ACTIONS: Record<string, ToolAction> = {
+export const CLAUDE_ACTIONS: Record<string, ToolAction> = {
   Read: "read", Edit: "edit", Write: "edit", MultiEdit: "edit", NotebookEdit: "edit",
 };
 
