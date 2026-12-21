@@ -3,7 +3,7 @@
 // with the harness it went to and its notes about other sessions folded, the
 // agent's work folded (its texts and tool calls before the reply, in order;
 // while the turn runs, the latest tool call shows under the fold), the reply
-// with its harness in full, and an error line for a failed turn), with a line for each task that you or an agent attached or
+// with its harness in full, and an error line for a failed turn), with a line for each goal that you or an agent attached or
 // detached, all in time order. Under it, a working line for each session
 // that runs a turn (Stop is the message box's button). A message's attached
 // files show as chips: a project file opens in the panel, an upload downloads. Under a turn that edited files, a chip for each
@@ -75,7 +75,7 @@ const entries = computed<Entry[]>(() => {
   return out
 })
 const who = (by: string) => (by === "user" ? "You" : agentLabel(by))
-const taskSlug = (task: string) => task.split("/").slice(1).join("/") || task
+const goalSlug = (goal: string) => goal.split("/").slice(1).join("/") || goal
 
 const open = ref(new Set<string>())
 const notesOpen = ref(new Set<string>())
@@ -111,7 +111,7 @@ const running = computed(() => props.sessions
       <template v-for="m in entries" :key="m.key">
         <li v-if="m.kind === 'event'" class="flex items-center justify-center gap-1.5 py-1 text-xs text-muted-foreground">
           <component :is="m.event.type === 'attach' ? Link2 : Unlink" class="size-3.5 shrink-0" aria-hidden="true" />
-          <span class="min-w-0 truncate">{{ who(m.event.by) }} {{ m.event.type === "attach" ? "attached" : "detached" }} <span class="font-mono">{{ taskSlug(m.event.task) }}</span></span>
+          <span class="min-w-0 truncate">{{ who(m.event.by) }} {{ m.event.type === "attach" ? "attached" : "detached" }} <span class="font-mono">{{ goalSlug(m.event.goal) }}</span></span>
         </li>
         <li v-else-if="m.kind === 'work'">
           <button type="button" :aria-expanded="open.has(m.key)"
@@ -124,7 +124,7 @@ const running = computed(() => props.sessions
           </p>
           <ol v-if="open.has(m.key)" class="mt-1.5 flex flex-col gap-1.5 border-l pl-3 text-xs text-muted-foreground">
             <li v-for="(w, k) in m.items" :key="k" class="[overflow-wrap:anywhere]">
-              <div v-if="w.kind === 'text'" class="prose-handoff py-0.5 text-[15px] text-muted-foreground" v-html="html(w.text)" />
+              <div v-if="w.kind === 'text'" class="prose-goal py-0.5 text-[15px] text-muted-foreground" v-html="html(w.text)" />
               <p v-else class="font-mono"><span class="text-foreground">{{ w.name }}</span> {{ w.summary }}</p>
             </li>
           </ol>
@@ -154,7 +154,7 @@ const running = computed(() => props.sessions
           <IconTip v-if="m.who === 'agent'" :icon="Bot" label="Agent" icon-class="size-4" class="mt-2 shrink-0 self-start text-muted-foreground" />
           <div class="min-w-0" :class="m.who === 'user' ? 'max-w-[85%] rounded-2xl rounded-br-md bg-muted px-3.5 py-2.5' : 'flex-1'">
             <p class="mb-1 text-xs font-medium text-muted-foreground" :class="m.who === 'agent' && 'mt-1.5'">{{ m.who === "user" ? `To ${agentLabel(m.harness)}` : agentLabel(m.harness) }}</p>
-            <div v-if="m.who === 'agent'" class="prose-handoff text-sm [overflow-wrap:anywhere]" v-html="html(m.text)" />
+            <div v-if="m.who === 'agent'" class="prose-goal text-sm [overflow-wrap:anywhere]" v-html="html(m.text)" />
             <p v-else class="text-sm leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">{{ m.text }}</p>
             <ul v-if="m.images?.length" class="mt-2 flex flex-wrap gap-2" aria-label="Pasted images">
               <li v-for="i in m.images" :key="i.n" class="relative">

@@ -2,7 +2,7 @@
 // off, so a file cannot inject markup; links and images are kept only for
 // http: and https: URLs. A leading YAML frontmatter block is taken out of the
 // text, and its top-level scalars come back for the tag row. Agent replies and
-// the handoff sheet keep the small renderer in markdown.ts.
+// the goal file sheet keep the small renderer in markdown.ts.
 // Pure, so the unit tests import it without the page (tests/web-chat.test.ts).
 import MarkdownIt from "markdown-it"
 

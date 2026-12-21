@@ -23,7 +23,7 @@ import { elapsed, useSecondClock } from "@/lib/clock"
 import { isWaiting, sessionNeeds, sessionTitle } from "@/lib/sessions"
 import { SESSION_ICON } from "@/lib/icons"
 import { renderMarkdown } from "@/lib/markdown"
-import { getJSON, taskById, worktreeById } from "@/lib/store"
+import { getJSON, goalById, worktreeById } from "@/lib/store"
 import { copy, removeSessions } from "@/lib/actions"
 import { chatTo, itemTo } from "@/lib/ui"
 import { RouterLink } from "vue-router"
@@ -34,7 +34,7 @@ const s = computed(() => props.session)
 const waiting = computed(() => isWaiting(s.value))
 const working = computed(() => s.value.state === "working")
 const needs = computed(() => sessionNeeds(s.value))
-const task = computed(() => [...taskById.value.values()].find((t) => t.task && t.sessions.includes(s.value.id)))
+const goal = computed(() => [...goalById.value.values()].find((t) => t.goal && t.sessions.includes(s.value.id)))
 const wt = computed(() => (s.value.worktree_id ? worktreeById.value.get(s.value.worktree_id) : undefined))
 const clock = useSecondClock()
 const when = (iso: string | null | undefined) => (iso ? new Date(iso).toLocaleString() : "")
@@ -150,7 +150,7 @@ const count = (n: number) => n.toLocaleString()
             <li class="flex gap-2.5" :class="m.who === 'user' && 'justify-end'">
               <IconTip v-if="m.who === 'agent'" :icon="Bot" label="Agent" icon-class="size-4" class="mt-2 shrink-0 self-start text-muted-foreground" />
               <div class="min-w-0" :class="m.who === 'user' ? 'max-w-[85%] rounded-2xl rounded-br-md bg-muted px-3.5 py-2.5' : 'flex-1'">
-                <div v-if="m.who === 'agent'" class="prose-handoff text-sm [overflow-wrap:anywhere]" :class="m.text.length > LONG && !open.has(m.key) && 'line-clamp-[10]'" v-html="html(m.text)" />
+                <div v-if="m.who === 'agent'" class="prose-goal text-sm [overflow-wrap:anywhere]" :class="m.text.length > LONG && !open.has(m.key) && 'line-clamp-[10]'" v-html="html(m.text)" />
                 <p v-else class="text-sm leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]" :class="m.text.length > LONG && !open.has(m.key) && 'line-clamp-6'">{{ m.text }}</p>
                 <button v-if="m.text.length > LONG" type="button" :aria-expanded="open.has(m.key)"
                   class="mt-1 inline-flex items-center gap-1 rounded-sm text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
@@ -167,11 +167,11 @@ const count = (n: number) => n.toLocaleString()
       <!-- The facts. -->
       <aside class="flex min-w-0 flex-col gap-5 text-sm">
         <dl class="flex flex-col gap-4">
-          <div v-if="s.project || task || wt" class="flex flex-col gap-2">
+          <div v-if="s.project || goal || wt" class="flex flex-col gap-2">
             <dt class="text-xs font-medium text-muted-foreground">Where</dt>
             <dd v-if="s.project"><ProjectLink :slug="s.project" /></dd>
-            <dd v-if="task" class="flex min-w-0 flex-col gap-0.5">
-              <RefBadge size="sm" class="self-start" :to="itemTo('task', task.id)">{{ task.task }}</RefBadge>
+            <dd v-if="goal" class="flex min-w-0 flex-col gap-0.5">
+              <RefBadge size="sm" class="self-start" :to="itemTo('goal', goal.id)">{{ goal.goal }}</RefBadge>
             </dd>
             <dd v-if="wt" class="flex min-w-0 items-center gap-2">
               <FolderGit2 class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />

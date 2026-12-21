@@ -34,7 +34,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import FileIcon from "./files/FileIcon.vue"
 import FileSearch from "./files/FileSearch.vue"
 import ModelPicker from "./ModelPicker.vue"
-import { AGENTS, agentLabel, attachmentRefs, defaultAgent, dropRef, insertRef, modelSuggestions, projectPathOf, refSpans, splitAttachments, taskChat, type SessionLog } from "@/lib/chat"
+import { AGENTS, agentLabel, attachmentRefs, defaultAgent, dropRef, insertRef, modelSuggestions, projectPathOf, refSpans, splitAttachments, goalChat, type SessionLog } from "@/lib/chat"
 import { imageUrl, uploadAttachment, type Attachments } from "@/lib/chats"
 import { fileName, folderOf, locate } from "@/lib/files"
 
@@ -64,7 +64,7 @@ const text = ref("")
 const sending = ref(false)
 const stopping = ref(false)
 const agent = computed({
-  get: () => picked.value ?? defaultAgent(taskChat(props.sessions)),
+  get: () => picked.value ?? defaultAgent(goalChat(props.sessions)),
   set: (a: string) => { picked.value = a },
 })
 const used = computed(() => Object.fromEntries(AGENTS.map((a) => [a, modelSuggestions(props.sessions, a)])))

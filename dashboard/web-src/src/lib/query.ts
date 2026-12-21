@@ -123,7 +123,7 @@ function hit(t: Token, f: Facts, now: number): boolean {
 /**
  * Whether an item matches the query. A positive token that applies to another
  * kind on the page, but not to this one, hides this item: "is:working" on a
- * page of tasks and sessions shows only working sessions.
+ * page of goals and sessions shows only working sessions.
  */
 export function matchItem(tokens: Token[], f: Facts, kind: Kind, page: Page, now = Date.now()): boolean {
   const anyOf = new Map<Key, boolean>()

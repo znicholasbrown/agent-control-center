@@ -31,14 +31,14 @@ export const STEP_HELP = [
 // Group headings on Needs attention, in display order. The row actions say
 // what to do, so a heading only names the problem.
 export const GROUP: Record<string, string> = {
-  "merged-not-done": "Merged, task still open",
+  "merged-not-done": "Merged, goal still open",
   "pr-closed": "PR closed without merging",
   "done-worktree": "Finished, worktree still on disk",
   "done-unsaved": "Finished, with work not on the remote",
   "worktree-missing": "Worktree not found",
   "session-lost": "Session stopped without saving",
   stale: "No activity for 14 days or more",
-  "no-task": "Worktrees without a task",
+  "no-goal": "Worktrees without a goal",
   "worktree-missing-dir": "Worktree folder missing",
   "unknown-status": "Unknown status",
 }
@@ -75,7 +75,7 @@ export function fmtSize(kb: number | null | undefined): string {
   return `${(kb / 1024 / 1024).toFixed(1)} GB`
 }
 
-// Markdown emphasis in handoff titles reads as noise in a list.
+// Markdown emphasis in goal file titles reads as noise in a list.
 export const plain = (s: string | null | undefined) =>
   String(s ?? "").replace(/`([^`]*)`/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1")
 
@@ -129,8 +129,8 @@ export function removeBlocker(w: Worktree): string {
   return "Push state unknown"
 }
 
-// The most recent thing that happened to a task, for the one time a row shows:
-// a release, a merge, a commit, session activity, or a handoff update.
+// The most recent thing that happened to a goal, for the one time a row shows:
+// a release, a merge, a commit, session activity, or a goal file update.
 export interface LastEvent { at: string; what: string }
 export function lastEvent(
   t: { last_activity: string | null; updated?: string | null },
@@ -140,7 +140,7 @@ export function lastEvent(
 ): LastEvent | null {
   const ev: [string | null | undefined, string][] = [
     [t.last_activity, "Last activity"],
-    [t.updated, "Handoff updated"],
+    [t.updated, "Goal file updated"],
     [w?.head?.date, "Last commit"],
     [w?.pr?.mergedAt, "Merged"],
     [w?.released?.state === "released" ? repo?.release.date : null, "Released"],

@@ -5,7 +5,7 @@ import { onBeforeUnmount, onMounted } from "vue"
 import { refreshing, requestRefresh } from "./store"
 import { go, paletteOpen, shortcutsOpen, type View } from "./ui"
 
-const G_KEYS: Record<string, View> = { h: "home", t: "tasks", w: "worktrees", r: "releases", s: "sessions", p: "projects" }
+const G_KEYS: Record<string, View> = { h: "home", t: "goals", w: "worktrees", r: "releases", s: "sessions", p: "projects" }
 
 function typing(t: EventTarget | null) {
   const el = t as HTMLElement | null

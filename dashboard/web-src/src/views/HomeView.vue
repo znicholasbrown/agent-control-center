@@ -1,10 +1,10 @@
 <script setup lang="ts">
 // Home: one desk per project (ProjectDesk), with what waits on you, what is
-// working, and the active tasks of that project together. Desks with asks come
+// working, and the active goals of that project together. Desks with asks come
 // first, then desks with working sessions, then the most recently active.
 // Each desk folds, and the choice is kept in this browser. Below, short
 // summaries of worktrees and releases; their pages are where the actions are.
-// Cleanup is on the Tasks page's Needs cleanup tab: it is housekeeping.
+// Cleanup is on the Goals page's Needs cleanup tab: it is housekeeping.
 import { computed, ref, watch } from "vue"
 import { GitCommitHorizontal } from "@lucide/vue"
 import ProjectDesk from "@/components/app/ProjectDesk.vue"
@@ -13,32 +13,32 @@ import GlanceItem from "@/components/app/GlanceItem.vue"
 import IconTip from "@/components/app/IconTip.vue"
 import RefBadge from "@/components/app/RefBadge.vue"
 import { plural, worktreeKind } from "@/lib/format"
-import { repos, sessions, tasks, worktrees } from "@/lib/store"
-import { keepRepo, keepSession, keepTask, keepWorktree } from "@/lib/filters"
+import { repos, sessions, goals, worktrees } from "@/lib/store"
+import { keepRepo, keepSession, keepGoal, keepWorktree } from "@/lib/filters"
 import { isWaiting } from "@/lib/sessions"
 import { VIEW_ICON, WORKTREE_ICON } from "@/lib/icons"
 import { releaseTo, viewTo } from "@/lib/ui"
-import type { Repo, Session, Task } from "@/lib/types"
+import type { Repo, Session, Goal } from "@/lib/types"
 
 const SHOWN = 5
 const recent = <T extends { last_activity: string | null }>(a: T, b: T) => (b.last_activity ?? "").localeCompare(a.last_activity ?? "")
 
-interface Desk { slug: string | null; asks: Session[]; working: Session[]; tasks: Task[]; last: string }
+interface Desk { slug: string | null; asks: Session[]; working: Session[]; goals: Goal[]; last: string }
 const desks = computed<Desk[]>(() => {
   const live = sessions.value.filter((s) => (isWaiting(s) || s.state === "working") && keepSession(s))
   const liveIds = new Set(live.map((s) => s.id))
   const by = new Map<string, Desk>()
   const desk = (slug: string | null) => {
     const k = slug ?? ""
-    if (!by.has(k)) by.set(k, { slug, asks: [], working: [], tasks: [], last: "" })
+    if (!by.has(k)) by.set(k, { slug, asks: [], working: [], goals: [], last: "" })
     return by.get(k)!
   }
   for (const s of [...live].sort(recent)) (isWaiting(s) ? desk(s.project).asks : desk(s.project).working).push(s)
-  // A task whose session is live shows as that session's entry, not again as a row.
-  for (const t of tasks.value.filter((t) => t.bucket === "inflight" && keepTask(t)).sort(recent)) {
-    if (!t.sessions.some((id) => liveIds.has(id))) desk(t.project).tasks.push(t)
+  // A goal whose session is live shows as that session's entry, not again as a row.
+  for (const t of goals.value.filter((t) => t.bucket === "inflight" && keepGoal(t)).sort(recent)) {
+    if (!t.sessions.some((id) => liveIds.has(id))) desk(t.project).goals.push(t)
   }
-  for (const d of by.values()) d.last = [...d.asks, ...d.working, ...d.tasks].map((x) => x.last_activity ?? "").sort().pop() ?? ""
+  for (const d of by.values()) d.last = [...d.asks, ...d.working, ...d.goals].map((x) => x.last_activity ?? "").sort().pop() ?? ""
   return [...by.values()].sort((a, b) => Number(!!b.asks.length) - Number(!!a.asks.length)
     || Number(!!b.working.length) - Number(!!a.working.length) || b.last.localeCompare(a.last))
 })
@@ -63,7 +63,7 @@ const released = computed(() => repos.value.filter((r) => r.release.tag && keepR
 
 <template>
   <div v-if="desks.length" class="mt-6 columns-1 gap-5 @4xl:columns-2">
-    <ProjectDesk v-for="d in desks" :key="d.slug ?? ''" :slug="d.slug" :asks="d.asks" :working="d.working" :tasks="d.tasks"
+    <ProjectDesk v-for="d in desks" :key="d.slug ?? ''" :slug="d.slug" :asks="d.asks" :working="d.working" :goals="d.goals"
       :folded="!!folded[d.slug ?? '']" @fold="(f) => (folded[d.slug ?? ''] = f)" />
   </div>
 

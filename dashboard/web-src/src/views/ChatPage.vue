@@ -54,7 +54,7 @@ const reload = () => (deleting.value ? Promise.resolve() : loader.load(id.value 
 const summary = computed(() => chats.value.find((c) => c.id === id.value))
 const rows = computed(() => sessions.value.filter((s) => s.dispatch?.chat_id === id.value))
 const activity = computed(() => [
-  summary.value ? `${summary.value.last_at}:${summary.value.state}:${summary.value.tasks.join(",")}:${summary.value.title}` : "",
+  summary.value ? `${summary.value.last_at}:${summary.value.state}:${summary.value.goals.join(",")}:${summary.value.title}` : "",
   ...rows.value.map((r) => `${r.dispatch?.id}:${r.last_activity}:${r.dispatch?.running}`),
 ].join("|"))
 watch(id, () => { loadError.value = null })
@@ -138,7 +138,7 @@ function onMenuClosed(e: Event) {
 async function removeChat() {
   const r = await confirm({
     title: "Delete this chat?",
-    paragraphs: ["This deletes the chat and its sessions' transcripts. Files and tasks stay."],
+    paragraphs: ["This deletes the chat and its sessions' transcripts. Files and goals stay."],
     ok: "Delete",
     danger: true,
   })
@@ -323,7 +323,7 @@ watch(log, async (l, old) => {
     <Sheet v-if="!wide" v-model:open="sheetOpen">
       <SheetContent side="right" class="gap-0 p-0 data-[side=right]:w-[min(480px,calc(100vw-3rem))] data-[side=right]:sm:max-w-none">
         <SheetTitle class="sr-only">Chat details</SheetTitle>
-        <SheetDescription class="sr-only">The chat's tasks, sessions, and files</SheetDescription>
+        <SheetDescription class="sr-only">The chat's goals, sessions, and files</SheetDescription>
         <ChatPanel v-if="log" overlay :log="log" @changed="reload" @error="onError" />
       </SheetContent>
     </Sheet>

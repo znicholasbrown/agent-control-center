@@ -1,10 +1,10 @@
 <script setup lang="ts">
-// The pages that show every project (Home, Tasks, Worktrees, Releases,
+// The pages that show every project (Home, Goals, Worktrees, Releases,
 // Sessions), then the chats, then the projects.
 // Chats: the 10 most recent, each with its state, its title, and its
 // project's color. Search turns the group's label row into a search box
 // that lists every title that matches; Escape, or leaving it empty, closes it. The current project
-// expands to links to its own Tasks, Worktrees, and Sessions pages
+// expands to links to its own Goals, Worktrees, and Sessions pages
 // (/projects/<slug>/...). The chevron expands any other project.
 import { computed, nextTick, ref, watch, type Component } from "vue"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
@@ -20,18 +20,18 @@ import { SidebarGroupAction, SidebarInput,
 import ProjectIcon from "./ProjectIcon.vue"
 import IconPicker from "./IconPicker.vue"
 import { setCenterAppearance } from "@/lib/actions"
-import { chats, projects, repos, sessions, snapshot, tasks, worktrees } from "@/lib/store"
+import { chats, projects, repos, sessions, snapshot, goals, worktrees } from "@/lib/store"
 import { RouterLink } from "vue-router"
-import { chatTo, inProject, newChatTo, newProjectOpen, pageChatId, tasksTo, ui, viewTo, type View } from "@/lib/ui"
+import { chatTo, inProject, newChatTo, newProjectOpen, pageChatId, goalsTo, ui, viewTo, type View } from "@/lib/ui"
 import { recentChats } from "@/lib/chat"
 import { colorVar, projectColor } from "@/lib/projectLook"
 
 const counts = computed(() => {
-  const ts = tasks.value.filter((t) => inProject(t.project))
+  const ts = goals.value.filter((t) => inProject(t.project))
   const waiting = sessions.value.filter((s) => (s.state === "waiting" || s.state === "needs-you") && inProject(s.project)).length
   return {
     home: waiting,
-    tasks: ts.filter((t) => t.bucket === "inflight").length,
+    goals: ts.filter((t) => t.bucket === "inflight").length,
     worktrees: worktrees.value.filter((w) => !w.is_main && inProject(w.project)).length,
     releases: repos.value.filter((r) => r.projects.some((p) => inProject(p))).length,
     sessions: sessions.value.filter((s) => s.state !== "ended" && inProject(s.project)).length,
@@ -39,11 +39,11 @@ const counts = computed(() => {
   } as Record<View, number>
 })
 const pages: [View, string, Component, string][] = [
-  ["tasks", "Tasks", VIEW_ICON.tasks, "active"], ["worktrees", "Worktrees", VIEW_ICON.worktrees, ""],
+  ["goals", "Goals", VIEW_ICON.goals, "active"], ["worktrees", "Worktrees", VIEW_ICON.worktrees, ""],
   ["releases", "Releases", VIEW_ICON.releases, ""], ["sessions", "Sessions", VIEW_ICON.sessions, "open"],
 ]
 const centerLook = computed(() => ({ slug: "__center", icon: snapshot.value?.center.icon ?? null, color: snapshot.value?.center.color ?? null }))
-const pageTo = (v: View) => (v === "tasks" ? tasksTo() : viewTo(v))
+const pageTo = (v: View) => (v === "goals" ? goalsTo() : viewTo(v))
 
 const openProjects = computed(() => projects.value.filter((p) => p.status !== "done"))
 const finishedProjects = computed(() => projects.value.filter((p) => p.status === "done").sort((a, b) => a.name.localeCompare(b.name)))

@@ -6,13 +6,13 @@ import { parse, setProject } from "./query"
 
 const Empty = defineComponent({ render: () => null })
 
-export type View = "home" | "tasks" | "worktrees" | "releases" | "sessions" | "projects" | "project" | "task" | "settings" | "chat" | "chat-new"
-export const VIEWS: View[] = ["home", "tasks", "worktrees", "releases", "sessions", "projects", "settings"]
+export type View = "home" | "goals" | "worktrees" | "releases" | "sessions" | "projects" | "project" | "goal" | "settings" | "chat" | "chat-new"
+export const VIEWS: View[] = ["home", "goals", "worktrees", "releases", "sessions", "projects", "settings"]
 export const VIEW_TITLE: Record<View, string> = {
   project: "Project",
   home: "Home",
-  tasks: "Tasks",
-  task: "Task",
+  goals: "Goals",
+  goal: "Goal",
   worktrees: "Worktrees",
   releases: "Releases",
   sessions: "Sessions",
@@ -21,31 +21,31 @@ export const VIEW_TITLE: Record<View, string> = {
   chat: "Chat",
   "chat-new": "New chat",
 }
-// The tabs of the Tasks page, in order. Active is the default and has no ?tab.
-export type TaskTab = "active" | "paused" | "cleanup" | "finished"
-export const TASK_TABS: TaskTab[] = ["active", "paused", "cleanup", "finished"]
+// The tabs of the Goals page, in order. Active is the default and has no ?tab.
+export type GoalTab = "active" | "paused" | "cleanup" | "finished"
+export const GOAL_TABS: GoalTab[] = ["active", "paused", "cleanup", "finished"]
 export const TAB_BUCKET = { active: "inflight", paused: "paused", cleanup: "dangling", finished: "archived" } as const
-export const TAB_TITLE: Record<TaskTab, string> = { active: "Active", paused: "Paused", cleanup: "Needs cleanup", finished: "Finished" }
+export const TAB_TITLE: Record<GoalTab, string> = { active: "Active", paused: "Paused", cleanup: "Needs cleanup", finished: "Finished" }
 
 // The URL holds all navigation state, so Back, Forward, reload, and a copied
 // link all work:
 //   /<view>  or  /projects/<slug>       the page
-//   /projects/<slug>/tasks/<task>      one task as a full page (the panel's expand button)
+//   /projects/<slug>/goals/<goal>      one goal as a full page (the panel's expand button)
 //   /chats/<id>                         one chat
-//   /chats/new?task=<project/task>      the New chat screen; ?task attaches that task
-//                                       (here ?task is not the task panel)
-//   /projects/<slug>/tasks|worktrees|sessions   that page for one project. The
+//   /chats/new?goal=<project/goal>      the New chat screen; ?goal attaches that goal
+//                                       (here ?goal is not the goal panel)
+//   /projects/<slug>/goals|worktrees|sessions   that page for one project. The
 //                                       path sets the project, so these pages
 //                                       never put a project: chip in the query.
-//   /tasks?tab=paused|cleanup|finished  a tab of the Tasks page (no tab: Active)
+//   /goals?tab=paused|cleanup|finished  a tab of the Goals page (no tab: Active)
 //   ?q=<query>                          the filter query (lib/query.ts), such as
 //                                       project:<slug> repo:<name> -is:merged runs
-//   ?task=<id> | ?worktree=<id> | ?session=<id>   the open details panel
+//   ?goal=<id> | ?worktree=<id> | ?session=<id>   the open details panel
 //   ?repo=<key>                         the expanded repo on Releases
 //   ?tab=finished                       the Finished tab on Projects
 // Opening a page or a panel adds a history entry; typing in the filter
 // replaces the current one.
-// Links from before the Tasks page used /active, /paused, /cleanup, /finished;
+// Links from before the Goals page used /active, /paused, /cleanup, /finished;
 // the routes below redirect them to its tabs.
 // Links from before the query language used ?project=<slug>; the router
 // moves it into ?q (see beforeEach below).
@@ -55,12 +55,12 @@ const legacy = /^#\/([^?]*)(\?.*)?$/.exec(location.hash)
 if (legacy) {
   const [path, qs = ""] = [legacy[1], legacy[2]]
   const m = /^project\/(.+)$/.exec(path)
-  const to = m ? `/projects/${m[1]}` : ([...VIEWS, ...TASK_TABS] as string[]).includes(path) && path !== "home" && path !== "attention" ? `/${path}` : "/"
+  const to = m ? `/projects/${m[1]}` : ([...VIEWS, ...GOAL_TABS] as string[]).includes(path) && path !== "home" && path !== "attention" ? `/${path}` : "/"
   history.replaceState(null, "", to + qs)
 }
 
 /** The pages a project has its own copy of, under /projects/<slug>/. */
-export const SCOPED_VIEWS = ["tasks", "worktrees", "sessions"] as const
+export const SCOPED_VIEWS = ["goals", "worktrees", "sessions"] as const
 
 export const router = createRouter({
   history: createWebHistory(),
@@ -70,10 +70,10 @@ export const router = createRouter({
     ...VIEWS.filter((v) => v !== "home").map((v) => ({ path: `/${v}`, name: v, component: Empty })),
     { path: "/projects/:slug", name: "project", component: Empty },
     ...SCOPED_VIEWS.map((v) => ({ path: `/projects/:slug/${v}`, name: `project-${v}`, component: Empty, meta: { view: v } })),
-    { path: "/projects/:slug/tasks/:task", name: "task", component: Empty, meta: { view: "task" } },
+    { path: "/projects/:slug/goals/:goal", name: "goal", component: Empty, meta: { view: "goal" } },
     { path: "/chats/new", name: "chat-new", component: Empty },
     { path: "/chats/:id", name: "chat", component: Empty },
-    ...TASK_TABS.map((tab) => ({ path: `/${tab}`, redirect: (to: { query: Record<string, unknown> }) => ({ path: "/tasks", query: { ...to.query, tab: tab === "active" ? undefined : tab } }) })),
+    ...GOAL_TABS.map((tab) => ({ path: `/${tab}`, redirect: (to: { query: Record<string, unknown> }) => ({ path: "/goals", query: { ...to.query, tab: tab === "active" ? undefined : tab } }) })),
     { path: "/:rest(.*)*", redirect: "/" },
   ],
   scrollBehavior: (to, from, saved) => saved ?? (to.path !== from.path ? { top: 0 } : false),
@@ -103,9 +103,9 @@ export function withQuery(change: Query, path = route.value.path) {
   for (const [k, v] of Object.entries({ ...route.value.query, ...change })) if (typeof v === "string" && v) query[k] = v
   return { path, query }
 }
-const KINDS = ["task", "worktree", "session"] as const
+const KINDS = ["goal", "worktree", "session"] as const
 export type ItemKind = (typeof KINDS)[number]
-const noPanel = { task: null, worktree: null, session: null }
+const noPanel = { goal: null, worktree: null, session: null }
 // Values that belong to one page; going to another page drops them.
 const pageOnly = { ...noPanel, tab: null, repo: null }
 
@@ -133,7 +133,7 @@ export const ui = reactive({
   get query(): string { return query.value },
   set query(v: string) { query.value = v },
   get selected(): null | { kind: ItemKind; id: string } {
-    if (route.value.name === "chat-new") return null   // ?task= attaches a task there
+    if (route.value.name === "chat-new") return null   // ?goal= attaches a goal there
     for (const kind of KINDS) {
       const id = param(kind)
       if (id) return { kind, id }
@@ -157,27 +157,27 @@ export const viewTo = (view: View) => withQuery(pageOnly, view === "home" ? "/" 
 /** A project's own copy of a page. */
 export const scopedTo = (slug: string, view: (typeof SCOPED_VIEWS)[number]) => withQuery(pageOnly, `/projects/${encodeURIComponent(slug)}/${view}`)
 export const projectTo = (slug: string) => withQuery(pageOnly, `/projects/${encodeURIComponent(slug)}`)
-/** One task as a full page. Task ids are <project>/<task>. */
-export const taskTo = (t: { id: string; project: string }) =>
-  withQuery(pageOnly, `/projects/${encodeURIComponent(t.project)}/tasks/${encodeURIComponent(t.id.slice(t.project.length + 1))}`)
-/** The task the task page shows. */
-export const pageTaskId = computed(() => (route.value.name === "task" ? `${route.value.params.slug}/${route.value.params.task}` : null))
-/** The Tasks page on one tab; with a slug, that project's Tasks page. */
-export const tasksTo = (tab: TaskTab = "active", slug: string | null = null) =>
-  withQuery({ ...pageOnly, tab: tab === "active" ? null : tab }, slug ? `/projects/${encodeURIComponent(slug)}/tasks` : "/tasks")
+/** One goal as a full page. Goal ids are <project>/<goal>. */
+export const goalTo = (t: { id: string; project: string }) =>
+  withQuery(pageOnly, `/projects/${encodeURIComponent(t.project)}/goals/${encodeURIComponent(t.id.slice(t.project.length + 1))}`)
+/** The goal the goal page shows. */
+export const pageGoalId = computed(() => (route.value.name === "goal" ? `${route.value.params.slug}/${route.value.params.goal}` : null))
+/** The Goals page on one tab; with a slug, that project's Goals page. */
+export const goalsTo = (tab: GoalTab = "active", slug: string | null = null) =>
+  withQuery({ ...pageOnly, tab: tab === "active" ? null : tab }, slug ? `/projects/${encodeURIComponent(slug)}/goals` : "/goals")
 /** One chat. */
 export const chatTo = (id: string) => withQuery(pageOnly, `/chats/${encodeURIComponent(id)}`)
-/** The New chat screen; with a task ("project/task"), that task attached and its project chosen. */
-export const newChatTo = (task?: string) => withQuery({ ...pageOnly, task: task ?? null }, "/chats/new")
+/** The New chat screen; with a goal ("project/goal"), that goal attached and its project chosen. */
+export const newChatTo = (goal?: string) => withQuery({ ...pageOnly, goal: goal ?? null }, "/chats/new")
 /** The chat the chat page shows. */
 export const pageChatId = computed(() => (route.value.name === "chat" ? String(route.value.params.id) : null))
-/** The task the New chat screen attaches first (?task=). */
-export const newChatTask = computed(() => (route.value.name === "chat-new" ? param("task") : null))
+/** The goal the New chat screen attaches first (?goal=). */
+export const newChatGoal = computed(() => (route.value.name === "chat-new" ? param("goal") : null))
 
-/** The Tasks page section a link asks for (?tab=); the page opens and scrolls to it. */
-export const taskTab = computed<TaskTab>(() => {
+/** The Goals page section a link asks for (?tab=); the page opens and scrolls to it. */
+export const goalTab = computed<GoalTab>(() => {
   const t = param("tab")
-  return (TASK_TABS as string[]).includes(t ?? "") ? (t as TaskTab) : "active"
+  return (GOAL_TABS as string[]).includes(t ?? "") ? (t as GoalTab) : "active"
 })
 /** The Releases page with one repo open. */
 export const releaseTo = (repoKey: string) => withQuery({ ...pageOnly, repo: repoKey }, "/releases")
@@ -261,9 +261,9 @@ export function confirm(req: ConfirmRequest): Promise<{ ok: boolean; checked: st
 export const paletteOpen = ref(false)
 export const shortcutsOpen = ref(false)
 export const newProjectOpen = ref(false)
-// New task: the dialog's open state and how it was opened. From a chat's
-// Attach task list the project is fixed and the new task is attached on success.
-export const newTask = reactive({ open: false, project: null as string | null, fixed: false, name: "", onCreated: null as ((id: string) => void) | null })
-export function openNewTask(opts: { project?: string | null; fixed?: boolean; name?: string; onCreated?: (id: string) => void } = {}): void {
-  Object.assign(newTask, { project: opts.project ?? null, fixed: opts.fixed ?? false, name: opts.name ?? "", onCreated: opts.onCreated ?? null, open: true })
+// New goal: the dialog's open state and how it was opened. From a chat's
+// Attach goal list the project is fixed and the new goal is attached on success.
+export const newGoal = reactive({ open: false, project: null as string | null, fixed: false, name: "", onCreated: null as ((id: string) => void) | null })
+export function openNewGoal(opts: { project?: string | null; fixed?: boolean; name?: string; onCreated?: (id: string) => void } = {}): void {
+  Object.assign(newGoal, { project: opts.project ?? null, fixed: opts.fixed ?? false, name: opts.name ?? "", onCreated: opts.onCreated ?? null, open: true })
 }

@@ -1,32 +1,32 @@
 <script setup lang="ts">
-// The chat panel's Context tab: the attached tasks (each with its status and
-// who attached it; Attach task adds one of the project's active tasks, the
+// The chat panel's Context tab: the attached goals (each with its status and
+// who attached it; Attach goal adds one of the project's active goals, the
 // row menu detaches), the chat's own sessions (state, harness, tokens, and
-// the notes switch), the other live sessions on those tasks or their
-// worktrees, and the tasks' worktrees with their changed files.
+// the notes switch), the other live sessions on those goals or their
+// worktrees, and the goals' worktrees with their changed files.
 import { computed, ref } from "vue"
 import { RouterLink } from "vue-router"
 import { Info, Unlink } from "@lucide/vue"
 import { Switch } from "@/components/ui/switch"
-import AttachTaskButton from "./AttachTaskButton.vue"
+import AttachGoalButton from "./AttachGoalButton.vue"
 import IconTip from "./IconTip.vue"
 import RowMenu, { type MenuItem } from "./RowMenu.vue"
 import { SESSION, plural } from "@/lib/format"
 import { ACTION_ICON } from "@/lib/icons"
 import { sessionTitle } from "@/lib/sessions"
-import { sessions, taskById, worktreeById } from "@/lib/store"
+import { sessions, goalById, worktreeById } from "@/lib/store"
 import { itemTo, open } from "@/lib/ui"
 import { agentLabel, findSession, relatedSessions, sessionTokens } from "@/lib/chat"
 import { setIsolated } from "@/lib/dispatch"
-import { attachTask, detachTask } from "@/lib/chats"
+import { attachGoal, detachGoal } from "@/lib/chats"
 import type { ChatLog } from "@/lib/types"
 
 const props = defineProps<{ log: ChatLog }>()
 const emit = defineEmits<{ changed: []; error: [message: string] }>()
 const chatId = computed(() => props.log.chat.chat_id)
 
-const attached = computed(() => props.log.tasks.map((a) => ({ ...a, row: taskById.value.get(a.task) })))
-const slug = (task: string) => task.split("/").slice(1).join("/") || task
+const attached = computed(() => props.log.goals.map((a) => ({ ...a, row: goalById.value.get(a.goal) })))
+const slug = (goal: string) => goal.split("/").slice(1).join("/") || goal
 const by = (b: string) => (b === "user" ? "attached by you" : `attached by ${agentLabel(b)}`)
 
 const busy = ref(false)
@@ -41,10 +41,10 @@ async function run(fn: () => Promise<void>) {
     busy.value = false
   }
 }
-const attach = (task: string) => run(() => attachTask(chatId.value, task))
-const menu = (task: string): MenuItem[] => [
-  ...(taskById.value.has(task) ? [{ label: "Open task", icon: ACTION_ICON.task, run: () => open("task", task) }] : []),
-  { label: "Detach", icon: Unlink, danger: true, run: () => void run(() => detachTask(chatId.value, task)) },
+const attach = (goal: string) => run(() => attachGoal(chatId.value, goal))
+const menu = (goal: string): MenuItem[] => [
+  ...(goalById.value.has(goal) ? [{ label: "Open goal", icon: ACTION_ICON.goal, run: () => open("goal", goal) }] : []),
+  { label: "Detach", icon: Unlink, danger: true, run: () => void run(() => detachGoal(chatId.value, goal)) },
 ]
 
 // The chat's own sessions: each log with its session row, when the row is on the page.
@@ -73,7 +73,7 @@ const worktrees = computed(() => attached.value
   .filter((w): w is NonNullable<typeof w> => !!w))
 const related = computed(() => relatedSessions(
   sessions.value.filter((s) => s.state !== "ended"),
-  props.log.tasks.map((a) => a.task),
+  props.log.goals.map((a) => a.goal),
   worktrees.value.map((w) => w.id),
   own.value.flatMap((o) => (o.row ? [o.row.id] : [])),
 ))
@@ -81,20 +81,20 @@ const related = computed(() => relatedSessions(
 
 <template>
   <div class="flex flex-col gap-6 p-4 text-sm">
-    <section aria-labelledby="ctx-tasks-h" class="flex flex-col gap-2">
+    <section aria-labelledby="ctx-goals-h" class="flex flex-col gap-2">
       <div class="flex items-center gap-2">
-        <h3 id="ctx-tasks-h" class="text-xs font-medium text-muted-foreground">Tasks</h3>
-        <span class="ml-auto"><AttachTaskButton :project="log.chat.project" :attached="log.tasks.map((a) => a.task)" :disabled="busy" @pick="attach" /></span>
+        <h3 id="ctx-goals-h" class="text-xs font-medium text-muted-foreground">Goals</h3>
+        <span class="ml-auto"><AttachGoalButton :project="log.chat.project" :attached="log.goals.map((a) => a.goal)" :disabled="busy" @pick="attach" /></span>
       </div>
-      <p v-if="!attached.length" class="text-muted-foreground">No tasks attached</p>
+      <p v-if="!attached.length" class="text-muted-foreground">No goals attached</p>
       <ul v-else class="flex flex-col gap-2">
-        <li v-for="a in attached" :key="a.task" class="flex items-start gap-2 rounded-lg border p-3">
+        <li v-for="a in attached" :key="a.goal" class="flex items-start gap-2 rounded-lg border p-3">
           <div class="min-w-0 flex-1">
-            <RouterLink v-if="a.row" :to="itemTo('task', a.task)" class="block truncate -mx-1 rounded-sm px-1 font-mono text-xs outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring">{{ slug(a.task) }}</RouterLink>
-            <p v-else class="truncate font-mono text-xs">{{ slug(a.task) }}</p>
+            <RouterLink v-if="a.row" :to="itemTo('goal', a.goal)" class="block truncate -mx-1 rounded-sm px-1 font-mono text-xs outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring">{{ slug(a.goal) }}</RouterLink>
+            <p v-else class="truncate font-mono text-xs">{{ slug(a.goal) }}</p>
             <p class="mt-1 text-xs text-muted-foreground">{{ a.row ? `${a.row.status_raw} · ` : "" }}{{ by(a.by) }}</p>
           </div>
-          <RowMenu :items="menu(a.task)" :label="`More actions for ${slug(a.task)}`" />
+          <RowMenu :items="menu(a.goal)" :label="`More actions for ${slug(a.goal)}`" />
         </li>
       </ul>
     </section>

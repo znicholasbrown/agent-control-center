@@ -2,14 +2,14 @@
 // page lists. The query language itself is in query.ts.
 import { computed } from "vue"
 import { hasLocalWork } from "./format"
-import { now, projectName, projects, repos, sessions, tasks, worktrees } from "./store"
+import { now, projectName, projects, repos, sessions, goals, worktrees } from "./store"
 import { matchItem, suggest, type Facts, type Item, type Key, type Kind, type Page } from "./query"
 import { tokens, ui, type View } from "./ui"
-import type { Project, Repo, Session, Task, Worktree } from "./types"
+import type { Project, Repo, Session, Goal, Worktree } from "./types"
 
-const TASK: Kind = {
-  name: "task",
-  is: { active: "active task", paused: "paused task", cleanup: "task that needs cleanup", finished: "finished task" },
+const GOAL: Kind = {
+  name: "goal",
+  is: { active: "active goal", paused: "paused goal", cleanup: "goal that needs cleanup", finished: "finished goal" },
   has: { worktree: "has a worktree", branch: "has a branch", ticket: "has a ticket", session: "has a session" },
 }
 const WORKTREE: Kind = {
@@ -26,7 +26,7 @@ const WORKTREE: Kind = {
     gone: "remote branch deleted",
     missing: "folder is missing",
   },
-  has: { task: "has a task", pr: "has a PR", branch: "has a branch" },
+  has: { goal: "has a goal", pr: "has a PR", branch: "has a branch" },
 }
 const SESSION: Kind = {
   name: "session",
@@ -44,12 +44,12 @@ const PROJECT: Kind = {
   has: { code: "has code on disk", outcome: "has an outcome" },
 }
 
-const BUCKET_IS: Record<Task["bucket"], string> = { inflight: "active", paused: "paused", dangling: "cleanup", archived: "finished" }
+const BUCKET_IS: Record<Goal["bucket"], string> = { inflight: "active", paused: "paused", dangling: "cleanup", archived: "finished" }
 const repoOf = (worktreeId: string | null | undefined) => (worktreeId ? [worktreeId.split("/")[1]] : [])
 const yes = (pairs: Record<string, unknown>) => Object.keys(pairs).filter((k) => pairs[k])
 
 export const facts = {
-  task: (t: Task): Facts => ({
+  goal: (t: Goal): Facts => ({
     project: [t.project], repo: t.repo ? [t.repo] : repoOf(t.worktree_id),
     is: [BUCKET_IS[t.bucket]],
     has: yes({ worktree: t.worktree_id, branch: t.branch, ticket: t.ticket && t.ticket !== "none", session: t.sessions.length }),
@@ -64,8 +64,8 @@ export const facts = {
         merged: s === "merged" || s === "merged-elsewhere", released: w.released?.state === "released",
         unreleased: w.released?.state === "unreleased", ready: w.cleanup?.suggested, gone: s === "gone", missing: w.missing,
       }),
-      has: yes({ task: w.task_id, pr: w.pr, branch: w.branch }),
-      updated: w.last_activity, text: [w.id, w.branch, w.task_id, w.merge?.label, w.pr?.title, w.pr ? `#${w.pr.number}` : null],
+      has: yes({ goal: w.goal_id, pr: w.pr, branch: w.branch }),
+      updated: w.last_activity, text: [w.id, w.branch, w.goal_id, w.merge?.label, w.pr?.title, w.pr ? `#${w.pr.number}` : null],
     }
   },
   session: (s: Session): Facts => ({
@@ -86,14 +86,14 @@ export const facts = {
 }
 
 const PAGES: Record<View, Page> = {
-  home: { kinds: [TASK, WORKTREE, SESSION, REPO] },
-  tasks: { kinds: [TASK] },
-  task: { kinds: [TASK] },
+  home: { kinds: [GOAL, WORKTREE, SESSION, REPO] },
+  goals: { kinds: [GOAL] },
+  goal: { kinds: [GOAL] },
   worktrees: { kinds: [WORKTREE] },
   releases: { kinds: [REPO] },
   sessions: { kinds: [SESSION] },
   projects: { kinds: [PROJECT] },
-  project: { kinds: [TASK, WORKTREE, SESSION], scoped: true },
+  project: { kinds: [GOAL, WORKTREE, SESSION], scoped: true },
   settings: { kinds: [] },
   chat: { kinds: [] },
   "chat-new": { kinds: [] },
@@ -106,7 +106,7 @@ const keep = <T>(kind: Kind, f: (x: T) => Facts) => (x: T) => {
   return (!ui.scope || fx.project.includes(ui.scope)) && matchItem(tokens.value, fx, kind, page.value, now.value)
 }
 /** Whether a row passes the filter query on the current page. */
-export const keepTask = keep(TASK, facts.task)
+export const keepGoal = keep(GOAL, facts.goal)
 export const keepWorktree = keep(WORKTREE, facts.worktree)
 export const keepSession = keep(SESSION, facts.session)
 export const keepRepo = keep(REPO, facts.repo)
@@ -117,7 +117,7 @@ const pageItems = computed<Item[]>(() => {
   const inPage = (p: string | null | undefined) => !ui.scope || p === ui.scope
   const out: Item[] = []
   for (const kind of page.value.kinds) {
-    if (kind === TASK) for (const t of tasks.value) { if (inPage(t.project)) out.push({ kind, facts: facts.task(t) }) }
+    if (kind === GOAL) for (const t of goals.value) { if (inPage(t.project)) out.push({ kind, facts: facts.goal(t) }) }
     if (kind === WORKTREE) for (const w of worktrees.value) { if (!w.is_main && inPage(w.project)) out.push({ kind, facts: facts.worktree(w) }) }
     if (kind === SESSION) for (const s of sessions.value) { if (inPage(s.project)) out.push({ kind, facts: facts.session(s) }) }
     if (kind === REPO) for (const r of repos.value) out.push({ kind, facts: facts.repo(r) })

@@ -1,4 +1,4 @@
-// A small Markdown renderer for handoff files. It escapes all text first and
+// A small Markdown renderer for goal file files. It escapes all text first and
 // allows only http(s) links, so its output is safe for v-html.
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!)
 
@@ -41,7 +41,7 @@ export function renderMarkdown(text: string): { frontmatter: string; html: strin
   return { frontmatter, html: dropEmptySections(out).join("") }
 }
 
-// Handoff templates ship headings that agents leave empty. A heading with no
+// Goal file templates ship headings that agents leave empty. A heading with no
 // content before the next heading of the same or a higher level is dropped,
 // working from the end so a parent whose children were all empty goes too.
 // Only the view changes; the file keeps its headings.

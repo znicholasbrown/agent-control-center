@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // One project in the sidebar: its icon and name (a link to its page), and a
-// chevron that expands links to its own Tasks, Worktrees, and Sessions pages.
+// chevron that expands links to its own Goals, Worktrees, and Sessions pages.
 // The Projects and Archived projects groups both use it.
 import { computed } from "vue"
 import { RouterLink } from "vue-router"
@@ -10,17 +10,17 @@ import {
 } from "@/components/ui/sidebar"
 import ProjectIcon from "./ProjectIcon.vue"
 import { plural } from "@/lib/format"
-import { sessions, tasks, worktrees } from "@/lib/store"
-import { projectTo, scopedTo, tasksTo, ui, type View } from "@/lib/ui"
+import { sessions, goals, worktrees } from "@/lib/store"
+import { projectTo, scopedTo, goalsTo, ui, type View } from "@/lib/ui"
 import type { Project } from "@/lib/types"
 
 const props = defineProps<{ project: Project; expanded: boolean }>()
 defineEmits<{ toggle: [] }>()
 const p = computed(() => props.project)
 const own = (slug: string | null | undefined) => slug === p.value.slug
-const openCount = computed(() => tasks.value.filter((t) => own(t.project) && (t.bucket === "inflight" || t.bucket === "dangling")).length)
+const openCount = computed(() => goals.value.filter((t) => own(t.project) && (t.bucket === "inflight" || t.bucket === "dangling")).length)
 const subPages = computed(() => [
-  { view: "tasks" as View, label: "Tasks", n: tasks.value.filter((t) => own(t.project) && t.bucket === "inflight").length, to: tasksTo("active", p.value.slug) },
+  { view: "goals" as View, label: "Goals", n: goals.value.filter((t) => own(t.project) && t.bucket === "inflight").length, to: goalsTo("active", p.value.slug) },
   { view: "worktrees" as View, label: "Worktrees", n: worktrees.value.filter((w) => own(w.project) && !w.is_main).length, to: scopedTo(p.value.slug, "worktrees") },
   { view: "sessions" as View, label: "Sessions", n: sessions.value.filter((s) => own(s.project) && s.state !== "ended").length, to: scopedTo(p.value.slug, "sessions") },
 ])
@@ -28,7 +28,7 @@ const subPages = computed(() => [
 
 <template>
   <SidebarMenuItem>
-    <SidebarMenuButton as-child :is-active="ui.view === 'project' && ui.page === p.slug" class="pr-8" :aria-label="`${p.name}, ${plural(openCount, 'open task')}`">
+    <SidebarMenuButton as-child :is-active="ui.view === 'project' && ui.page === p.slug" class="pr-8" :aria-label="`${p.name}, ${plural(openCount, 'open goal')}`">
       <RouterLink :to="projectTo(p.slug)"><ProjectIcon :project="p" /><span class="min-w-0 truncate">{{ p.name }}</span></RouterLink>
     </SidebarMenuButton>
     <SidebarMenuAction :aria-label="`${expanded ? 'Hide' : 'Show'} pages for ${p.name}`" :aria-expanded="expanded" @click="$emit('toggle')">

@@ -1,5 +1,5 @@
 // The chat API: read a chat, start one, send a message, attach or detach a
-// task, rename it, and delete it. A refusal comes back as the CLI's one error line,
+// goal, rename it, and delete it. A refusal comes back as the CLI's one error line,
 // which the rejected promise carries. Stop and the notes switch act on one
 // dispatch (lib/dispatch.ts).
 import { getJSON, post } from "./store"
@@ -20,7 +20,7 @@ export type MessageFile = { n: number; name: string } | { n: number; path: strin
 /** What a send carries besides the text. */
 export interface Attachments { images: MessageImage[]; files: MessageFile[] }
 
-export async function newChat(b: { project: string; tasks: string[]; agent: string; model?: string; message: string } & Partial<Attachments>): Promise<string> {
+export async function newChat(b: { project: string; goals: string[]; agent: string; model?: string; message: string } & Partial<Attachments>): Promise<string> {
   return (await post<{ id: string }>("/api/chat/new", b)).id
 }
 
@@ -60,12 +60,12 @@ export async function uploadAttachment(file: File): Promise<{ kind: "image" | "f
   return post<{ kind: "image" | "file"; name: string }>("/api/chat/upload", { data: btoa(bin), filename: file.name })
 }
 
-export async function attachTask(id: string, task: string): Promise<void> {
-  await post("/api/chat/attach", { id, task })
+export async function attachGoal(id: string, goal: string): Promise<void> {
+  await post("/api/chat/attach", { id, goal })
 }
 
-export async function detachTask(id: string, task: string): Promise<void> {
-  await post("/api/chat/detach", { id, task })
+export async function detachGoal(id: string, goal: string): Promise<void> {
+  await post("/api/chat/detach", { id, goal })
 }
 
 export async function renameChat(id: string, title: string): Promise<void> {

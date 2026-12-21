@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // The chat panel's Files tab: a search over the chat's worktrees and project
 // docs, then the open files (close one with its X), the files the chat's
-// agents read or edited (newest first), the attached tasks' handoffs and the
-// project's notes, and the attached tasks' worktrees (open one to list its
+// agents read or edited (newest first), the attached goals' goal files and the
+// project's notes, and the attached goals' worktrees (open one to list its
 // files). A click opens the file next to this list or in its place. Rows
 // are buttons with a hover background; no underlines.
 // The lists are fetched when the tab opens, when the chat changes, and when
@@ -124,14 +124,14 @@ const heading = "flex items-center gap-1.5 px-2 text-xs font-medium text-muted-f
         </section>
 
         <section aria-labelledby="files-docs-h" class="flex flex-col gap-0.5">
-          <h3 id="files-docs-h" :class="heading">Handoffs and notes <span class="font-normal tabular-nums">{{ files.docs.length || "" }}</span></h3>
-          <p v-if="!files.docs.length" class="px-2 text-muted-foreground">No handoffs or notes</p>
+          <h3 id="files-docs-h" :class="heading">Goal files and notes <span class="font-normal tabular-nums">{{ files.docs.length || "" }}</span></h3>
+          <p v-if="!files.docs.length" class="px-2 text-muted-foreground">No goal files or notes</p>
           <FileRow v-for="p in files.docs" :key="p" :path="p" :project="project" :active="p === active" @open="emit('open', $event)" />
         </section>
 
         <section aria-labelledby="files-wt-h" class="flex flex-col gap-0.5">
           <h3 id="files-wt-h" :class="heading">Worktrees</h3>
-          <p v-if="!files.worktrees.length" class="px-2 text-muted-foreground">No worktrees on the attached tasks</p>
+          <p v-if="!files.worktrees.length" class="px-2 text-muted-foreground">No worktrees on the attached goals</p>
           <Collapsible v-for="w in files.worktrees" :key="w.id" :open="expanded.has(w.path)" @update:open="toggle(w)">
             <CollapsibleTrigger
               class="group/wt flex w-full min-w-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-left outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring">

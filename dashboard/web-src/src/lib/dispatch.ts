@@ -8,7 +8,7 @@ import type { DispatchLog } from "./types"
 
 export {
   AGENTS, agentLabel, chatEntries, chatTurns, defaultAgent, findSession, logLoader, logTurns, modelSuggestions, newestDispatch, recentChats,
-  relatedSessions, sessionTokens, showTurns, STALE_ERROR, targetSession, taskChat, type ChatEntry, type ChatTurn, type TaskTurn,
+  relatedSessions, sessionTokens, showTurns, STALE_ERROR, targetSession, goalChat, type ChatEntry, type ChatTurn, type GoalTurn,
 } from "./chat"
 
 export const fetchLog = (id: string) => getJSON<DispatchLog>(`/api/dispatch/log?id=${encodeURIComponent(id)}`)
@@ -18,7 +18,7 @@ export async function sendMessage(id: string, message: string, model?: string): 
   await post("/api/dispatch/send", model ? { id, message, model } : { id, message })
 }
 
-/** isolated: no notes about the other sessions of the task go to this session. */
+/** isolated: no notes about the other sessions of the goal go to this session. */
 export async function setIsolated(id: string, isolated: boolean): Promise<void> {
   await post("/api/dispatch/isolate", { id, isolated })
 }

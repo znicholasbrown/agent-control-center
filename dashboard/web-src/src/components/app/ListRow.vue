@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // One list row. Clicking anywhere on it opens the details panel: the title is
-// a link (?task=<id> and so on) whose ::after covers the row, so keyboard and
+// a link (?goal=<id> and so on) whose ::after covers the row, so keyboard and
 // screen-reader users get one clear control, and ⌘-click opens a new tab.
 // Links and controls inside the row sit above it.
 // The row's buttons and ⋯ menu show only on hover, on keyboard focus inside
@@ -18,7 +18,7 @@ import { itemTo, ui } from "@/lib/ui"
 
 const props = defineProps<{
   title: string
-  kind?: "task" | "worktree" | "session"
+  kind?: "goal" | "worktree" | "session"
   id?: string
   checked?: boolean                // the row is in the selection (lib/selection.ts)
 }>()

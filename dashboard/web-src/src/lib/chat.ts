@@ -1,7 +1,7 @@
 // The dispatch chat's items grouped into turns: each user message starts a
 // turn, and the tool lines, agent text, and end that follow belong to it.
 // Pure, so the unit tests import it without the page (tests/web-chat.test.ts).
-import type { ChatEvent, ChatItem, Task, Tokens } from "./types"
+import type { ChatEvent, ChatItem, Goal, Tokens } from "./types"
 
 export const STALE_ERROR = "The turn stopped without finishing"
 
@@ -63,19 +63,19 @@ export function logTurns(log: { items: ChatItem[]; running: boolean; stale: bool
   return log ? chatTurns(log.items, log.stale || !log.running) : []
 }
 
-/** The task's most recent dispatched session ("project/task" id), if any. */
-export function newestDispatch<S extends { task: string | null; started_at: string | null; dispatch?: unknown }>(sessions: S[], taskId: string): S | undefined {
+/** The goal's most recent dispatched session ("project/goal" id), if any. */
+export function newestDispatch<S extends { goal: string | null; started_at: string | null; dispatch?: unknown }>(sessions: S[], goalId: string): S | undefined {
   return sessions
-    .filter((s) => s.task === taskId && s.dispatch)
+    .filter((s) => s.goal === goalId && s.dispatch)
     .sort((a, b) => (b.started_at ?? "").localeCompare(a.started_at ?? ""))[0]
 }
 
 /**
- * The task's newest chat: the first chat that has the task attached, in the
+ * The goal's newest chat: the first chat that has the goal attached, in the
  * snapshot's order (newest first). undefined when no chat has it.
  */
-export function newestTaskChat<C extends { tasks: string[] }>(chats: C[], taskId: string): C | undefined {
-  return chats.find((c) => c.tasks.includes(taskId))
+export function newestGoalChat<C extends { goals: string[] }>(chats: C[], goalId: string): C | undefined {
+  return chats.find((c) => c.goals.includes(goalId))
 }
 
 /**
@@ -131,7 +131,7 @@ export interface QueuedMessage { qid: string; message: string; model: string | n
  * A turn of a chat. ChatTurn.agent holds the reply texts, so the
  * harness that ran the turn is `harness` ("claude" or "codex").
  */
-export interface TaskTurn extends ChatTurn {
+export interface GoalTurn extends ChatTurn {
   harness: string
   dispatchId: string
   /** The session's working folder: tool paths are relative to it. */
@@ -150,8 +150,8 @@ export interface TaskTurn extends ChatTurn {
  * Every session's turns in the time order of their user messages. Each
  * session fails its own open last turn when it runs no turn now.
  */
-export function taskChat(sessions: SessionLog[]): TaskTurn[] {
-  const all: { turn: TaskTurn; at: string }[] = []
+export function goalChat(sessions: SessionLog[]): GoalTurn[] {
+  const all: { turn: GoalTurn; at: string }[] = []
   for (const s of sessions) {
     for (const [n, { turn, first }] of grouped(s.items, s.stale || !s.running).entries()) {
       const user = first.type === "user" ? first : null
@@ -169,7 +169,7 @@ export function taskChat(sessions: SessionLog[]): TaskTurn[] {
 }
 
 /** The turns the chat filter shows: "all", or one harness. */
-export function showTurns(turns: TaskTurn[], show: string): TaskTurn[] {
+export function showTurns(turns: GoalTurn[], show: string): GoalTurn[] {
   return show === "all" ? turns : turns.filter((t) => t.harness === show)
 }
 
@@ -187,7 +187,7 @@ export function defaultAgent(turns: { harness: string }[]): string {
   return turns[turns.length - 1]?.harness ?? "claude"
 }
 
-/** The distinct models used with that harness on the task, newest first. */
+/** The distinct models used with that harness on the goal, newest first. */
 export function modelSuggestions(sessions: SessionLog[], agent: string): string[] {
   const used: { model: string; at: string }[] = []
   for (const s of sessions) {
@@ -220,7 +220,7 @@ export function sessionTokens(items: ChatItem[]): Tokens {
 }
 
 /** One line of a chat's conversation: a turn, or an attach or detach. */
-export type ChatEntry = { kind: "turn"; turn: TaskTurn } | { kind: "event"; event: ChatEvent }
+export type ChatEntry = { kind: "turn"; turn: GoalTurn } | { kind: "event"; event: ChatEvent }
 
 /**
  * The chat's turns and its attach and detach events in time order. An event
@@ -229,7 +229,7 @@ export type ChatEntry = { kind: "turn"; turn: TaskTurn } | { kind: "event"; even
 export function chatEntries(sessions: SessionLog[], events: ChatEvent[]): ChatEntry[] {
   const all: { e: ChatEntry; at: string; rank: number }[] = [
     ...events.map((event) => ({ e: { kind: "event" as const, event }, at: event.at, rank: 0 })),
-    ...taskChat(sessions).map((turn) => ({ e: { kind: "turn" as const, turn }, at: turn.at, rank: 1 })),
+    ...goalChat(sessions).map((turn) => ({ e: { kind: "turn" as const, turn }, at: turn.at, rank: 1 })),
   ]
   return all.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.rank - b.rank)).map((x) => x.e)
 }
@@ -245,24 +245,24 @@ export function recentChats<C extends { title: string }>(chats: C[], q: string, 
 }
 
 /**
- * Sessions that work on the chat's attached tasks (by task, or by one of
+ * Sessions that work on the chat's attached goals (by goal, or by one of
  * their worktrees) but are not the chat's own, most recent first.
  */
-export function relatedSessions<S extends { id: string; task: string | null; worktree_id: string | null; last_activity: string | null }>(
-  sessions: S[], tasks: string[], worktreeIds: string[], chatSessionIds: string[],
+export function relatedSessions<S extends { id: string; goal: string | null; worktree_id: string | null; last_activity: string | null }>(
+  sessions: S[], goals: string[], worktreeIds: string[], chatSessionIds: string[],
 ): S[] {
-  const t = new Set(tasks), w = new Set(worktreeIds), own = new Set(chatSessionIds)
+  const t = new Set(goals), w = new Set(worktreeIds), own = new Set(chatSessionIds)
   return sessions
-    .filter((s) => !own.has(s.id) && ((s.task !== null && t.has(s.task)) || (s.worktree_id !== null && w.has(s.worktree_id))))
+    .filter((s) => !own.has(s.id) && ((s.goal !== null && t.has(s.goal)) || (s.worktree_id !== null && w.has(s.worktree_id))))
     .sort((a, b) => (b.last_activity ?? "").localeCompare(a.last_activity ?? ""))
 }
 
 /**
- * What the New chat screen does with a ?task= that was not in the snapshot when
+ * What the New chat screen does with a ?goal= that was not in the snapshot when
  * the page opened. "drop" when the project is no longer the one the page chose
- * (the user picked another), "apply" once the task is in the snapshot, else "wait".
+ * (the user picked another), "apply" once the goal is in the snapshot, else "wait".
  */
-export function pendingTaskStep(hasRow: boolean, project: string, autoProject: string): "apply" | "drop" | "wait" {
+export function pendingGoalStep(hasRow: boolean, project: string, autoProject: string): "apply" | "drop" | "wait" {
   if (project !== autoProject) return "drop"
   return hasRow ? "apply" : "wait"
 }
@@ -365,16 +365,16 @@ export function splitWork(work: WorkItem[]): { work: WorkItem[]; reply: string |
   return { work: work.filter((_, i) => i !== last), reply: (work[last] as { text: string }).text }
 }
 
-// The Attach task list's groups, in this order: a chat can pick up active,
-// paused, and needs-cleanup work; finished tasks stay out.
+// The Attach goal list's groups, in this order: a chat can pick up active,
+// paused, and needs-cleanup work; finished goals stay out.
 const ATTACH_GROUPS = [["inflight", "Active"], ["paused", "Paused"], ["dangling", "Needs cleanup"]] as const
-export type AttachGroup = { title: (typeof ATTACH_GROUPS)[number][1]; tasks: Task[] }
+export type AttachGroup = { title: (typeof ATTACH_GROUPS)[number][1]; goals: Goal[] }
 
-/** The project's tasks a chat can attach, by group, newest activity first; attached ones are left out. */
-export function attachGroups(tasks: Task[], project: string, attached: string[]): AttachGroup[] {
-  const mine = tasks.filter((t) => t.project === project && t.task && !attached.includes(t.id))
-  const newest = (a: Task, b: Task) => (b.last_activity ?? "").localeCompare(a.last_activity ?? "") || a.id.localeCompare(b.id)
+/** The project's goals a chat can attach, by group, newest activity first; attached ones are left out. */
+export function attachGroups(goals: Goal[], project: string, attached: string[]): AttachGroup[] {
+  const mine = goals.filter((t) => t.project === project && t.goal && !attached.includes(t.id))
+  const newest = (a: Goal, b: Goal) => (b.last_activity ?? "").localeCompare(a.last_activity ?? "") || a.id.localeCompare(b.id)
   return ATTACH_GROUPS
-    .map(([bucket, title]) => ({ title, tasks: mine.filter((t) => t.bucket === bucket).sort(newest) }))
-    .filter((g) => g.tasks.length)
+    .map(([bucket, title]) => ({ title, goals: mine.filter((t) => t.bucket === bucket).sort(newest) }))
+    .filter((g) => g.goals.length)
 }

@@ -1,17 +1,17 @@
 <script setup lang="ts">
-// A task's tickets: each id in a badge, linked to its tracker (Linear,
+// A goal's tickets: each id in a badge, linked to its tracker (Linear,
 // GitHub, Jira), with the tracker named in a tooltip. The server places bare
 // ids (dashboard/server/tickets.ts); an id it cannot place stays plain text.
 import { computed } from "vue"
 import RefBadge from "./RefBadge.vue"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import type { Task } from "@/lib/types"
+import type { Goal } from "@/lib/types"
 
-const props = defineProps<{ task: Task }>()
+const props = defineProps<{ goal: Goal }>()
 const TRACKER: Record<string, string> = { linear: "Linear", github: "GitHub", jira: "Jira" }
-type Link = NonNullable<Task["ticket_links"]>[number]
+type Link = NonNullable<Goal["ticket_links"]>[number]
 const links = computed<Link[]>(() => {
-  const t = props.task
+  const t = props.goal
   if (t.ticket_links) return t.ticket_links
   // An older server sends only the raw value.
   if (!t.ticket || t.ticket === "none") return []

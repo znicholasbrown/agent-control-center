@@ -1,9 +1,9 @@
 <script setup lang="ts">
-// New task: the form asks for a project, a name, a file name, an optional goal,
-// and an optional ticket. The server runs bin/task-new and pushes the docs
-// (dashboard/server/new-task.ts); the steps show here while they run, as in
-// New project. Opened from a chat's Attach task list (lib/ui.ts openNewTask),
-// the project is fixed and the new task is attached when it exists.
+// New goal: the form asks for a project, a name, a file name, an optional description,
+// and an optional ticket. The server runs bin/goal-new and pushes the docs
+// (dashboard/server/new-goal.ts); the steps show here while they run, as in
+// New project. Opened from a chat's Attach goal list (lib/ui.ts openNewGoal),
+// the project is fixed and the new goal is attached when it exists.
 import { computed, reactive, ref, watch } from "vue"
 import { useRouter } from "vue-router"
 import { toast } from "vue-sonner"
@@ -14,13 +14,13 @@ import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
 import { fetchState, projects, streamPost } from "@/lib/store"
-import { newTask, taskTo, ui } from "@/lib/ui"
+import { newGoal, goalTo, ui } from "@/lib/ui"
 
 interface Created { id: string; pushed: boolean; push_error: string | null }
 type StepState = "waiting" | "running" | "done" | "blocked"
 
 const router = useRouter()
-const form = reactive({ project: "", name: "", slug: "", goal: "", ticket: "" })
+const form = reactive({ project: "", name: "", slug: "", description: "", ticket: "" })
 const slugEdited = ref(false)
 const error = ref<string | null>(null)
 const phase = ref<"form" | "running" | "done">("form")
@@ -33,9 +33,9 @@ const choices = computed(() => projects.value.filter((p) => p.status === "active
 
 watch(() => form.name, (n) => { if (!slugEdited.value) form.slug = slugify(n) })
 
-watch(() => newTask.open, (o) => {
+watch(() => newGoal.open, (o) => {
   if (!o || phase.value === "running") return
-  Object.assign(form, { project: newTask.project ?? ui.scope ?? "", name: newTask.name, slug: slugify(newTask.name), goal: "", ticket: "" })
+  Object.assign(form, { project: newGoal.project ?? ui.scope ?? "", name: newGoal.name, slug: slugify(newGoal.name), description: "", ticket: "" })
   slugEdited.value = false
   error.value = null
   phase.value = "form"
@@ -50,16 +50,16 @@ function setStep(id: string, state: StepState, detail?: string[]) {
 async function create() {
   // Keep the opener's choices: the dialog may close, and open again from
   // somewhere else, while this run's push still goes on.
-  const onCreated = newTask.onCreated
+  const onCreated = newGoal.onCreated
   const name = form.name
   error.value = null
   steps.value = [
-    { id: "write", label: "Write the handoff", state: "waiting" },
+    { id: "write", label: "Write the goal file", state: "waiting" },
     { id: "push", label: "Push the docs", state: "waiting" },
   ]
   let started = false
   try {
-    const r = await streamPost<Created>("/api/task/create", { ...form }, (step, state, detail) => {
+    const r = await streamPost<Created>("/api/goal/create", { ...form }, (step, state, detail) => {
       if (!started) { started = true; phase.value = "running" }
       setStep(step, state, detail)
     })
@@ -67,8 +67,8 @@ async function create() {
     phase.value = "done"
     await fetchState()
     if (onCreated) {
-      // From a chat: attach the task and close; the chat shows it.
-      newTask.open = false
+      // From a chat: attach the goal and close; the chat shows it.
+      newGoal.open = false
       onCreated(r.id)
       toast.success(`Created ${name}.`)
     } else if (r.pushed) {
@@ -83,24 +83,24 @@ async function create() {
 
 function openIt() {
   const r = created.value
-  newTask.open = false
-  if (r) void router.push(taskTo({ id: r.id, project: r.id.split("/")[0] }))
+  newGoal.open = false
+  if (r) void router.push(goalTo({ id: r.id, project: r.id.split("/")[0] }))
 }
 </script>
 
 <template>
-  <Dialog v-model:open="newTask.open">
+  <Dialog v-model:open="newGoal.open">
     <DialogContent class="sm:max-w-xl">
       <DialogHeader>
-        <DialogTitle>New task</DialogTitle>
-        <DialogDescription v-if="phase === 'form'">Creates the task's handoff. A worktree comes later, when work on code starts.</DialogDescription>
+        <DialogTitle>New goal</DialogTitle>
+        <DialogDescription v-if="phase === 'form'">Creates the goal file. A worktree comes later, when work on code starts.</DialogDescription>
         <DialogDescription v-else>{{ form.name }}</DialogDescription>
       </DialogHeader>
 
-      <form v-if="phase === 'form'" id="new-task" class="flex flex-col gap-4 text-sm" @submit.prevent="create">
+      <form v-if="phase === 'form'" id="new-goal" class="flex flex-col gap-4 text-sm" @submit.prevent="create">
         <div class="flex flex-col gap-1.5">
           <label for="nt-project" class="text-xs font-medium text-muted-foreground">Project</label>
-          <Select v-model="form.project" :disabled="newTask.fixed">
+          <Select v-model="form.project" :disabled="newGoal.fixed">
             <SelectTrigger id="nt-project" class="w-full"><SelectValue placeholder="Choose a project" /></SelectTrigger>
             <SelectContent>
               <SelectItem v-for="p in choices" :key="p.slug" :value="p.slug">{{ p.name }}</SelectItem>
@@ -116,8 +116,8 @@ function openIt() {
           <Input id="nt-slug" v-model="form.slug" class="font-mono text-xs" spellcheck="false" autocomplete="off" @input="slugEdited = true" />
         </div>
         <div class="flex flex-col gap-1.5">
-          <label for="nt-goal" class="text-xs font-medium text-muted-foreground">Goal (optional)</label>
-          <Textarea id="nt-goal" v-model="form.goal" rows="2" placeholder="What does done look like?" />
+          <label for="nt-description" class="text-xs font-medium text-muted-foreground">Description (optional)</label>
+          <Textarea id="nt-description" v-model="form.description" rows="2" placeholder="What does done look like?" />
         </div>
         <div class="flex flex-col gap-1.5">
           <label for="nt-ticket" class="text-xs font-medium text-muted-foreground">Ticket (optional)</label>
@@ -142,10 +142,10 @@ function openIt() {
 
       <DialogFooter>
         <template v-if="phase === 'form'">
-          <Button type="button" variant="ghost" @click="newTask.open = false">Cancel</Button>
-          <Button type="submit" form="new-task" :disabled="!form.project || !form.name.trim() || !form.slug">Create task</Button>
+          <Button type="button" variant="ghost" @click="newGoal.open = false">Cancel</Button>
+          <Button type="submit" form="new-goal" :disabled="!form.project || !form.name.trim() || !form.slug">Create goal</Button>
         </template>
-        <Button v-else :disabled="phase === 'running' || !created" @click="openIt">Open task</Button>
+        <Button v-else :disabled="phase === 'running' || !created" @click="openIt">Open goal</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>

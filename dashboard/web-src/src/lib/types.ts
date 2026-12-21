@@ -9,10 +9,10 @@ export type MergeState =
 
 export interface Reason { code: string; text: string }
 
-export interface Task {
+export interface Goal {
   id: string
   project: string
-  task: string | null
+  goal: string | null
   kind?: "orphan-worktree"
   title: string
   next_step?: string
@@ -30,7 +30,7 @@ export interface Task {
   updated?: string | null
   last_activity: string | null
   sessions: string[]
-  handoff_rel?: string
+  goal_rel?: string
 }
 
 export interface PullRequest {
@@ -69,8 +69,8 @@ export interface Worktree {
   merge?: { state: MergeState; label: string; into?: string; via?: string }
   released?: { state: "released" | "unreleased" | "unknown" | "no-releases"; tag?: string | null }
   cleanup?: { safe: boolean; suggested: boolean; reason: string }
-  task_id: string | null
-  task_status: string | null
+  goal_id: string | null
+  goal_status: string | null
   last_activity: string | null
 }
 
@@ -121,8 +121,8 @@ export interface Session {
   /** When the current turn started (the last prompt you sent); missing in records from before. */
   turn_started?: string | null
   mode: "interactive" | "dispatched"
-  /** "project/task" when the agent was started for a task. */
-  task: string | null
+  /** "project/goal" when the agent was started for a goal. */
+  goal: string | null
   /** Null when the agent has no resume command. */
   resume: string | null
   /** Set when the page started the session without a terminal (a dispatch). */
@@ -145,7 +145,7 @@ export type ChatItem =
 
 /** GET /api/dispatch/log: the chat of one dispatch. */
 export interface DispatchLog {
-  meta: { dispatch_id: string; agent: string; model: string | null; task?: string; chat_id?: string; cwd: string; session_id: string | null; created_at: string; isolated?: boolean }
+  meta: { dispatch_id: string; agent: string; model: string | null; goal?: string; chat_id?: string; cwd: string; session_id: string | null; created_at: string; isolated?: boolean }
   items: ChatItem[]
   running: boolean
   /** The turn's runner died: a last turn without an end failed. */
@@ -156,7 +156,7 @@ export interface DispatchLog {
 export interface ChatFiles {
   /** Files the chat's agents read or edited, newest first. */
   recent: { path: string; action: "read" | "edit"; agent: string; at: string }[]
-  /** Attached tasks' handoffs, the project's notes (newest first), PROJECT.md. */
+  /** Attached goals' goal files, the project's notes (newest first), PROJECT.md. */
   docs: string[]
   /** id: "project/repo/name". dirty: changed files, untracked not counted. */
   worktrees: { id: string; path: string; dirty: number }[]
@@ -174,18 +174,18 @@ export interface ChatSummary {
   /** The newest dispatch activity, else created_at. */
   last_at: string
   state: "working" | "needs-you" | "waiting"
-  /** "project/task" ids now attached. */
-  tasks: string[]
+  /** "project/goal" ids now attached. */
+  goals: string[]
   agents: string[]
 }
 
 /** An attach or detach, as stored in the chat (server chat.ts). */
-export interface ChatEvent { type: "attach" | "detach"; task: string; by: string; at: string }
+export interface ChatEvent { type: "attach" | "detach"; goal: string; by: string; at: string }
 
-/** GET /api/chat?id=: one chat, its attached tasks, and the log of each session, oldest first. */
+/** GET /api/chat?id=: one chat, its attached goals, and the log of each session, oldest first. */
 export interface ChatLog {
   chat: { chat_id: string; project: string; title: string; created_at: string; events: ChatEvent[] }
-  tasks: { task: string; by: string; at: string }[]
+  goals: { goal: string; by: string; at: string }[]
   /** Each session's log, with the messages queued for its running turn. */
   sessions: (DispatchLog & { queue?: { qid: string; message: string; model: string | null; at: string }[] })[]
 }
@@ -195,7 +195,7 @@ export interface Clone {
   in_manifest: boolean
   cloned: boolean
   worktrees: number
-  open_tasks: number
+  open_goals: number
   size_kb: number | null
   last_activity: string | null
   flags: Reason[]
@@ -213,7 +213,7 @@ export interface Project {
   clones: Clone[]
   flags: Reason[]
   size_kb: number | null
-  tasks: Record<Bucket, number>
+  goals: Record<Bucket, number>
 }
 
 export interface Snapshot {
@@ -230,7 +230,7 @@ export interface Snapshot {
   projects: Project[]
   repos: Repo[]
   worktrees: Worktree[]
-  tasks: Task[]
+  goals: Goal[]
   sessions: Session[]
   chats: ChatSummary[]
   counts: Record<string, number>
@@ -241,6 +241,6 @@ export interface CheckResult {
   ignored: string[]
   worktrees?: string[]
   clones?: string[]
-  open_tasks?: string[]
+  open_goals?: string[]
   outcome_missing?: boolean
 }

@@ -1,9 +1,9 @@
 <script setup lang="ts">
-// The New chat screen (/chats/new): the message box, the project, the tasks
+// The New chat screen (/chats/new): the message box, the project, the goals
 // to attach, and the harness and model of the first message. Start creates
-// the chat with the first message and opens it. ?task=<project/task> chooses
-// that task's project and attaches the task. Under the box, the project's
-// active tasks attach with one click.
+// the chat with the first message and opens it. ?goal=<project/goal> chooses
+// that goal's project and attaches the goal. Under the box, the project's
+// active goals attach with one click.
 // When the chat was created but its first message failed, the chat opens
 // anyway with the error under its message box, so you can send again.
 import { computed, ref, watch } from "vue"
@@ -12,27 +12,27 @@ import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import AttachTaskButton from "@/components/app/AttachTaskButton.vue"
+import AttachGoalButton from "@/components/app/AttachGoalButton.vue"
 import ChatComposer from "@/components/app/ChatComposer.vue"
 import ProjectIcon from "@/components/app/ProjectIcon.vue"
-import { ApiError, activeTasks, chats, projectName, projects, taskById } from "@/lib/store"
-import { pendingTaskStep } from "@/lib/chat"
+import { ApiError, activeGoals, chats, projectName, projects, goalById } from "@/lib/store"
+import { pendingGoalStep } from "@/lib/chat"
 import { newChat, type Attachments } from "@/lib/chats"
-import { chatTo, newChatTask, router } from "@/lib/ui"
+import { chatTo, newChatGoal, router } from "@/lib/ui"
 
 const openProjects = computed(() => projects.value.filter((p) => p.status !== "done").sort((a, b) => a.name.localeCompare(b.name)))
 const project = ref<string>("")
 const attached = ref<string[]>([])
-// The project and tasks the URL asks for; else the project of the newest chat, else the first project.
-// A ?task= that the snapshot does not have yet stays pending: it applies once the
-// task arrives, unless you picked another project first.
+// The project and goals the URL asks for; else the project of the newest chat, else the first project.
+// A ?goal= that the snapshot does not have yet stays pending: it applies once the
+// goal arrives, unless you picked another project first.
 const pending = ref<string | null>(null)
 let autoProject = ""
 const choose = (p: string) => { project.value = p; autoProject = p }
 function fromUrl() {
-  const t = newChatTask.value
-  const row = t ? taskById.value.get(t) : undefined
-  if (row?.task) {
+  const t = newChatGoal.value
+  const row = t ? goalById.value.get(t) : undefined
+  if (row?.goal) {
     pending.value = null
     choose(row.project)
     attached.value = [row.id]
@@ -42,23 +42,23 @@ function fromUrl() {
   attached.value = []
   choose(chats.value[0]?.project ?? openProjects.value[0]?.slug ?? "")
 }
-watch(newChatTask, fromUrl, { immediate: true })
+watch(newChatGoal, fromUrl, { immediate: true })
 // The snapshot can arrive after the page: choose then.
-watch(() => projects.value.length + taskById.value.size + chats.value.length, () => {
+watch(() => projects.value.length + goalById.value.size + chats.value.length, () => {
   if (!pending.value) {
     if (!project.value) fromUrl()
     return
   }
-  const step = pendingTaskStep(!!taskById.value.get(pending.value)?.task, project.value, autoProject)
+  const step = pendingGoalStep(!!goalById.value.get(pending.value)?.goal, project.value, autoProject)
   if (step === "drop") pending.value = null
   else if (step === "apply") fromUrl()
   else if (!project.value) choose(chats.value[0]?.project ?? openProjects.value[0]?.slug ?? "")
 })
-// Every attached task belongs to the chat's project.
+// Every attached goal belongs to the chat's project.
 watch(project, (p) => { attached.value = attached.value.filter((t) => t.startsWith(`${p}/`)) })
 
-const slug = (task: string) => task.split("/").slice(1).join("/") || task
-const suggestions = computed(() => (project.value ? activeTasks(project.value).filter((t) => !attached.value.includes(t.id)) : []))
+const slug = (goal: string) => goal.split("/").slice(1).join("/") || goal
+const suggestions = computed(() => (project.value ? activeGoals(project.value).filter((t) => !attached.value.includes(t.id)) : []))
 const attach = (t: string) => { if (!attached.value.includes(t)) attached.value = [...attached.value, t] }
 const detach = (t: string) => { attached.value = attached.value.filter((x) => x !== t) }
 
@@ -66,7 +66,7 @@ const error = ref<string | null>(null)
 const chosen = computed(() => openProjects.value.find((p) => p.slug === project.value) ?? null)
 async function start(b: { agent: string; model?: string; message: string } & Attachments) {
   try {
-    const id = await newChat({ project: project.value, tasks: attached.value, agent: b.agent, model: b.model, message: b.message, images: b.images, files: b.files })
+    const id = await newChat({ project: project.value, goals: attached.value, agent: b.agent, model: b.model, message: b.message, images: b.images, files: b.files })
     void router.push(chatTo(id))
   } catch (e) {
     if (e instanceof ApiError && e.id) {
@@ -85,7 +85,7 @@ async function start(b: { agent: string; model?: string; message: string } & Att
       <h1 class="text-2xl font-semibold tracking-tight">New chat</h1>
       <ChatComposer v-model:error="error" draft-key="new" :send="start" submit-label="Start" :disabled="!project" autofocus>
         <template #chips>
-          <ul v-if="attached.length" class="flex flex-wrap gap-1.5 px-1" aria-label="Attached tasks">
+          <ul v-if="attached.length" class="flex flex-wrap gap-1.5 px-1" aria-label="Attached goals">
             <li v-for="t in attached" :key="t" class="inline-flex items-center gap-1 rounded-md border bg-muted/50 py-0.5 pr-0.5 pl-2 font-mono text-xs">
               {{ slug(t) }}
               <Tooltip>
@@ -114,13 +114,13 @@ async function start(b: { agent: string; model?: string; message: string } & Att
               </SelectItem>
             </SelectContent>
           </Select>
-          <AttachTaskButton variant="ghost" :project="project || null" :attached="attached" @pick="attach" />
+          <AttachGoalButton variant="ghost" :project="project || null" :attached="attached" @pick="attach" />
         </template>
       </ChatComposer>
       <section v-if="project && suggestions.length" aria-labelledby="new-chat-active-h" class="flex flex-col gap-2">
-        <h2 id="new-chat-active-h" class="text-xs font-medium text-muted-foreground">Active tasks in {{ projectName(project) }}</h2>
+        <h2 id="new-chat-active-h" class="text-xs font-medium text-muted-foreground">Active goals in {{ projectName(project) }}</h2>
         <div class="flex flex-wrap gap-2">
-          <Button v-for="t in suggestions" :key="t.id" type="button" variant="outline" size="sm" class="font-mono text-xs" @click="attach(t.id)">{{ t.task }}</Button>
+          <Button v-for="t in suggestions" :key="t.id" type="button" variant="outline" size="sm" class="font-mono text-xs" @click="attach(t.id)">{{ t.goal }}</Button>
         </div>
       </section>
     </div>
