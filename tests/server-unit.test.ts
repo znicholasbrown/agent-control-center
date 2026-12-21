@@ -1321,6 +1321,17 @@ test("a scan of a sandbox lists a chat with its agents, goals, and state", () =>
   });
 });
 
+test("a chat whose runner died mid-turn is lost", () => {
+  withStore((root) => {
+    const chat = createChat(root, "p", "Died");
+    createDispatch(root, { ...metaFor(ID_A), chat_id: chat.chat_id });
+    appendItems(root, ID_A, [{ type: "user", text: "a", at: "2026-12-15T10:00:01Z" }]);
+    fs.writeFileSync(path.join(dispatchDir(root, ID_A), "turn.lock"),
+      JSON.stringify({ pid: deadPid(), started: "old", at: "t" }));
+    assert.equal(new Center(root).chats()[0].state, "lost");
+  });
+});
+
 // ---- chat files ----
 
 function filesCenter() {

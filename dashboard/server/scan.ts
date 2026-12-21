@@ -971,8 +971,9 @@ export class Center {
 
   /**
    * One summary per chat, newest activity first. State: working when any of its
-   * dispatches runs; needs-you when the newest turn of any dispatch failed;
-   * else waiting. Chats are not cut off by age, as sessions are.
+   * dispatches runs; lost when the runner of any dispatch died mid-turn;
+   * needs-you when the newest turn of any dispatch failed; else waiting.
+   * Chats are not cut off by age, as sessions are.
    */
   chats(): Obj[] {
     const byChat = new Map<string, DispatchView[]>();
@@ -983,7 +984,8 @@ export class Center {
       const views = byChat.get(m.chat_id) ?? [];
       const lasts = views.map((v) => v.last_at).filter(Boolean).sort();
       const last_at = lasts.length ? lasts[lasts.length - 1] : m.created_at;
-      const state = views.some((v) => v.running) ? "working" : views.some((v) => v.failed) ? "needs-you" : "waiting";
+      const state = views.some((v) => v.running) ? "working" : views.some((v) => v.stale) ? "lost"
+        : views.some((v) => v.failed) ? "needs-you" : "waiting";
       const agents = [...new Set(views.slice().reverse().map((v) => v.meta.agent))];
       return { id: m.chat_id, project: m.project, title: m.title, created_at: m.created_at, last_at, state,
         goals: attachedGoals(m).map((t) => t.goal), agents };

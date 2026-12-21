@@ -173,7 +173,8 @@ export interface ChatSummary {
   created_at: string
   /** The newest dispatch activity, else created_at. */
   last_at: string
-  state: "working" | "needs-you" | "waiting"
+  /** lost: the runner of a dispatch died mid-turn. */
+  state: "working" | "needs-you" | "lost" | "waiting"
   /** "project/goal" ids now attached. */
   goals: string[]
   agents: string[]
