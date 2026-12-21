@@ -1000,7 +1000,8 @@ export class Center {
       return { id: m.chat_id, project: m.project, title: displayTitle(m), created_at: m.created_at, last_at, state,
         goals: attachedGoals(m).map((t) => t.goal), agents,
         auto_title: m.auto_title ?? null, title_source: m.title_source === "user" ? "user" : "auto",
-        turns: views.reduce((n, v) => n + v.turns, 0), auto_title_turns: m.auto_title_turns ?? null };
+        turns: views.reduce((n, v) => n + v.turns, 0), auto_title_turns: m.auto_title_turns ?? null,
+        archived: !!m.archived_at };
     });
     return out.sort((a, b) => cmpStr(b.last_at, a.last_at));
   }

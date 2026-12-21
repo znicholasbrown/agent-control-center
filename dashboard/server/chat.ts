@@ -24,6 +24,8 @@ export interface ChatMeta {
   title_source?: "auto" | "user";
   /** The chat's number of finished turns at the last automatic title run (chat-title.ts). */
   auto_title_turns?: number;
+  /** When the chat was archived (acc chat archive). Missing: not archived. */
+  archived_at?: string;
 }
 
 /** The title to show: `title` after a rename, else the automatic title, else `title`. */

@@ -158,7 +158,7 @@ case "$1 $2" in
     printf '{"type":"user","text":"go","at":"2026-12-15T09:01:01Z"}\n' >"$C/.state/dispatch/$D/turns.jsonl"
     echo "$D"; exit 0 ;;
   "chat attach") [ "$4" = "p/bad" ] && { echo "acc: no such goal: p/bad" >&2; exit 2; }; exit 0 ;;
-  "chat detach"|"chat rename") exit 0 ;;
+  "chat detach"|"chat rename"|"chat archive"|"chat unarchive") exit 0 ;;
   "chat rm") [ "$3" = "dddddddd-0000-0000-0000-0000000000bb" ] && { echo "acc: a turn is running in this chat; stop it first" >&2; exit 2; }; exit 0 ;;
 esac
 case " $* " in
@@ -256,6 +256,13 @@ check "chat rename: empty title is 400" "$code" 400
 code="$(post "$TOKEN" /api/chat/rename '{"id":"'"$CID"'","auto":true}')"
 check "chat rename auto answers 200" "$code" 200
 check "chat rename auto args"      "$(tail -1 "$C/acc.args")" "chat rename $CID --auto"
+code="$(post "$TOKEN" /api/chat/archive '{"id":"'"$CID"'","archived":true}')"
+check "chat archive answers 200" "$code" 200
+check "chat archive args"          "$(tail -1 "$C/acc.args")" "chat archive $CID"
+code="$(post "$TOKEN" /api/chat/archive '{"id":"'"$CID"'","archived":false}')"
+check "chat unarchive args"        "$(tail -1 "$C/acc.args")" "chat unarchive $CID"
+code="$(post "$TOKEN" /api/chat/archive '{"id":"'"$CID"'"}')"
+check "chat archive: no archived is 400" "$code" 400
 code="$(post "$TOKEN" /api/chat/delete '{"id":"dddddddd-0000-0000-0000-0000000000aa"}')"
 check "chat delete answers 200" "$code" 200
 check "chat delete args"           "$(tail -1 "$C/acc.args")" "chat rm dddddddd-0000-0000-0000-0000000000aa"

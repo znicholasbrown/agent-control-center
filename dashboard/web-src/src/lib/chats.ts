@@ -1,5 +1,5 @@
 // The chat API: read a chat, start one, send a message, attach or detach a
-// goal, rename it (or go back to its automatic title), and delete it. A refusal comes back as the CLI's one error line,
+// goal, rename it (or go back to its automatic title), archive it, and delete it. A refusal comes back as the CLI's one error line,
 // which the rejected promise carries. Stop and the notes switch act on one
 // dispatch (lib/dispatch.ts).
 import { getJSON, post } from "./store"
@@ -76,6 +76,11 @@ export async function renameChat(id: string, title: string): Promise<void> {
 /** Goes back to the automatic title ("Use automatic title"). */
 export async function revertToAutoTitle(id: string): Promise<void> {
   await post("/api/chat/rename", { id, auto: true })
+}
+
+/** Archives the chat (archived: true) or brings it back. The chat and its sessions stay. */
+export async function archiveChat(id: string, archived: boolean): Promise<void> {
+  await post("/api/chat/archive", { id, archived })
 }
 
 /** Deletes the chat and its sessions. Refused (409) while a turn runs in it. */

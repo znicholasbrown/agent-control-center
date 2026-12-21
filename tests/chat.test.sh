@@ -232,6 +232,19 @@ run chat rename "$chat" -- --auto
 check "rename -- --auto takes --auto as the title" \
   '[ $rc = 0 ] && [ "$(jq -c "[.title_source, .title]" "$CD/$chat/meta.json")" = "[\"user\",\"--auto\"]" ]'
 run chat rename "$chat" "Login work"
+run chat archive "$chat"
+check "archive exits 0 and sets archived_at" '[ $rc = 0 ] && [ "$(jq -r ".archived_at | type" "$CD/$chat/meta.json")" = string ]'
+at="$(jq -r .archived_at "$CD/$chat/meta.json")"
+run chat archive "$chat"
+check "archive of an archived chat keeps the first time" '[ $rc = 0 ] && [ "$(jq -r .archived_at "$CD/$chat/meta.json")" = "$at" ]'
+run chat unarchive "$chat"
+check "unarchive removes archived_at" '[ $rc = 0 ] && [ "$(jq -r "has(\"archived_at\")" "$CD/$chat/meta.json")" = false ]'
+run chat archive "$chat" extra
+check "archive with two chats exits 2" '[ $rc = 2 ] && one_err'
+run chat archive "$chat"
+reset
+run chat send "$chat" --agent codex --wait -- six
+check "a message brings an archived chat back" '[ $rc = 0 ] && [ "$(jq -r "has(\"archived_at\")" "$CD/$chat/meta.json")" = false ]'
 run chat ls demo --json
 check "ls demo --json lists both demo chats" '[ $rc = 0 ] && [ "$(jq -c "map(.chat_id) | sort" <<<"$out")" = "$(jq -nc --arg a "$chat" --arg b "$two" "[\$a, \$b] | sort")" ]'
 check "ls --json gives the attached goals" '[ "$(jq -c ".[] | select(.chat_id == \"$chat\") | .goals" <<<"$out")" = "[\"demo/t1\"]" ]'

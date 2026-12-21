@@ -714,7 +714,7 @@ async function turnMain(root: string, id: string): Promise<number> {
 
 const CHAT_USAGE = "usage: acc chat new <project> [--goal <goal>] [--title <title>]"
   + " | send <chat> --agent claude|codex [--model <model>] [--wait] -- <message>"
-  + " | attach [<chat>] <goal> | detach [<chat>] <goal> | rename <chat> <title> | rename <chat> --auto | rm <chat> | ls [<project>] [--json]";
+  + " | attach [<chat>] <goal> | detach [<chat>] <goal> | rename <chat> <title> | rename <chat> --auto | archive <chat> | unarchive <chat> | rm <chat> | ls [<project>] [--json]";
 const NEW_CHAT_TITLE = "New chat";
 const TITLE_MAX = 80;
 const SLUG_RE = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/;
@@ -797,6 +797,8 @@ async function sendChat(
         });
       }
       if (m.title === NEW_CHAT_TITLE && titleFrom(message)) m.title = titleFrom(message);
+      // A message brings an archived chat back.
+      delete m.archived_at;
     });
   } catch (e) {
     if (e instanceof ValueError) return errorLine(`acc: ${e.message}`);
@@ -940,6 +942,18 @@ async function chatMain(args: string[], root: string): Promise<number> {
     return 0;
   }
 
+  if (sub === "archive" || sub === "unarchive") {
+    // The chat and its sessions stay; a new message also brings it back.
+    if (extra([]) || positional.length !== 1) return errorLine(CHAT_USAGE);
+    const chat = findChat(root, positional[0]);
+    if (typeof chat === "string") return errorLine(chat);
+    updateChat(root, chat.chat_id, (m) => {
+      if (sub === "unarchive") delete m.archived_at;
+      else m.archived_at ??= stamp();
+    });
+    return 0;
+  }
+
   if (sub === "rm") {
     if (extra([]) || positional.length !== 1) return errorLine(CHAT_USAGE);
     const chat = findChat(root, positional[0]);
@@ -979,7 +993,7 @@ export const COMMANDS: AccCommand[] = [
   {
     name: "chat",
     summary: "Work with chats: chat new <project> [--goal g], send <chat> --agent a -- <message>,"
-      + " attach|detach [<chat>] <goal>, rename <chat> <title>|--auto, rm <chat>, ls [<project>] [--json]",
+      + " attach|detach [<chat>] <goal>, rename <chat> <title>|--auto, archive|unarchive <chat>, rm <chat>, ls [<project>] [--json]",
     run: chatMain,
   },
   { name: "sessions", summary: "List agent sessions that have not ended (--all, --json)", run: sessionsMain },

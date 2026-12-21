@@ -188,6 +188,8 @@ export interface ChatSummary {
   /** Finished turns, and their count at the last automatic title run. */
   turns: number
   auto_title_turns: number | null
+  /** The user archived the chat (acc chat archive). */
+  archived: boolean
 }
 
 /** An attach or detach, as stored in the chat (server chat.ts). */

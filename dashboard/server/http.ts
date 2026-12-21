@@ -805,6 +805,13 @@ export function makeServer(state: State, token: string,
       if (!title) return send(res, 400, { error: "title is required" });
       return accCmd("chat", 400, "chat-rename", id, ["rename", id, "--", title], () => ({ ok: true }));
     }
+    if (p === "/api/chat/archive") {
+      const id = chatId();
+      if (!id) return send(res, 400, { error: "bad chat id" });
+      // archived: true archives the chat, false brings it back.
+      if (typeof body.archived !== "boolean") return send(res, 400, { error: "archived must be true or false" });
+      return accCmd("chat", 404, "chat-archive", id, [body.archived ? "archive" : "unarchive", id], () => ({ ok: true }));
+    }
     if (p === "/api/chat/delete") {
       const id = chatId();
       if (!id) return send(res, 400, { error: "bad chat id" });
