@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { STALE_ERROR, agentLabel, pendingGoalStep, chatEntries, chatTurns, defaultAgent, findSession, logLoader, logTurns, modelSuggestions, newestDispatch, newestGoalChat, recentChats, relatedSessions, sessionTokens, showTurns, targetSession, goalChat } from "../dashboard/web-src/src/lib/chat.ts";
+import { SESSION_GLYPH, chatGlyph, isUnread } from "../dashboard/web-src/src/lib/chat-state.ts";
 import { centerPath, fileKind, locate, openTab, splitMatch } from "../dashboard/web-src/src/lib/files.ts";
 import { renderDoc } from "../dashboard/web-src/src/lib/markdown-view.ts";
 import type { ChatItem } from "../dashboard/web-src/src/lib/types.ts";
@@ -408,4 +409,27 @@ test("attachGroups lists Active, Paused, and Needs cleanup goals of the project,
     ["Needs cleanup", ["demo/s1"]],
   ]);
   assert.deepEqual(attachGroups(goals, "demo", ["demo/p1"]).map((g) => g.title), ["Active", "Needs cleanup"]);
+});
+
+test("a waiting chat is unread when its last activity came after it was last seen", () => {
+  const since = "2026-12-20T00:00:00Z";
+  assert.equal(chatGlyph({ state: "waiting", last_at: "2026-12-21T10:00:00Z" }, "2026-12-21T09:00:00Z", since), "unread");
+  assert.equal(chatGlyph({ state: "waiting", last_at: "2026-12-21T10:00:00Z" }, "2026-12-21T11:00:00Z", since), "idle");
+  // Offsets compare as times, not as text.
+  assert.equal(isUnread("2026-12-21T10:00:00+02:00", "2026-12-21T09:00:00Z", since), false);
+});
+
+test("a chat this browser never saw counts from the time it started keeping last-seen times", () => {
+  const since = "2026-12-20T00:00:00Z";
+  assert.equal(chatGlyph({ state: "waiting", last_at: "2026-12-19T10:00:00Z" }, undefined, since), "idle");
+  assert.equal(chatGlyph({ state: "waiting", last_at: "2026-12-20T10:00:00Z" }, undefined, since), "unread");
+});
+
+test("working, needs-you, and lost chats keep their state whatever was seen", () => {
+  const seen = "2030-01-01T00:00:00Z", since = "2026-12-20T00:00:00Z";
+  for (const state of ["working", "needs-you", "lost"] as const) {
+    assert.equal(chatGlyph({ state, last_at: "2026-12-21T10:00:00Z" }, seen, since), state);
+  }
+  assert.equal(SESSION_GLYPH.ended, "idle");
+  assert.equal(SESSION_GLYPH.waiting, "unread");
 });

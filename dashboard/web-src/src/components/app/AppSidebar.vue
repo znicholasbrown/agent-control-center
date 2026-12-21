@@ -1,9 +1,9 @@
 <script setup lang="ts">
 // The pages that show every project (Home, Goals, Worktrees, Releases,
 // Sessions), then the chats, then the projects.
-// Chats: the 10 most recent, each with its state, its title, and its
-// project's color. Search turns the group's label row into a search box
-// that lists every title that matches; Escape, or leaving it empty, closes it. The current project
+// Chats: the 10 most recent, each with its state glyph, its title (bold
+// when unread), and its project's color as the left edge. Search turns the
+// group's label row into a search box that lists every title that matches; Escape, or leaving it empty, closes it. The current project
 // expands to links to its own Goals, Worktrees, and Sessions pages
 // (/projects/<slug>/...). The chevron expands any other project.
 import { computed, nextTick, ref, watch, type Component } from "vue"
@@ -19,11 +19,13 @@ import { SidebarGroupAction, SidebarInput,
 } from "@/components/ui/sidebar"
 import ProjectIcon from "./ProjectIcon.vue"
 import IconPicker from "./IconPicker.vue"
+import StateGlyph from "./StateGlyph.vue"
 import { setCenterAppearance } from "@/lib/actions"
 import { chats, projects, repos, sessions, snapshot, goals, worktrees } from "@/lib/store"
 import { RouterLink } from "vue-router"
 import { chatTo, inProject, newChatTo, newProjectOpen, pageChatId, goalsTo, ui, viewTo, type View } from "@/lib/ui"
 import { recentChats } from "@/lib/chat"
+import { glyphOf } from "@/lib/last-seen"
 import { colorVar, projectColor } from "@/lib/projectLook"
 
 const counts = computed(() => {
@@ -66,11 +68,6 @@ async function openSearch() {
 function closeSearch() {
   searching.value = false
   chatQuery.value = ""
-}
-const CHAT_STATE: Record<string, { mark: string; label: string }> = {
-  working: { mark: "bg-session-working", label: "Working" },
-  "needs-you": { mark: "bg-session-permission", label: "Needs you" },
-  waiting: { mark: "bg-session-idle", label: "Waiting for your message" },
 }
 const chatColor = (slug: string) => colorVar(projectColor(projects.value.find((p) => p.slug === slug) ?? { slug, color: null }))
 
@@ -145,11 +142,10 @@ function toggle(slug: string) {
           <SidebarMenu>
             <SidebarMenuItem v-for="c in shownChats" :key="c.id">
               <SidebarMenuButton as-child :is-active="pageChatId === c.id">
-                <RouterLink :to="chatTo(c.id)">
-                  <span class="size-2 shrink-0 rounded-full" :class="CHAT_STATE[c.state]?.mark" aria-hidden="true" />
-                  <span class="sr-only">{{ CHAT_STATE[c.state]?.label }}:</span>
-                  <span class="min-w-0 flex-1 truncate">{{ c.title }}</span>
-                  <span class="size-2.5 shrink-0 rounded-[3px]" :style="{ backgroundColor: chatColor(c.project) }" :title="c.project" aria-hidden="true" />
+                <RouterLink :to="chatTo(c.id)" class="relative rounded-l-none">
+                  <span class="absolute inset-y-0 left-0 w-[3px]" :style="{ backgroundColor: chatColor(c.project) }" aria-hidden="true" />
+                  <StateGlyph :glyph="glyphOf(c)" :focusable="false" />
+                  <span class="min-w-0 flex-1 truncate" :class="{ 'font-semibold': glyphOf(c) === 'unread' }">{{ c.title }}</span>
                 </RouterLink>
               </SidebarMenuButton>
             </SidebarMenuItem>

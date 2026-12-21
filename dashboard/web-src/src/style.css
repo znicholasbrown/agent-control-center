@@ -328,7 +328,11 @@
   animation: working-edge 1.8s linear infinite;
 }
 @keyframes working-edge { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+/* A chat whose session runs in a terminal: its glyph fades in and out. */
+.terminal-pulse { animation: terminal-pulse 1.6s ease-in-out infinite; }
+@keyframes terminal-pulse { 50% { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) {
+  .terminal-pulse { animation: none; }
   .working-ring { animation: none; border-color: var(--state-active-foreground); }
   .working-edge { animation: none; background: color-mix(in oklab, var(--state-active-foreground) 60%, transparent); }
 }

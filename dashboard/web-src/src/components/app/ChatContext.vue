@@ -10,10 +10,12 @@ import { Info, Unlink } from "@lucide/vue"
 import { Switch } from "@/components/ui/switch"
 import AttachGoalButton from "./AttachGoalButton.vue"
 import IconTip from "./IconTip.vue"
+import StateGlyph from "./StateGlyph.vue"
 import RowMenu, { type MenuItem } from "./RowMenu.vue"
 import { SESSION, plural } from "@/lib/format"
 import { ACTION_ICON } from "@/lib/icons"
 import { sessionTitle } from "@/lib/sessions"
+import { SESSION_GLYPH } from "@/lib/chat-state"
 import { sessions, goalById, worktreeById } from "@/lib/store"
 import { itemTo, open } from "@/lib/ui"
 import { agentLabel, findSession, relatedSessions, sessionTokens } from "@/lib/chat"
@@ -49,8 +51,10 @@ const menu = (goal: string): MenuItem[] => [
 
 // The chat's own sessions: each log with its session row, when the row is on the page.
 const own = computed(() => props.log.sessions.map((x) => ({ log: x, row: findSession(sessions.value, x.meta.dispatch_id) })))
-const stateOf = (o: (typeof own.value)[number]) =>
-  o.log.running ? SESSION.working : o.row ? SESSION[o.row.state] : SESSION.idle
+const stateOf = (o: (typeof own.value)[number]) => {
+  const st = o.log.running ? "working" : o.log.stale ? "lost" : o.row ? o.row.state : "idle"
+  return { ...SESSION[st], glyph: SESSION_GLYPH[st] }
+}
 const count = (n: number) => n.toLocaleString()
 const NOTES_TIP = "Each message to this session lists the turns that other sessions in this chat ran or ended since its last message."
 const isolating = ref(new Set<string>())
@@ -105,15 +109,15 @@ const related = computed(() => relatedSessions(
       <ul v-else class="flex flex-col gap-3">
         <li v-for="o in own" :key="o.log.meta.dispatch_id" class="flex flex-col gap-1.5">
           <div class="flex items-center gap-2">
-            <span class="size-2 shrink-0 rounded-full" :class="stateOf(o).mark" aria-hidden="true" />
+            <StateGlyph :glyph="stateOf(o).glyph" :label="stateOf(o).label" />
             <RouterLink v-if="o.row" :to="itemTo('session', o.row.id)" class="-mx-1 rounded-sm px-1 font-medium outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring">{{ agentLabel(o.log.meta.agent) }}</RouterLink>
             <span v-else class="font-medium">{{ agentLabel(o.log.meta.agent) }}</span>
             <span class="text-muted-foreground">{{ stateOf(o).label }}</span>
           </div>
-          <p class="pl-4 text-xs text-muted-foreground tabular-nums">
+          <p class="pl-5.5 text-xs text-muted-foreground tabular-nums">
             {{ count(sessionTokens(o.log.items).input) }} input, {{ count(sessionTokens(o.log.items).output) }} output, {{ count(sessionTokens(o.log.items).cache_read) }} cache read tokens
           </p>
-          <div class="flex items-center gap-2 pl-4">
+          <div class="flex items-center gap-2 pl-5.5">
             <Switch :id="`notes-${o.log.meta.dispatch_id}`" :model-value="!o.log.meta.isolated" :disabled="isolating.has(o.log.meta.dispatch_id)"
               @update:model-value="(v: boolean) => setNotes(o.log.meta.dispatch_id, v)" />
             <label :for="`notes-${o.log.meta.dispatch_id}`" class="text-xs">Notes about other sessions</label>
@@ -125,7 +129,7 @@ const related = computed(() => relatedSessions(
         <h4 class="mt-2 text-xs font-medium text-muted-foreground">Related sessions</h4>
         <ul class="flex flex-col gap-1.5">
           <li v-for="s in related" :key="s.id" class="flex min-w-0 items-center gap-2">
-            <span class="size-2 shrink-0 rounded-full" :class="SESSION[s.state].mark" aria-hidden="true" />
+            <StateGlyph :glyph="SESSION_GLYPH[s.state]" :label="SESSION[s.state].label" />
             <RouterLink :to="itemTo('session', s.id)" class="-mx-1 min-w-0 truncate rounded-sm px-1 outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring">{{ sessionTitle(s) }}</RouterLink>
             <span class="ml-auto shrink-0 text-xs text-muted-foreground">{{ SESSION[s.state].label }}</span>
           </li>

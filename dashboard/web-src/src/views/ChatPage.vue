@@ -24,10 +24,12 @@ import ChatComposer from "@/components/app/ChatComposer.vue"
 import ChatPanel from "@/components/app/ChatPanel.vue"
 import ChatThread from "@/components/app/ChatThread.vue"
 import ProjectIcon from "@/components/app/ProjectIcon.vue"
+import StateGlyph from "@/components/app/StateGlyph.vue"
 import { AGENTS, agentLabel, logLoader, splitAttachments } from "@/lib/chat"
 import { stopTurn, unqueue } from "@/lib/dispatch"
 import { deleteChat, fetchChat, renameChat, sendChat, type Attachments } from "@/lib/chats"
 import { ACTION_ICON } from "@/lib/icons"
+import { glyphOf, seeWhileOpen } from "@/lib/last-seen"
 import { openFile } from "@/lib/open-files"
 import { chats, projectName, projects, sessions } from "@/lib/store"
 import { confirm, newChatTo, pageChatId, projectTo, router } from "@/lib/ui"
@@ -52,6 +54,7 @@ const deleting = ref(false)
 const reload = () => (deleting.value ? Promise.resolve() : loader.load(id.value || null))
 
 const summary = computed(() => chats.value.find((c) => c.id === id.value))
+seeWhileOpen(id, computed(() => summary.value?.last_at))
 const rows = computed(() => sessions.value.filter((s) => s.dispatch?.chat_id === id.value))
 const activity = computed(() => [
   summary.value ? `${summary.value.last_at}:${summary.value.state}:${summary.value.goals.join(",")}:${summary.value.title}` : "",
@@ -237,6 +240,7 @@ watch(log, async (l, old) => {
   <div class="flex h-svh min-h-0 flex-col">
     <header class="flex shrink-0 items-center gap-3 border-b px-5 py-3 md:px-6">
       <SidebarTrigger class="-ml-1" />
+      <StateGlyph v-if="summary" :glyph="glyphOf(summary)" />
       <input v-if="editing" ref="titleInput" v-model="draft" aria-label="Chat title"
         class="min-w-0 flex-1 rounded-md border bg-background px-2 py-1 text-lg font-semibold tracking-tight outline-none focus-visible:ring-2 focus-visible:ring-ring"
         @keydown.enter.prevent="saveRename" @keydown.escape.prevent="editing = false" @blur="saveRename" />
