@@ -43,8 +43,10 @@ import { connection, lastGood, now, refreshing, requestRefresh, snapshot, startL
 import { newProjectOpen, openNewGoal, pageChatId, paletteOpen, ui } from "@/lib/ui"
 import { useShortcuts } from "@/lib/keyboard"
 import { mode } from "@/lib/theme"
+import { keepAwakeWhileWorking } from "@/lib/wake-lock"
 
 onMounted(startLive)
+keepAwakeWhileWorking()
 // The header's height, for things that stick below it (the selection bar).
 const header = ref<HTMLElement | null>(null)
 const headerSize = new ResizeObserver(([e]) => document.documentElement.style.setProperty("--header-h", `${e.borderBoxSize[0].blockSize}px`))
