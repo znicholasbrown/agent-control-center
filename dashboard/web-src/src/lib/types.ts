@@ -205,8 +205,12 @@ export interface Session {
   /** Finished turns, and their count at the last automatic title run. */
   turns: number
   auto_title_turns: number | null
-  /** You archived it. A new prompt or message takes it out of the archive. */
+  /** You archived it. A later turn takes it out of the archive. */
   archived: boolean
+  /** When the snooze ends; null when not snoozed. A later turn ends the snooze early. */
+  snoozed_until: string | null
+  /** "app": this center ran a turn of the session. "terminal": it did not. */
+  origin: "app" | "terminal"
   /** The command that continues the session in a terminal; null before it has a harness session id. */
   resume: string | null
   /** The harness session that runs in a terminal now: the page does not send until it ends or you take it over. */

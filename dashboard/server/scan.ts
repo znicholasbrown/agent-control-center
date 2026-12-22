@@ -19,6 +19,7 @@ import { readSessionRecord } from "./session-record.ts";
 import { readRecord, resumeCommand } from "./terminal.ts";
 import { attachedGoals, displayTitle, listChats, recordTitle } from "./chat.ts";
 import { type DispatchView, dispatchIds, listDispatches, readMeta } from "./dispatch.ts";
+import { archivedNow, snoozedUntil, turnAfter } from "./queue-state.ts";
 import {
   attachClone, cacheAttached, cachePath, ensureCache, fetchCache, lastCacheFetch, listCaches, updateFromCache,
 } from "./git-cache.ts";
@@ -1003,8 +1004,9 @@ export class Center {
    * the user did not act on yet). state: the most urgent of its sessions'
    * states. terminal: the session that runs in a terminal now, or null.
    * resume: the command that continues the newest session in a terminal.
-   * archived: the user archived the chat, and typed nothing in its terminal
-   * since. Stored chats are not cut off by age, as session rows are.
+   * archived: the user archived the chat, with no new turn since.
+   * snoozed_until: see queue-state.ts. origin: "app" when a dispatch of this center ran the chat.
+   * Stored chats are not cut off by age, as session rows are.
    */
   chats(sessions: Obj[] = []): Obj[] {
     const byChat = new Map<string, DispatchView[]>();
@@ -1037,15 +1039,15 @@ export class Center {
       const rec = newest?.meta.session_id ? readRecord(this.root, newest.meta.session_id) : null;
       const resume = terminal ? terminal.resume : newest ? resumeCommand(newest.meta, rec) : null;
       const agents = [...new Set(views.slice().reverse().map((v) => v.meta.agent))];
-      const archivedAt = parseTime(m.archived_at);
-      const typedSince = rows.some((r) => r.mode === "interactive" && r.state !== "ended" && r.state !== "lost"
-        && (parseTime(r.turn_started) ?? 0) > (archivedAt ?? 0));
+      const hadTurn = turnAfter(views.map((v) => v.last_end_at), rows);
       // title: the one to show (displayTitle). turns and auto_title_turns: for the titler (chat-title.ts).
       return { id: m.chat_id, project: m.project, title: displayTitle(m), created_at: m.created_at, last_at, state,
         goals: attachedGoals(m).map((t) => t.goal), agents,
         auto_title: m.auto_title ?? null, title_source: m.title_source === "user" ? "user" : "auto",
         turns: views.reduce((n, v) => n + v.turns, 0), auto_title_turns: m.auto_title_turns ?? null,
-        archived: archivedAt !== null && !typedSince, resume, terminal };
+        archived: archivedNow(parseTime(m.archived_at), hadTurn),
+        snoozed_until: snoozedUntil(m, hadTurn, now()),
+        origin: views.length ? "app" : "terminal", resume, terminal };
     });
     const known = new Set(stored.map((c) => c.id));
     const derived = [...rowsOf].filter(([id]) => !known.has(id)).map(([id, rows]) => {
@@ -1054,7 +1056,7 @@ export class Center {
         created_at: r.started_at ?? r.last_activity, last_at: r.last_activity ?? r.started_at, state: r.state,
         goals: r.goal && r.project === r.goal.split("/")[0] ? [r.goal] : [], agents: [r.agent],
         auto_title: null, title_source: "auto", turns: 0, auto_title_turns: null,
-        archived: false, resume: r.resume, terminal: terminalOf(rows) };
+        archived: false, snoozed_until: null, origin: "terminal", resume: r.resume, terminal: terminalOf(rows) };
     });
     return [...stored, ...derived].sort((a, b) => cmpStr(b.last_at ?? "", a.last_at ?? ""));
   }

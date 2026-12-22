@@ -21,6 +21,7 @@ import {
   chatWorktrees, decodeText, fileDiff, imageType, listDir, projectDocs, recentFiles, resolveChatPath, resolveProjectPath, searchFiles,
 } from "../dashboard/server/chat-files.ts";
 import { chatPrompt, HARNESSES } from "../dashboard/server/harness.ts";
+import { archivedNow, snoozedUntil, snoozeTime, turnAfter } from "../dashboard/server/queue-state.ts";
 import { Center } from "../dashboard/server/scan.ts";
 import { readSessionRecord } from "../dashboard/server/session-record.ts";
 import { migrateStateDirs } from "../dashboard/server/state-dirs.ts";
@@ -1008,7 +1009,7 @@ function viewFor(id: string, agent: string, last_at: string, extra: Partial<Disp
   meta: Partial<DispatchMeta> = {}): DispatchView {
   return {
     id, meta: { ...metaFor(id), agent, ...meta }, running: false, failed: false, stale: false, last_at,
-    tokens: { input: 0, output: 0, cache_read: 0 }, turns: 0, ...extra,
+    tokens: { input: 0, output: 0, cache_read: 0 }, turns: 0, last_end_at: null, ...extra,
   };
 }
 
@@ -1301,7 +1302,7 @@ test("a scan of a sandbox lists a chat with its agents, goals, and state", () =>
       m.events.push({ type: "attach", goal: "p/t", by: "user", at: "2026-12-15T09:00:00Z" });
     });
     const archived = createChat(root, "p", "Empty");
-    updateChat(root, archived.chat_id, (m) => { m.archived_at = "2026-12-15T12:00:00Z"; });
+    updateChat(root, archived.chat_id, (m) => { m.archived_at = m.created_at; });
     createDispatch(root, { ...metaFor(ID_A), chat_id: chat.chat_id, agent: "claude", created_at: "2026-12-15T10:00:00Z" });
     createDispatch(root, { ...metaFor(ID_B), chat_id: chat.chat_id, agent: "codex", created_at: "2026-12-15T11:00:00Z" });
     appendItems(root, ID_A, [{ type: "user", text: "a", at: "2026-12-15T10:00:01Z" },
@@ -1971,7 +1972,7 @@ test("a stored terminal session that ended shows as ended, not as waiting", asyn
   }
 });
 
-test("an archived terminal session stays archived until you type in it", async () => {
+test("an archived terminal session stays archived until a later turn", async () => {
   const { root, c, list, record } = terminalCenter();
   try {
     storeChat(root, ID_A);
@@ -1982,8 +1983,14 @@ test("an archived terminal session stays archived until you type in it", async (
     assert.equal((await list())[0].archived, true, "its end does not bring it back");
     record({ state: "lost", pid: 999999, pid_started: "x", last_activity: past(5) });
     assert.equal((await c.assemble({ worktrees: [], repos: [], errors: [], at: null, seconds: 0 } as any)).counts.waiting_sessions, 0);
-    record({ turn_started: past(9), last_activity: past(9) });
-    assert.equal((await list())[0].archived, false, "a new prompt does");
+    record({ state: "working", turn_started: past(9), last_activity: past(9), pid: process.pid, pid_started: null });
+    assert.equal((await list())[0].archived, false, "a new turn does, while it runs");
+    record({ state: "waiting", turn_started: past(9), last_activity: past(12) });
+    assert.equal((await list())[0].archived, false, "and after it ends");
+    updateMeta(root, listDispatches(root)[0].id, (m) => ({ ...m, taken_at: past(20) }));
+    const [taken] = await list();
+    assert.equal((await c.sessions([], []))[0].mode, "dispatched");
+    assert.equal(taken.archived, false, "and after Take over here");
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -2038,4 +2045,68 @@ test("the state folders move to their current names, and a second run changes no
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+const sec = (s: string) => Date.parse(s) / 1000;
+const at = (hm: string) => `2026-12-22T${hm}:00Z`;
+
+test("archivedNow: a turn that runs keeps the session archived; its end brings it back", () => {
+  const rows = [{ mode: "dispatched", state: "working", turn_started: null }];
+  assert.equal(archivedNow(null, turnAfter([at("13:00")], rows)), false);
+  assert.equal(archivedNow(sec(at("12:00")), turnAfter([at("11:00"), null], rows)), true);
+  assert.equal(archivedNow(sec(at("12:00")), turnAfter([at("12:00")], rows)), true);
+  assert.equal(archivedNow(sec(at("12:00")), turnAfter([at("11:00"), at("12:01")], rows)), false);
+});
+
+test("turnAfter: a terminal turn counts from its start, in every state; older turns and activity do not", () => {
+  const row = (state: string, turn_started: string) =>
+    ({ mode: "interactive", state, turn_started, last_activity: at("14:00") });
+  const archived = (r: object) => archivedNow(sec(at("12:00")), turnAfter([], [r]));
+  for (const state of ["working", "needs-you", "waiting", "idle", "lost", "ended"]) {
+    assert.equal(archived(row(state, at("11:00"))), true, `${state}: the turn started before the archive`);
+    assert.equal(archived(row(state, at("13:00"))), false, `${state}: a later turn`);
+  }
+});
+
+test("turnAfter: a row counts in dispatched mode too, as after Take over", () => {
+  const archived = (turn_started: string) => archivedNow(sec(at("12:00")),
+    turnAfter([at("11:00")], [{ mode: "dispatched", state: "waiting", turn_started } as object]));
+  assert.equal(archived(at("13:00")), false, "a turn after the archive");
+  assert.equal(archived(at("11:30")), true, "no turn after the archive");
+});
+
+test("snoozedUntil: in the future and no new turn since snoozing", () => {
+  const m = { snoozed_until: at("15:00"), snoozed_at: at("12:00") };
+  const ended = (end: string) => turnAfter([end], []);
+  assert.equal(snoozedUntil(m, ended(at("11:00")), sec(at("13:00"))), at("15:00"));
+  assert.equal(snoozedUntil(m, ended(at("12:30")), sec(at("13:00"))), null); // a turn ended after snoozing
+  assert.equal(snoozedUntil(m, ended(at("11:00")), sec("2026-12-22T15:00:01Z")), null); // time is up
+  assert.equal(snoozedUntil({}, ended(at("11:00")), 0), null);
+  assert.equal(snoozedUntil({ snoozed_until: "junk", snoozed_at: "junk" }, ended(at("11:00")), 0), null);
+});
+
+test("snoozeTime: a time in the next 366 days", () => {
+  const now = sec(at("12:00"));
+  assert.equal(snoozeTime(at("13:00"), now), sec(at("13:00")));
+  for (const bad of ["junk", at("11:00"), at("12:00"), "2028-01-01T00:00:00Z"]) assert.equal(snoozeTime(bad, now), null, bad);
+});
+
+test("a scan gives archived and snoozed_until from the turn ends of a chat", () => {
+  withStore((root) => {
+    const chat = createChat(root, "p", "Snoozed");
+    createDispatch(root, { ...metaFor(ID_A), chat_id: chat.chat_id, created_at: "2026-12-15T10:00:00Z" });
+    const until = new Date(Date.now() + 3_600_000).toISOString();
+    updateChat(root, chat.chat_id, (m) => {
+      m.archived_at = m.snoozed_at = "2026-12-15T11:00:00Z";
+      m.snoozed_until = until;
+    });
+    const read = () => {
+      const [c] = new Center(root).chats();
+      return [c.archived, c.snoozed_until, c.origin];
+    };
+    appendItems(root, ID_A, [{ type: "user", text: "a", at: "2026-12-15T11:30:00Z" }]);
+    assert.deepEqual(read(), [true, until, "app"], "a running turn");
+    appendItems(root, ID_A, [{ type: "turn_end", at: "2026-12-15T11:31:00Z", ok: true, exit_code: 0, tokens: null }]);
+    assert.deepEqual(read(), [false, null, "app"], "its end");
+  });
 });

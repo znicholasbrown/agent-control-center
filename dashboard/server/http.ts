@@ -26,6 +26,7 @@ import * as summarizer from "./summarizer.ts";
 import { ChatTitler } from "./chat-title.ts";
 import * as newProject from "./new-project.ts";
 import * as newGoal from "./new-goal.ts";
+import { SNOOZE_MAX_DAYS, snoozeTime } from "./queue-state.ts";
 import { attachedGoals, ID_RE as CHAT_ID, loadChat, storeChat } from "./chat.ts";
 import { IMAGE_MAX, imageDir, imageFile, saveImage, saveUpload, uploadFile, withAttachments, type FileRef } from "./chat-images.ts";
 import { chatWorktrees, decodeText, fileDiff, imageType, listDir, projectDocs, recentFiles, resolveChatPath, resolveProjectPath, searchFiles } from "./chat-files.ts";
@@ -897,6 +898,19 @@ export function makeServer(state: State, token: string,
       if (typeof body.archived !== "boolean") return send(res, 400, { error: "archived must be true or false" });
       return accCmd("session", 404, "session-archive", ids.length === 1 ? ids[0] : `${ids.length} sessions`,
         [body.archived ? "archive" : "unarchive", ...ids], () => ({ ok: true }));
+    }
+    if (p === "/api/session/snooze") {
+      // ids: the chats, one or many. until: the end of the snooze; null unsnoozes.
+      const ids: unknown = body.ids;
+      if (!Array.isArray(ids) || !ids.length || ids.length > 500 || ids.some((x) => typeof x !== "string" || !CHAT_ID.test(x))) {
+        return send(res, 400, { error: "bad session ids" });
+      }
+      const until: unknown = body.until;
+      if (until !== null && (typeof until !== "string" || snoozeTime(until, now()) === null)) {
+        return send(res, 400, { error: `until must be null or a time in the next ${SNOOZE_MAX_DAYS} days` });
+      }
+      return accCmd("session", 404, "session-snooze", ids.length === 1 ? ids[0] : `${ids.length} sessions`,
+        until === null ? ["unsnooze", ...ids] : ["snooze", "--until", until, ...ids], () => ({ ok: true }));
     }
     if (p === "/api/session/delete") {
       const id = chatId();

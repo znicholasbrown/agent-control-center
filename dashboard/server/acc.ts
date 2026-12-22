@@ -22,6 +22,7 @@ import {
 import type { ChatItem, Tokens } from "./dispatch-types.ts";
 import { chatPrompt, codexHooksTrusted, HARNESSES, goalPrompt } from "./harness.ts";
 import { Center } from "./scan.ts";
+import { SNOOZE_MAX_DAYS, snoozeTime } from "./queue-state.ts";
 import { sessionNote } from "./session-note.ts";
 import { isLiveTerminal, readRecord } from "./terminal.ts";
 import { goalWorktrees, iso, now, parseFrontmatter, ValueError } from "./util.ts";
@@ -730,7 +731,8 @@ async function turnMain(root: string, id: string): Promise<number> {
 const CHAT_USAGE = "usage: acc session new <project> [--goal <goal>] [--title <title>]"
   + " | send <session> --agent claude|codex [--model <model>] [--wait] -- <message>"
   + " | adopt <session> | attach [<session>] <goal> | detach [<session>] <goal> | rename <session> <title> | rename <session> --auto"
-  + " | archive <session>... | unarchive <session>... | rm <session> | ls [<project>] [--all] [--json]"
+  + " | archive <session>... | unarchive <session>..."
+  + " | snooze --until <iso> <session>... | unsnooze <session>... | rm <session> | ls [<project>] [--all] [--json]"
   + " (a <message> or <title> of - is read from stdin)";
 const NEW_CHAT_TITLE = "New session";
 const IN_TERMINAL = "acc: the session runs in a terminal; stop it there, or take it over on the status page";
@@ -896,7 +898,7 @@ async function chatMain(args: string[], root: string): Promise<number> {
     if (tail || !a.startsWith("-")) positional.push(a);
     else if (a === "--") tail = true;
     else if (a === "--wait" || a === "--json" || a === "--all" || a === "--auto") flags.add(a.slice(2));
-    else if (["--goal", "--title", "--agent", "--model"].includes(a) && rest[i + 1] !== undefined) {
+    else if (["--goal", "--title", "--agent", "--model", "--until"].includes(a) && rest[i + 1] !== undefined) {
       (opts[a.slice(2)] ??= []).push(rest[++i]);
     } else return errorLine(CHAT_USAGE);
   }
@@ -1006,10 +1008,20 @@ async function chatMain(args: string[], root: string): Promise<number> {
     return 0;
   }
 
-  if (sub === "archive" || sub === "unarchive") {
-    // The chat and its sessions stay; a new message also brings it back.
+  if (sub === "archive" || sub === "unarchive" || sub === "snooze" || sub === "unsnooze") {
+    // The chat and its sessions stay; a later turn also brings it back.
     // One unknown id does not stop the others.
-    if (extra([]) || positional.length < 1) return errorLine(CHAT_USAGE);
+    if (extra(sub === "snooze" ? ["until"] : []) || positional.length < 1) return errorLine(CHAT_USAGE);
+    let until = "";
+    if (sub === "snooze") {
+      const given = one("until");
+      if (given === undefined) return errorLine(CHAT_USAGE);
+      const t = snoozeTime(given, now());
+      if (t === null) {
+        return errorLine(`acc: --until must be a time in the next ${SNOOZE_MAX_DAYS} days`);
+      }
+      until = iso(t)!;
+    }
     let failed: string | null = null;
     for (const arg of positional) {
       const chat = findChat(root, arg);
@@ -1018,8 +1030,15 @@ async function chatMain(args: string[], root: string): Promise<number> {
         continue;
       }
       updateChat(root, chat.chat_id, (m) => {
-        if (sub === "unarchive") delete m.archived_at;
-        else m.archived_at = stamp();
+        if (sub === "archive") m.archived_at = stamp();
+        else if (sub === "unarchive") delete m.archived_at;
+        else if (sub === "snooze") {
+          m.snoozed_until = until;
+          m.snoozed_at = stamp();
+        } else {
+          delete m.snoozed_until;
+          delete m.snoozed_at;
+        }
       });
     }
     return failed === null ? 0 : errorLine(failed);
@@ -1066,7 +1085,7 @@ export const COMMANDS: AccCommand[] = [
   {
     name: "session",
     summary: "Work with sessions: session new <project> [--goal g], send <session> --agent a -- <message>,"
-      + " attach|detach [<session>] <goal>, rename <session> <title>|--auto, archive|unarchive <session>..., rm <session>, ls [<project>] [--all] [--json]",
+      + " attach|detach [<session>] <goal>, rename <session> <title>|--auto, archive|unarchive <session>..., snooze --until <iso> <session>..., unsnooze <session>..., rm <session>, ls [<project>] [--all] [--json]",
     run: chatMain,
   },
   { name: "chat", summary: "The old name of session; it still works", run: chatMain },

@@ -34,6 +34,8 @@ export interface DispatchView {
   id: string; meta: DispatchMeta; running: boolean; failed: boolean; stale: boolean; last_at: string; tokens: Tokens;
   /** Finished turns: one turn_end or stopped item each. */
   turns: number;
+  /** When the newest finished turn ended; null before one did. */
+  last_end_at: string | null;
 }
 
 export const STALE_TURN_ERROR = "The turn stopped without finishing";
@@ -305,6 +307,8 @@ export function viewDispatch(root: string, id: string): DispatchView | null {
   const state = lockState(root, id);
   const items = readItems(root, id);
   const ends = items.filter((i): i is Extract<ChatItem, { type: "turn_end" }> => i.type === "turn_end");
+  const finished = items.filter((i): i is Extract<ChatItem, { type: "turn_end" | "stopped" }> =>
+    i.type === "turn_end" || i.type === "stopped");
   const tokens: Tokens = { input: 0, output: 0, cache_read: 0 };
   for (const e of ends) {
     if (!e.tokens) continue;
@@ -322,7 +326,8 @@ export function viewDispatch(root: string, id: string): DispatchView | null {
     stale: state === "stale",
     last_at: iso(Math.max(...times, 0)) as string,
     tokens,
-    turns: items.filter((i) => i.type === "turn_end" || i.type === "stopped").length,
+    turns: finished.length,
+    last_end_at: finished.length ? finished[finished.length - 1].at : null,
   };
 }
 

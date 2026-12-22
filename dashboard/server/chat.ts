@@ -31,8 +31,12 @@ export interface ChatMeta {
   title_source?: "auto" | "user";
   /** The chat's number of finished turns at the last automatic title run (chat-title.ts). */
   auto_title_turns?: number;
-  /** When the chat was archived (acc session archive): it has no tab, and the Sessions page lists it apart. Missing: not archived. */
+  /** When the chat was archived (acc session archive): it has no tab, and the Sessions page lists it apart. A later turn brings it back (queue-state.ts). Missing: not archived. */
   archived_at?: string;
+  /** The end of the snooze (acc session snooze). A turn after snoozed_at ends it early. Missing: not snoozed. */
+  snoozed_until?: string;
+  /** When the snooze was set. */
+  snoozed_at?: string;
 }
 
 /** The title to show: `title` after a rename, else the automatic title, else `title`. */
