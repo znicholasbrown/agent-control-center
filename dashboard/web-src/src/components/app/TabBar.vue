@@ -54,7 +54,7 @@ function measure() {
   more.left = el.scrollLeft > 1
   more.right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1
 }
-// A resize (the sidebar opens at page load) can push the active tab out of view.
+// A resize can push the active tab out of view.
 useResizeObserver(scroller, () => { measure(); revealActive() })
 watch(openTabs, () => void nextTick(measure))
 function onWheel(e: WheelEvent) {

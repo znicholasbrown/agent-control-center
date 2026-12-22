@@ -19,20 +19,19 @@ import { readDraft, writeDraft } from "@/lib/drafts"
 import { ago } from "@/lib/format"
 import { overlayOpen } from "@/lib/keyboard"
 import { glyphOf } from "@/lib/last-seen"
-import { doublePress, keepCurrent, pileOf, setAside, snoozeTime, type SnoozeRule } from "@/lib/queue"
-import { currentId, front, held, holdReply, remember, undoLast, type ReplyPayload } from "@/lib/queue-actions"
+import { doublePress, keepCurrent, setAside, snoozeTime, type SnoozeRule } from "@/lib/queue"
+import { currentId, front, held, holdReply, remember, undoLast, waitingPile, type ReplyPayload } from "@/lib/queue-actions"
 import { newSession, snoozeSessions, type Attachments } from "@/lib/session-api"
 import { archive, sessionWrite, unarchive } from "@/lib/session-tabs"
-import { ApiError, fetchState, harnessSessions, now, projects, sessions } from "@/lib/store"
+import { ApiError, fetchState, now, projects, sessions } from "@/lib/store"
 import { confirm, confirmState, open, router, sessionTo } from "@/lib/ui"
 import type { Session } from "@/lib/types"
 
 // ---- the pile --------------------------------------------------------------
 /** Sessions that an action took away, until the snapshot says so too. */
 const leaving = ref(new Set<string>())
-const asking = computed(() => new Set(harnessSessions.value.filter((s) => s.summary?.asks).map((s) => s.chat_id)))
 const pile = computed<Session[]>(() => {
-  const list = pileOf(sessions.value, (s) => asking.value.has(s.id), now.value).filter((s) => !leaving.value.has(s.id))
+  const list = waitingPile.value.filter((s) => !leaving.value.has(s.id))
   if (front.value && !list.some((s) => s.id === front.value)) {
     const back = sessions.value.find((s) => s.id === front.value)
     if (back && !setAside(back, now.value)) list.unshift(back)

@@ -10,7 +10,6 @@
 // When the session was created but its first message failed, the session opens
 // anyway with the error under its message box, so you can send again.
 import { computed, ref, watch } from "vue"
-import { SidebarTrigger } from "@/components/ui/sidebar"
 import TabBar from "@/components/app/TabBar.vue"
 import NewSessionForm from "@/components/app/NewSessionForm.vue"
 import { ApiError, sessions, projects, goalById } from "@/lib/store"
@@ -85,7 +84,6 @@ async function start(b: { agent: string; model?: string; message: string } & Att
 <template>
   <div class="flex min-h-svh flex-col">
     <TabBar />
-    <div class="px-5 pt-4 md:px-6"><SidebarTrigger class="-ml-1" /></div>
     <div class="mx-auto flex w-full max-w-[780px] flex-col gap-6 px-5 pt-20 pb-16">
       <h1 class="text-2xl font-semibold tracking-tight">New session</h1>
       <NewSessionForm v-model:project="project" v-model:attached="attached" v-model:error="error" draft-key="new" :send="start" />

@@ -21,7 +21,6 @@ import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import ArchiveButton from "@/components/app/ArchiveButton.vue"
 import ChatComposer from "@/components/app/ChatComposer.vue"
@@ -126,7 +125,7 @@ const panelOpen = computed({
   get: () => (wide.value ? columnOpen.value : sheetOpen.value),
   set: (v: boolean) => { if (wide.value) columnOpen.value = v; else sheetOpen.value = v },
 })
-// ?goal= (a goal list row, the header's goal chip) opens the panel on its Goal
+// ?goal= (such as the header's goal chip) opens the panel on its Goal
 // tab. Hiding the panel drops ?goal=, so the same row opens it again.
 watch([panelGoalId, id], ([g]) => {
   if (!g) return
@@ -267,7 +266,6 @@ watch(log, async (l, old) => {
   <div class="chat-page flex h-svh min-h-0 flex-col">
     <TabBar />
     <header class="flex h-14 shrink-0 items-center gap-2.5 border-b px-5 md:px-6">
-      <SidebarTrigger class="-ml-1" />
       <StateGlyph v-if="summary" :glyph="glyphOf(summary)" />
       <h1 class="min-w-0 truncate text-[15px] font-semibold tracking-tight">{{ title }}</h1>
       <IconTip v-if="renamed" :icon="ACTION_ICON.rename" :label="renamedLabel" class="shrink-0 text-muted-foreground" />

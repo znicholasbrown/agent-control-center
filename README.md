@@ -281,8 +281,8 @@ turns since this agent's last message, or that run a turn now, with the
 path to each log. The user item in `turns.jsonl` stores the note and the
 model of the turn. An agent with `--isolate <id> on` gets no note.
 
-On the status page, the sidebar lists the recent sessions, and
-`New session` starts one. A goal row and the goal panel also have
+On the status page, `New session` in the icon bar starts a session.
+A goal row and the goal panel also have
 `New session`, which starts a session with that goal attached. A session
 page shows the conversation, a `Stop` button while a turn runs, a `Show`
 filter for one harness, and the message box with a harness and model
@@ -372,15 +372,19 @@ details panel has its own URL, so Back, Forward, reload, and copied
 links work. Press `⌘K` to jump to a view, project, goal, worktree,
 session, or repo, and `?` for the keyboard shortcuts.
 
+The icon bar at the left has, from top to bottom: the control center's
+icon, New session, Queue, Goals, Worktrees, Releases, Sessions,
+Projects, and Settings. The page opens on the Queue.
+
 | View | What it shows |
 |---|---|
-| Needs attention | Goals that need cleanup, grouped by cause, with a fix for each. Also, sessions that wait on you. |
-| Active, Paused, Needs cleanup, Finished | Goals by goal file `status:` and project status. |
+| Queue | The sessions from the status page that wait for your reply, one card at a time: questions first, then the longest wait. |
+| Goals | Goals by goal file `status:` and project status: Active, Paused, Needs cleanup, and Finished. |
 | Worktrees | Each worktree's progress from local commit to release. Removes worktrees that hold finished work. |
 | Releases | Each repository's latest release, and which of your merged changes it does not include yet. |
 | Sessions | Every session, grouped by state: waiting on you, working, idle, lost (ended without saving), ended, and archived. |
 | Projects | A card per project: status, disk use, and clones that no worktree or open goal uses. Finished projects have their own tab. |
-| A project | One project's page, from the sidebar: its Goal section, what needs attention, goals, worktrees, sessions, and clones. |
+| A project | One project's page: its Goal section, what needs attention, goals, worktrees, sessions, and clones. |
 
 To filter a page, press `/` and type. Plain words match names, branches,
 and prompts. Qualifiers narrow the page further; the field shows each
@@ -399,8 +403,8 @@ A leading `-` excludes (`-is:merged`). Repeat `project:`, `repo:`, or
 copied link keeps it. A qualifier that a page cannot use shows as a
 dashed chip and does not filter.
 
-To search sessions, click `Search sessions` in the goal list header, or
-pick it in the command palette (`Cmd+K`). The search lists every
+To search sessions, pick `Search sessions` in the command palette
+(`Cmd+K`). The search lists every
 session, also the archived ones, newest activity first. Plain words
 match a session's title and the text of its messages; each result shows
 the text around the first word. The same qualifiers work. A session also

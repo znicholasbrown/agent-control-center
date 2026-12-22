@@ -4,8 +4,8 @@
 // Files (which has the file search), then one icon per open file (its path in
 // a tooltip, a dot for unsaved edits; a middle click closes it). The content
 // column shows Goal, Context, Files, or one open file, each under a header row
-// of the same height. Goal (SessionGoal.vue) shows the goal the goal list picked
-// (?goal=), else the session's goal; leaving the tab drops ?goal=. A click on the
+// of the same height. Goal (SessionGoal.vue) shows the goal that ?goal=
+// names, else the session's goal; leaving the tab drops ?goal=. A click on the
 // rail item that already shows closes the column; any other rail item opens
 // it (v-model:open). The column's height is the page's: each view scrolls
 // inside it.

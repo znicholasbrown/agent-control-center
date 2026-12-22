@@ -1,18 +1,22 @@
 // The Queue page's state that must outlive the page: which card is current,
 // and the replies that are held or can still be undone. A held reply goes out
 // although you leave /queue before its timer ends.
-import { markRaw, ref } from "vue"
+import { computed, markRaw, ref } from "vue"
 import { toast } from "vue-sonner"
 import { SendHorizontal } from "@lucide/vue"
 import { stopTurn } from "./dispatch"
 import { readDraft, writeDraft } from "./drafts"
 import { fileName } from "./files"
-import { HOLD_MS, UNDO_MS } from "./queue"
+import { HOLD_MS, UNDO_MS, pileOf } from "./queue"
 import { fetchSession, sendToSession, type Attachments } from "./session-api"
-import { fetchState } from "./store"
+import { fetchState, harnessSessions, now, sessions } from "./store"
 import { router, ui, viewTo } from "./ui"
 
 export type ReplyPayload = { agent: string; model?: string; message: string } & Attachments
+
+const asking = computed(() => new Set(harnessSessions.value.filter((s) => s.summary?.asks).map((s) => s.chat_id)))
+/** The sessions that wait for you, in Queue order. The Queue page and the rail's count both use it. */
+export const waitingPile = computed(() => pileOf(sessions.value, (s) => asking.value.has(s.id), now.value))
 
 /** The card the page shows. */
 export const currentId = ref<string | null>(null)

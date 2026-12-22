@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   addToken, matchItem, parse, serialize, setProject, suggest, usedOn,
-  type Facts, type Kind, type Page, type Token,
+  type Facts, type Kind, type Page
 } from "../dashboard/web-src/src/lib/query.ts";
 import { renderMarkdown } from "../dashboard/web-src/src/lib/markdown.ts";
 
@@ -74,13 +74,6 @@ test("suggest lists values with counts and qualifiers", () => {
   assert.deepEqual(suggest("", [], items, page, NOW).map((s) => s.title), ["Qualifiers"]);
   const word = suggest("doc", [], items, page, NOW);
   assert.deepEqual(word[0].items.map((s) => s.insert), ["project:docs"]);
-});
-
-test("suggest counts with the list's own match rule when given one", () => {
-  const items = [{ facts: a, kind: WT }, { facts: b, kind: WT }];
-  const onlyA = (q: Token[], i: { facts: typeof a }) => i.facts === a && matchItem(q, i.facts, WT, page, NOW);
-  const repos = suggest("repo:", [], items, page, NOW, undefined, onlyA);
-  assert.deepEqual(repos[0].items.map((s) => s.count), [1]);
 });
 
 test("goal file view drops headings with no content", () => {

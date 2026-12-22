@@ -1,9 +1,8 @@
-// The goal list in the sidebar (components/app/GoalList.vue): which goals it
-// shows, the glyph each goal shows, and its time. Pure, with type-only
+// A goal's glyph, sessions, and worktrees by repo, for the goal state
+// (lib/goal-state.ts) and the session panel's Goal tab. Pure, with type-only
 // imports, so the unit tests run it in Node (tests/web-chat.test.ts).
 import type { Glyph } from "./session-state"
-import type { Token } from "./query"
-import type { Goal, HarnessSession } from "./types"
+import type { HarnessSession } from "./types"
 
 /** Most urgent first. A goal shows the first of these that any of its sessions has. */
 export const GLYPH_ORDER: Glyph[] = ["needs-you", "lost", "working", "terminal", "unread", "idle", "archived"]
@@ -15,17 +14,6 @@ export function goalGlyph(glyphs: Glyph[]): Glyph {
 /** A session whose request goes on the goal row's second line: a permission prompt, or a terminal waiting for you. */
 export const asksOnRow = (s: Pick<HarnessSession, "state" | "mode">) =>
   s.state === "needs-you" || (s.mode === "interactive" && s.state === "waiting")
-
-/**
- * The goals the list shows without an is: in its filter: the active ones,
- * including an active goal that needs cleanup (its PR merged, its worktree
- * is gone), since its goal file still says the work goes on.
- */
-export const listedByDefault = (t: Pick<Goal, "bucket" | "goal" | "status">) =>
-  t.bucket === "inflight" || (t.bucket === "dangling" && !!t.goal && t.status === "active")
-
-/** Paused, finished, and cleanup goals show only when the filter asks for them with is:. */
-export const filterPicksBucket = (tokens: Token[]) => tokens.some((t) => t.key === "is" && !t.neg)
 
 /** The newest of some ISO times; null when there are none. */
 export function newest(times: (string | null | undefined)[]): string | null {

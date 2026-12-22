@@ -1,6 +1,7 @@
 // Unit tests for the status page's queue logic (dashboard/web-src/src/lib/queue.ts).
 // Run: tests/web-queue.test.sh (node --test tests/web-queue.test.ts)
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { doublePress, keepCurrent, pileOf, snoozeTime } from "../dashboard/web-src/src/lib/queue.ts";
 import type { Session } from "../dashboard/web-src/src/lib/types.ts";
@@ -47,4 +48,12 @@ test("keepCurrent follows the session id", () => {
   assert.equal(keepCurrent(pile, "b"), 1);
   assert.equal(keepCurrent(pile, "gone"), 0);
   assert.equal(keepCurrent([], "a"), -1);
+});
+
+// lib/ui.ts needs the Vue toolchain, so this test reads its source.
+test("Queue replaces Home in the views", () => {
+  const src = readFileSync(new URL("../dashboard/web-src/src/lib/ui.ts", import.meta.url), "utf8");
+  const views: string[] = JSON.parse(/export const VIEWS: View\[\] = (\[[^\]]*\])/.exec(src)![1]);
+  assert.ok(!views.includes("home"));
+  assert.ok(views.includes("queue"));
 });

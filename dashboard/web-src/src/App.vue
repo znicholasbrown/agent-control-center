@@ -13,7 +13,7 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Kbd } from "@/components/ui/kbd"
-import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar"
+import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Toaster } from "@/components/ui/sonner"
 import { TooltipProvider } from "@/components/ui/tooltip"
@@ -29,7 +29,6 @@ import NewGoalDialog from "@/components/app/NewGoalDialog.vue"
 import SelectionBar from "@/components/app/SelectionBar.vue"
 import PageTitle from "@/components/app/PageTitle.vue"
 import CenterFavicon from "@/components/app/CenterFavicon.vue"
-import HomeView from "@/views/HomeView.vue"
 import QueueView from "@/views/QueueView.vue"
 import GoalsView from "@/views/GoalsView.vue"
 import GoalPage from "@/views/GoalPage.vue"
@@ -97,9 +96,8 @@ const openPalette = () => { paletteOpen.value = true }
        or menu locks scrolling. Both together shifted the page by one scrollbar. -->
   <ConfigProvider :scroll-body="false">
   <TooltipProvider :delay-duration="300">
-    <!-- The sidebar holds the icon rail (3rem) and the goal list. -->
-    <!-- The Queue has the rail only. -->
-    <SidebarProvider :style="{ '--sidebar-width': ui.view === 'queue' ? '3rem' : '24rem' }">
+    <!-- The sidebar is the icon rail. -->
+    <SidebarProvider>
       <AppSidebar />
       <!-- The Queue fills the window: its card has one size for the window. -->
       <SidebarInset class="min-w-0" :class="ui.view === 'queue' && 'h-svh overflow-hidden'">
@@ -109,7 +107,6 @@ const openPalette = () => { paletteOpen.value = true }
         <template v-else>
         <header ref="header" class="sticky top-0 z-20 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80">
           <div class="flex flex-wrap items-center gap-x-4 gap-y-3 px-5 py-4 sm:flex-nowrap md:px-8">
-            <SidebarTrigger v-if="ui.view !== 'queue'" class="-ml-1" />
             <!-- The title does not shrink; the filter box gives up width first. -->
             <div class="min-w-0 max-w-full shrink-0">
               <PageTitle />
@@ -169,8 +166,7 @@ const openPalette = () => { paletteOpen.value = true }
           </div>
           <template v-else>
             <SelectionBar />
-            <HomeView v-if="ui.view === 'home'" />
-            <QueueView v-else-if="ui.view === 'queue'" />
+            <QueueView v-if="ui.view === 'queue'" />
             <GoalsView v-else-if="ui.view === 'goals'" />
             <GoalPage v-else-if="ui.view === 'goal'" />
             <WorktreesView v-else-if="ui.view === 'worktrees'" />

@@ -6,11 +6,10 @@ import { parse, setProject } from "./query"
 
 const Empty = defineComponent({ render: () => null })
 
-export type View = "home" | "goals" | "worktrees" | "releases" | "sessions" | "projects" | "project" | "goal" | "settings" | "session" | "session-new" | "queue"
-export const VIEWS: View[] = ["home", "queue", "goals", "worktrees", "releases", "sessions", "projects", "settings"]
+export type View = "goals" | "worktrees" | "releases" | "sessions" | "projects" | "project" | "goal" | "settings" | "session" | "session-new" | "queue"
+export const VIEWS: View[] = ["queue", "goals", "worktrees", "releases", "sessions", "projects", "settings"]
 export const VIEW_TITLE: Record<View, string> = {
   project: "Project",
-  home: "Home",
   queue: "Queue",
   goals: "Goals",
   goal: "Goal",
@@ -61,7 +60,7 @@ const legacy = /^#\/([^?]*)(\?.*)?$/.exec(location.hash)
 if (legacy) {
   const [path, qs = ""] = [legacy[1], legacy[2]]
   const m = /^project\/(.+)$/.exec(path)
-  const to = m ? `/projects/${m[1]}` : ([...VIEWS, ...GOAL_TABS] as string[]).includes(path) && path !== "home" && path !== "attention" ? `/${path}` : "/"
+  const to = m ? `/projects/${m[1]}` : ([...VIEWS, ...GOAL_TABS] as string[]).includes(path) ? `/${path}` : "/queue"
   history.replaceState(null, "", to + qs)
 }
 
@@ -71,9 +70,10 @@ export const SCOPED_VIEWS = ["goals", "worktrees", "sessions"] as const
 export const router = createRouter({
   history: createWebHistory(),
   routes: [
-    { path: "/", name: "home", component: Empty },
-    { path: "/attention", redirect: "/" },
-    ...VIEWS.filter((v) => v !== "home").map((v) => ({ path: `/${v}`, name: v, component: Empty })),
+    // Links to Home and Needs attention, from before the Queue replaced them.
+    { path: "/", redirect: "/queue" },
+    { path: "/attention", redirect: "/queue" },
+    ...VIEWS.map((v) => ({ path: `/${v}`, name: v, component: Empty })),
     { path: "/projects/:slug", name: "project", component: Empty },
     ...SCOPED_VIEWS.map((v) => ({ path: `/projects/:slug/${v}`, name: `project-${v}`, component: Empty, meta: { view: v } })),
     { path: "/projects/:slug/goals/:goal", name: "goal", component: Empty, meta: { view: "goal" } },
@@ -81,7 +81,7 @@ export const router = createRouter({
     { path: "/sessions/:id", name: "session", component: Empty },
     { path: "/chats/:rest(.*)*", redirect: (to: { path: string; query: LocationQuery }) => ({ path: to.path.replace(/^\/chats/, "/sessions"), query: to.query }) },
     ...GOAL_TABS.map((tab) => ({ path: `/${tab}`, redirect: (to: { query: Record<string, unknown> }) => ({ path: "/goals", query: { ...to.query, tab: tab === "active" ? undefined : tab } }) })),
-    { path: "/:rest(.*)*", redirect: "/" },
+    { path: "/:rest(.*)*", redirect: "/queue" },
   ],
   scrollBehavior: (to, from, saved) => saved ?? (to.path !== from.path ? { top: 0 } : false),
 })
@@ -133,7 +133,7 @@ export const tokens = computed(() => parse(query.value))
 const projectTokens = computed(() => tokens.value.filter((t) => t.key === "project"))
 
 export const ui = reactive({
-  get view(): View { return ((route.value.meta.view ?? route.value.name) as View | undefined) ?? "home" },
+  get view(): View { return ((route.value.meta.view ?? route.value.name) as View | undefined) ?? "queue" },
   /** the project shown by the project page */
   get page(): string | null { return route.value.name === "project" ? String(route.value.params.slug) : null },
   /** the project the path limits this page to: the project page and the project's own pages */
@@ -168,7 +168,7 @@ export const ui = reactive({
 })
 
 /** Where a page lives; for links (<RouterLink :to>) and go(). Keeps the filters, closes the panel. */
-export const viewTo = (view: View) => withQuery(pageOnly, view === "home" ? "/" : `/${view}`)
+export const viewTo = (view: View) => withQuery(pageOnly, `/${view}`)
 /** A project's own copy of a page. */
 export const scopedTo = (slug: string, view: (typeof SCOPED_VIEWS)[number]) => withQuery(pageOnly, `/projects/${encodeURIComponent(slug)}/${view}`)
 export const projectTo = (slug: string) => withQuery(pageOnly, `/projects/${encodeURIComponent(slug)}`)

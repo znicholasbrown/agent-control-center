@@ -173,7 +173,6 @@ const LIMIT = 8
 export function suggest<I extends Item>(
   draft: string, tokens: Token[], items: I[], page: Page, now = Date.now(),
   name: (key: Key, value: string) => string | undefined = () => undefined,
-  match: (q: Token[], i: I) => boolean = (q, i) => matchItem(q, i.facts, i.kind, page, now),
 ): Section[] {
   const neg = draft.startsWith("-")
   const body = neg ? draft.slice(1) : draft
@@ -201,7 +200,7 @@ export function suggest<I extends Item>(
     const count = (value: string) => {
       const t: Token = { key: k, value, neg }
       const q = [...others, t]
-      return items.filter((i) => match(q, i)).length
+      return items.filter((i) => matchItem(q, i.facts, i.kind, page, now)).length
     }
     let vals: [string, string][]
     if (k === "is" || k === "has" || k === "no") {

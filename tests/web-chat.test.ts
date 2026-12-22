@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { STALE_ERROR, agentLabel, sessionLogTitle, pendingGoalStep, chatEntries, chatTurns, findSession, lastSent, logLoader, logTurns, modelSuggestions, newestDispatch, recordItems, sessionTokens, showTurns, targetSession, goalChat } from "../dashboard/web-src/src/lib/chat.ts";
 import { SESSION_GLYPH, isUnread, sessionGlyph } from "../dashboard/web-src/src/lib/session-state.ts";
-import { STAGE_LABEL, asksOnRow, sessionsByGoal, filterPicksBucket, goalGlyph, listedByDefault, newest, worktreeGroups } from "../dashboard/web-src/src/lib/goal-list.ts";
+import { STAGE_LABEL, asksOnRow, sessionsByGoal, goalGlyph, newest, worktreeGroups } from "../dashboard/web-src/src/lib/goal-list.ts";
 import { matchItem, parse } from "../dashboard/web-src/src/lib/query.ts";
 import { SEARCH_PAGE, SESSION, excerptOf, freeWords, markWords, sessionFacts, wantedWords } from "../dashboard/web-src/src/lib/session-search.ts";
 import { centerPath, fileKind, locate, openTab, splitMatch } from "../dashboard/web-src/src/lib/files.ts";
@@ -441,20 +441,6 @@ test("the goal row shows a request for a permission prompt or a waiting terminal
   assert.equal(asksOnRow({ state: "waiting", mode: "interactive" }), true);
   assert.equal(asksOnRow({ state: "waiting", mode: "dispatched" }), false);
   assert.equal(asksOnRow({ state: "working", mode: "interactive" }), false);
-});
-
-test("only a positive is: brings other goals than the active ones into the list", () => {
-  assert.equal(filterPicksBucket(parse("project:x fix")), false);
-  assert.equal(filterPicksBucket(parse("-is:paused")), false);
-  assert.equal(filterPicksBucket(parse("is:paused")), true);
-});
-
-test("the list shows active goals by default, also one that needs cleanup", () => {
-  assert.equal(listedByDefault({ bucket: "inflight", goal: "x", status: "active" }), true);
-  assert.equal(listedByDefault({ bucket: "dangling", goal: "x", status: "active" }), true);
-  assert.equal(listedByDefault({ bucket: "dangling", goal: "x", status: "done" }), false);
-  assert.equal(listedByDefault({ bucket: "dangling", goal: null, status: "none" }), false);
-  assert.equal(listedByDefault({ bucket: "paused", goal: "x", status: "paused" }), false);
 });
 
 test("newest picks the latest time and skips missing ones", () => {

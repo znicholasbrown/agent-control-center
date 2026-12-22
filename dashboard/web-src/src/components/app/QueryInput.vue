@@ -15,7 +15,7 @@ import { addToken, format, parse, qualifier, serialize, usedOn, type Suggestion,
 import { pageFilter, type FilterField } from "@/lib/filters"
 
 // filter: the page's filter (in the URL) unless given. id: the input's id;
-// "/" focuses #view-filter. fill: take the container's width (the goal list).
+// "/" focuses #view-filter. fill: take the container's width.
 // inDialog: Escape with no menu open goes on to the dialog (it closes), and
 // the field does not blur.
 // submit: Enter when no suggestion is chosen and no qualifier is half typed.

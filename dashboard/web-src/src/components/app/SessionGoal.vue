@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // The session panel's Goal tab (board G3): one goal, beside the session. It shows
-// the goal that the goal list picked (?goal= on the session page), else the
+// the goal that ?goal= on the session page names, else the
 // session's own goal. Top to bottom: the project, the goal id, and the ticket;
 // the title with the goal's state glyph; the goal file's current state (else
 // its next step); the worktrees, one line per repo with a count per stage

@@ -12,7 +12,7 @@ const KEYS: [string[], string][] = [
   [["E"], "Archive the session, or the selected ones"],
   [["Esc"], "Close"],
   [["/"], "Filter (type is: or repo: for suggestions)"],
-  [["G", "H"], "Home"],
+  [["G", "Q"], "Queue"],
   [["G", "T"], "Goals"],
   [["G", "W"], "Worktrees"],
   [["G", "R"], "Releases"],

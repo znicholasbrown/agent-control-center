@@ -322,8 +322,8 @@
 }
 .changed-flash { animation: changed-flash 1.6s ease-out; }
 
-/* A working session: a spinning ring, and a light that runs along the top
-   edge of its card. Both stop when the system asks for reduced motion. */
+/* A working session: a spinning ring. It stops when the system asks for
+   reduced motion. */
 .working-ring {
   display: inline-block; flex: none; border-radius: 9999px; box-sizing: border-box;
   border: 2px solid color-mix(in oklab, var(--state-active-foreground) 25%, transparent);
@@ -331,20 +331,12 @@
   animation: working-spin 1s linear infinite;
 }
 @keyframes working-spin { to { transform: rotate(360deg); } }
-.working-edge {
-  position: absolute; inset: 0 0 auto 0; height: 2px; pointer-events: none;
-  background: linear-gradient(90deg, transparent, var(--state-active-foreground), transparent);
-  background-size: 200% 100%;
-  animation: working-edge 1.8s linear infinite;
-}
-@keyframes working-edge { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 /* A chat whose session runs in a terminal: its glyph fades in and out. */
 .terminal-pulse { animation: terminal-pulse 1.6s ease-in-out infinite; }
 @keyframes terminal-pulse { 50% { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) {
   .terminal-pulse { animation: none; }
   .working-ring { animation: none; border-color: var(--state-active-foreground); }
-  .working-edge { animation: none; background: color-mix(in oklab, var(--state-active-foreground) 60%, transparent); }
 }
 /* A tooltip that only informs (data-passive on TooltipContent): clicks go
    through it to what lies under it, such as the chat header under a tab. */
