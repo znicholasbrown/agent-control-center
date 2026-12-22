@@ -5,7 +5,7 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { describe, it, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   appendItems, closeStale, createDispatch, dispatchDir, listDispatches, lockState, processStart, pruneDispatches,
@@ -26,6 +26,7 @@ import { Center } from "../dashboard/server/scan.ts";
 import { readSessionRecord } from "../dashboard/server/session-record.ts";
 import { migrateStateDirs } from "../dashboard/server/state-dirs.ts";
 import { sessionNote } from "../dashboard/server/session-note.ts";
+import { shellWriteTargets } from "../dashboard/server/shell-writes.ts";
 import { parseTranscript, withTerminalTurns } from "../dashboard/server/chat-transcript.ts";
 import { chatTerminal, takeOver } from "../dashboard/server/terminal.ts";
 import {
@@ -2116,5 +2117,45 @@ test("a scan gives archived and snoozed_until from the turn ends of a chat", () 
     assert.deepEqual(read(), [true, until, "app"], "a running turn");
     appendItems(root, ID_A, [{ type: "turn_end", at: "2026-12-15T11:31:00Z", ok: true, exit_code: 0, tokens: null }]);
     assert.deepEqual(read(), [false, null, "app"], "its end");
+  });
+});
+
+describe("shellWriteTargets", () => {
+  it("echo hi > notes.txt", () => {
+    assert.deepEqual(shellWriteTargets("echo hi > notes.txt", "/w"), ["/w/notes.txt"]);
+  });
+  it("ls > /dev/null 2>&1", () => {
+    assert.deepEqual(shellWriteTargets("ls > /dev/null 2>&1", "/w"), []);
+  });
+  it("cd /a/b && git commit -m x", () => {
+    assert.deepEqual(shellWriteTargets("cd /a/b && git commit -m x", "/w"), ["/a/b"]);
+  });
+  it("git -C ../r status", () => {
+    assert.deepEqual(shellWriteTargets("git -C ../r status", "/w/x"), []);
+  });
+  it("git -C ../r add .", () => {
+    assert.deepEqual(shellWriteTargets("git -C ../r add .", "/w/x"), ["/w/r"]);
+  });
+  it("sed -i '' 's/a/b/' src/a.ts src/b.ts", () => {
+    assert.deepEqual(shellWriteTargets("sed -i '' 's/a/b/' src/a.ts src/b.ts", "/w"), ["/w/src/a.ts", "/w/src/b.ts"]);
+  });
+  it("cp a.txt /t/dir/", () => {
+    assert.deepEqual(shellWriteTargets("cp a.txt /t/dir/", "/w"), ["/t/dir/"]);
+  });
+  it("npm install && rm -rf dist", () => {
+    assert.deepEqual(shellWriteTargets("npm install && rm -rf dist", "/w"), ["/w/dist"]);
+  });
+  it("cat a | tee -a log/out.txt", () => {
+    assert.deepEqual(shellWriteTargets("cat a | tee -a log/out.txt", "/w"), ["/w/log/out.txt"]);
+  });
+  it("echo 'unterminated", () => {
+    assert.deepEqual(shellWriteTargets("echo 'unterminated", "/w"), []);
+  });
+  it("git commit with a heredoc message, then rm", () => {
+    const command = `git commit -m "$(cat <<'EOF'\nsay "hi, it's done\nEOF\n)" && rm -rf build`;
+    assert.deepEqual(new Set(shellWriteTargets(command, "/w")), new Set(["/w", "/w/build"]));
+  });
+  it("heredoc with a redirect on the same line", () => {
+    assert.deepEqual(shellWriteTargets(`cat <<EOF > out.txt\nhello "x"\nEOF`, "/w"), ["/w/out.txt"]);
   });
 });
