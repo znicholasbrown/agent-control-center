@@ -5,6 +5,7 @@
 // (it has a "/" and a file name with an extension, optionally ":line"),
 // become file links: <a data-file="path" role="button" tabindex="0">. The page
 // that shows the HTML handles their clicks (the chat opens the file).
+// Tables follow GitHub's rules, as the file view's renderer (markdown-view.ts) does.
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!)
 
 export interface MarkdownOptions { fileLinks?: boolean }
@@ -45,6 +46,37 @@ function inline(s: string, o: MarkdownOptions) {
   }).join("")
 }
 
+const HEADING = /^(#{1,3})\s+(.*)/
+const LIST_ITEM = /^\s*([-*]|\d+\.)\s+(.*)/
+
+/** The cells of a table row. `\|` is a pipe inside a cell, also in a code span. */
+function cells(row: string): string[] {
+  const parts = row.trim().replace(/^\|/, "").split(/(?<!\\)\|/)
+  if (parts.length > 1 && !parts[parts.length - 1].trim()) parts.pop()   // the closing pipe
+  return parts.map((c) => c.trim().replace(/\\\|/g, "|"))
+}
+
+/** The table that starts at lines[at] (a header row, then a delimiter row such as |---|:-:|), and the line after it; null when none starts there. */
+function tableAt(lines: string[], at: number, o: MarkdownOptions): { html: string; next: number } | null {
+  const [head, rule] = [lines[at], lines[at + 1]]
+  if (!head.includes("|") || !rule?.includes("|") || HEADING.test(head) || LIST_ITEM.test(head)) return null
+  const marks = cells(rule)
+  const names = cells(head)
+  if (marks.length !== names.length || !marks.every((m) => /^:?-+:?$/.test(m))) return null
+  const align = marks.map((m) => (m.endsWith(":") ? (m.startsWith(":") ? "center" : "right") : ""))
+  // A short row gets empty cells; cells past the header's count are dropped.
+  const row = (tag: "th" | "td", cs: string[]) =>
+    `<tr>${align.map((a, i) => `<${tag}${a && ` style="text-align:${a}"`}>${inline(cs[i] ?? "", o)}</${tag}>`).join("")}</tr>`
+  const body: string[] = []
+  let next = at + 2
+  for (; next < lines.length; next++) {
+    const l = lines[next]
+    if (!l.trim() || l.startsWith("```") || HEADING.test(l) || LIST_ITEM.test(l)) break
+    body.push(row("td", cells(l)))
+  }
+  return { html: `<table><thead>${row("th", names)}</thead>${body.length ? `<tbody>${body.join("")}</tbody>` : ""}</table>`, next }
+}
+
 export function renderMarkdown(text: string, o: MarkdownOptions = {}): { frontmatter: string; html: string } {
   let frontmatter = ""
   const m = text.match(/^---\n([\s\S]*?)\n---\n?/)
@@ -55,14 +87,18 @@ export function renderMarkdown(text: string, o: MarkdownOptions = {}): { frontma
   let code: string[] | null = null
   const flushPara = () => { if (para.length) { out.push(`<p>${inline(para.join(" "), o)}</p>`); para = [] } }
   const flushList = () => { if (list) { out.push(`<${list.tag}>${list.items.map((i) => `<li>${inline(i, o)}</li>`).join("")}</${list.tag}>`); list = null } }
-  for (const raw of text.replace(/<!--[\s\S]*?-->/g, "").split("\n")) {
+  const lines = text.replace(/<!--[\s\S]*?-->/g, "").split("\n")
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i]
     if (code) {
       if (raw.startsWith("```")) { out.push(`<pre><code>${esc(code.join("\n"))}</code></pre>`); code = null } else code.push(raw)
       continue
     }
     if (raw.startsWith("```")) { flushPara(); flushList(); code = []; continue }
-    const h = raw.match(/^(#{1,3})\s+(.*)/)
-    const li = raw.match(/^\s*([-*]|\d+\.)\s+(.*)/)
+    const table = tableAt(lines, i, o)
+    if (table) { flushPara(); flushList(); out.push(table.html); i = table.next - 1; continue }
+    const h = raw.match(HEADING)
+    const li = raw.match(LIST_ITEM)
     if (h) { flushPara(); flushList(); out.push(`<h${h[1].length + 2}>${inline(h[2], o)}</h${h[1].length + 2}>`) }
     else if (li) {
       flushPara()

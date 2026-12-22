@@ -671,6 +671,26 @@ test("markdown links: web links open in a new tab, file links only with fileLink
   assert.equal(renderMarkdown("`a/b.ts` [l](c/d.md)").html, "<p><code>a/b.ts</code> [l](c/d.md)</p>", "no file links without the option");
 });
 
+test("markdown tables", () => {
+  const f = (t: string) => renderMarkdown(t, { fileLinks: true }).html;
+  const table = (head: string, body = "") => `<table><thead><tr>${head}</tr></thead>${body && `<tbody>${body}</tbody>`}</table>`;
+  const ab = "<th>A</th><th>B</th>";
+  assert.equal(f("| A | B |\n|---|---|\n| 1 | 2 |"), table(ab, "<tr><td>1</td><td>2</td></tr>"));
+  assert.equal(f("A | B\n--- | ---\n1 | 2"), table(ab, "<tr><td>1</td><td>2</td></tr>"), "the outer pipes are optional");
+  assert.equal(f("Intro:\n| A | B |\n|---|---|\n\nAfter"), `<p>Intro:</p>${table(ab)}<p>After</p>`, "no blank line before, no rows");
+  assert.equal(f("- x\n\n  | A | B |\n  |---|---|\n- y"), `<ul><li>x</li></ul>${table(ab)}<ul><li>y</li></ul>`, "indented, then a list");
+  assert.equal(f("|A|B|C|\n|:-|:-:|-:|"), table('<th>A</th><th style="text-align:center">B</th><th style="text-align:right">C</th>'));
+  assert.equal(f("|A|B|\n|-|-|\n|1|\n||2|3|"), table(ab, "<tr><td>1</td><td></td></tr><tr><td></td><td>2</td></tr>"), "short and long rows");
+  const rich = f("|A|B|\n|-|-|\n|`x \\| y`|**b** `src/a.ts` https://x.io|\n|<b>|<img src=x>|");
+  assert.match(rich, /<td><code>x \| y<\/code><\/td><td><strong>b<\/strong> <a data-file="src\/a.ts"/);
+  assert.match(rich, /<a href="https:\/\/x.io"/);
+  assert.match(rich, /<td>&lt;b&gt;<\/td><td>&lt;img src=x&gt;<\/td>/, "HTML stays escaped");
+  assert.equal(f("a | b\nc | d"), "<p>a | b c | d</p>", "no delimiter row: not a table");
+  assert.equal(f("| A | B |\n|---|"), "<p>| A | B | |---|</p>", "the counts differ: not a table");
+  assert.equal(f("```\n| A | B |\n|---|---|\n```"), "<pre><code>| A | B |\n|---|---|</code></pre>", "code stays code");
+  assert.equal(renderMarkdown("## T\n| A | B |\n|---|---|").html, `<h4>T</h4>${table(ab)}`, "a section with only a table is kept");
+});
+
 test("parseDiff numbers each line in the old and the new file", () => {
   const rows = parseDiff("diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -2,3 +2,3 @@ fn\n a\n-b\n+c\n d\n\\ No newline at end of file\n");
   assert.deepEqual(rows.map((r) => [r.kind, r.text, r.old, r.new]), [
