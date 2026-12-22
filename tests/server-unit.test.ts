@@ -9,13 +9,13 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   appendItems, closeStale, createDispatch, dispatchDir, listDispatches, lockState, processStart, pruneDispatches,
-  readItems, readLock, readMeta, releaseLock, setIsolated, takeLock, goalDispatches, viewDispatch, writeLock, writeMeta,
+  readItems, readLock, readMeta, releaseLock, setIsolated, takeLock, goalDispatches, updateMeta, viewDispatch, writeLock, writeMeta,
 } from "../dashboard/server/dispatch.ts";
 import type { DispatchMeta, DispatchView } from "../dashboard/server/dispatch.ts";
 import type { ChatEvent } from "../dashboard/server/chat.ts";
 import type { ChatItem } from "../dashboard/server/dispatch-types.ts";
 import {
-  attachedGoals, chatDir, createChat, listChats, migrateDispatches, readChat, updateChat,
+  attachedGoals, chatDir, createChat, deleteChat, listChats, loadChat, migrateDispatches, readChat, storeChat, updateChat,
 } from "../dashboard/server/chat.ts";
 import {
   chatWorktrees, decodeText, fileDiff, imageType, listDir, projectDocs, recentFiles, resolveChatPath, resolveProjectPath, searchFiles,
@@ -329,29 +329,6 @@ test("runSummarizer feeds the prompt on stdin and parses the reply", async () =>
   const bad = await runSummarizer("echo nope; exit 3", "x");
   assert.equal(bad.ok, false);
   assert.match(bad.error ?? "", /^exit 3/);
-});
-
-test("removeSession deletes the record and its summary files only", async () => {
-  const fs = await import("node:fs");
-  const os = await import("node:os");
-  const { removeSession } = await import("../dashboard/server/actions.ts");
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "acc-rm-"));
-  try {
-    const st = path.join(root, ".state");
-    for (const [d, f] of [["sessions", "abc-1.json"], ["session-context", "abc-1.txt"], ["session-summaries", "abc-1.json"], ["sessions", "other.json"]]) {
-      fs.mkdirSync(path.join(st, d), { recursive: true });
-      fs.writeFileSync(path.join(st, d, f), "{}");
-    }
-    const center = { root } as any;
-    assert.throws(() => removeSession(center, "../x"), /bad session id/);
-    assert.throws(() => removeSession(center, "nope"), /no such session/);
-    removeSession(center, "abc-1");
-    assert.deepEqual(fs.readdirSync(path.join(st, "sessions")), ["other.json"]);
-    assert.deepEqual(fs.readdirSync(path.join(st, "session-context")), []);
-    assert.deepEqual(fs.readdirSync(path.join(st, "session-summaries")), []);
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
 });
 
 test("createProject writes the docs, clones each repo, and pushes", async () => {
@@ -1894,7 +1871,7 @@ test("takeOver reports a process that does not exit and signals no pid it cannot
   }
 });
 
-test("a scan shows a chat whose session runs in a terminal as terminal, with the resume command", async () => {
+test("a scan gives a chat whose session runs in a terminal that session's state, a terminal mark, and the resume command", async () => {
   const root = tmpStore();
   const pid = orphanSleep();
   try {
@@ -1911,17 +1888,106 @@ test("a scan shows a chat whose session runs in a terminal as terminal, with the
     const row = rows.find((r) => r.id === ID_A)!;
     assert.deepEqual([row.mode, row.state, row.terminal], ["interactive", "waiting", { pid }]);
     const now = c.chats(rows)[0];
-    assert.equal(now.state, "terminal");
+    assert.equal(now.state, "waiting");
     assert.deepEqual(now.terminal, { session_id: ID_A, agent: "claude", pid, resume: `cd /x && claude --resume ${ID_A}` });
     assert.equal(now.resume, `cd /x && claude --resume ${ID_A}`);
-    // The process is gone: the chat continues the session.
+    // The process is gone without an end event: the session is lost until the chat runs a turn or takes it over.
     process.kill(pid, "SIGKILL");
     await new Promise((r) => setTimeout(r, 200));
     const after = await c.sessions([], []);
-    assert.equal(after.find((r) => r.id === ID_A)!.mode, "dispatched");
-    assert.equal(c.chats(after)[0].state, "waiting");
+    assert.equal(c.chats(after)[0].state, "lost");
+    assert.equal(c.chats(after)[0].terminal, null);
+    updateMeta(root, ID_A, (m) => ({ ...m, taken_at: new Date(Date.now() + 1000).toISOString() }));
+    assert.equal(c.chats(await c.sessions([], []))[0].state, "waiting");
   } finally {
     try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+/** A center with one project "p", its goal "t", and a session record. */
+function terminalCenter(rec: Record<string, unknown> = {}): { root: string; c: Center; list: () => Promise<Record<string, any>[]>; record: (over: Record<string, unknown>, id?: string) => void } {
+  const root = tmpStore();
+  fs.mkdirSync(path.join(root, "projects", "p", "goals"), { recursive: true });
+  fs.writeFileSync(path.join(root, "projects", "p", "PROJECT.md"), "---\nslug: p\n---\n");
+  fs.writeFileSync(path.join(root, "projects", "p", "goals", "t.md"), "---\nstatus: active\n---\n");
+  fs.mkdirSync(path.join(root, ".state", "sessions"), { recursive: true });
+  const at = new Date().toISOString();
+  const record = (over: Record<string, unknown>, id = ID_A) => fs.writeFileSync(path.join(root, ".state", "sessions", `${id}.json`), JSON.stringify({
+    version: 1, session_id: id, agent: "claude", mode: "interactive", goal: "p/t", state: "waiting", cwd: path.join(root, "projects", "p"),
+    started_at: at, last_activity: at, turn_started: at, first_prompt: "Fix the login page", turns: 1, ...rec, ...over,
+  }));
+  record({});
+  const c = new Center(root);
+  return { root, c, record, list: async () => c.chats(await c.sessions([], [])) };
+}
+
+test("a terminal session is in the chat list without a stored chat, and keeps its id when it is stored", async () => {
+  const { root, list } = terminalCenter();
+  try {
+    const [d, ...rest] = await list();
+    assert.equal(rest.length, 0);
+    assert.deepEqual([d.id, d.project, d.title, d.state, d.goals, d.agents, d.archived], [ID_A, "p", "Fix the login page", "waiting", ["p/t"], ["claude"], false]);
+    const seen = loadChat(root, ID_A)!;
+    assert.deepEqual([seen.chat.chat_id, seen.views[0].meta.session_id], [ID_A, ID_A]);
+    assert.equal(listChats(root).length, 0, "a read stores nothing");
+    assert.equal(storeChat(root, ID_A)!.chat_id, ID_A);
+    assert.equal(storeChat(root, ID_A)!.chat_id, ID_A);
+    assert.equal(listDispatches(root).length, 1, "stored once");
+    const [s, ...more] = await list();
+    assert.equal(more.length, 0, "one row, not two");
+    assert.deepEqual([s.id, s.title, s.state, s.goals], [d.id, d.title, d.state, d.goals]);
+    assert.equal(loadChat(root, "../x"), null);
+    assert.equal(storeChat(root, "nope"), null);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a stored terminal session that ended shows as ended, not as waiting", async () => {
+  const { root, list, record } = terminalCenter();
+  try {
+    storeChat(root, ID_A);
+    record({ ended_at: new Date().toISOString(), end_reason: "exited" });
+    assert.equal((await list())[0].state, "ended");
+    // The record is gone by age.
+    fs.rmSync(path.join(root, ".state", "sessions", `${ID_A}.json`));
+    assert.equal((await list())[0].state, "ended");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("an archived terminal session stays archived until you type in it", async () => {
+  const { root, c, list, record } = terminalCenter();
+  try {
+    storeChat(root, ID_A);
+    const past = (s: number) => new Date(Date.now() + s * 1000).toISOString();
+    updateChat(root, ID_A, (m) => { m.archived_at = past(1); });
+    assert.equal((await list())[0].archived, true);
+    record({ ended_at: past(5), last_activity: past(5) });
+    assert.equal((await list())[0].archived, true, "its end does not bring it back");
+    record({ state: "lost", pid: 999999, pid_started: "x", last_activity: past(5) });
+    assert.equal((await c.assemble({ worktrees: [], repos: [], errors: [], at: null, seconds: 0 } as any)).counts.waiting_sessions, 0);
+    record({ turn_started: past(9), last_activity: past(9) });
+    assert.equal((await list())[0].archived, false, "a new prompt does");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a session outside every project can be archived and deleted", async () => {
+  const { root, list, record } = terminalCenter();
+  try {
+    record({ goal: null, cwd: root });
+    assert.equal((await list())[0].project, null);
+    assert.equal(storeChat(root, ID_A)!.project, null);
+    updateChat(root, ID_A, (m) => { m.archived_at = new Date(Date.now() + 1000).toISOString(); });
+    assert.equal((await list())[0].archived, true);
+    assert.equal(deleteChat(root, ID_A), true);
+    assert.deepEqual(await list(), []);
+    assert.deepEqual(fs.readdirSync(path.join(root, ".state", "sessions")), []);
+  } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

@@ -16,7 +16,7 @@ import type { Obj } from "./util.ts";
 import { readSummary } from "./summarizer.ts";
 import { readSessionRecord } from "./session-record.ts";
 import { readRecord, resumeCommand } from "./terminal.ts";
-import { attachedGoals, displayTitle, listChats } from "./chat.ts";
+import { attachedGoals, displayTitle, listChats, recordTitle } from "./chat.ts";
 import { type DispatchView, dispatchIds, listDispatches, readMeta } from "./dispatch.ts";
 import {
   attachClone, cacheAttached, cachePath, ensureCache, fetchCache, lastCacheFetch, listCaches, updateFromCache,
@@ -90,6 +90,13 @@ export function goalTitle(text: string, slug: string): string {
   const heading = /^# +(.+?)\s*$/m.exec(text.replace(/^---\n[\s\S]*?\n---\n/, ""))?.[1] ?? "";
   return firstParagraph(section(text, "Goal")) || (heading && heading !== slug ? heading : slug);
 }
+
+/**
+ * The state of a chat's session that no terminal holds. ended: it came from a
+ * terminal whose record is gone by age, and no turn ran in the chat since.
+ */
+const dispatchState = (v: DispatchView): string => v.running ? "working" : v.failed ? "needs-you"
+  : v.turns === 0 && v.meta.adopted_at && !v.meta.taken_at ? "ended" : "waiting";
 
 export class Center {
   root: string;
@@ -631,6 +638,10 @@ export class Center {
     if (project) projects = projects.filter((p) => p.slug === project);
     const worktrees: Obj[] = structuredClone(g.worktrees);
     const sessions = await this.sessions(worktrees, projects);
+    const chats = this.chats(sessions);
+    // An archived chat asks for nothing: its sessions do not count as waiting or lost.
+    const archived = new Set(chats.filter((c) => c.archived).map((c) => c.id));
+    for (const s of sessions) s.archived = archived.has(s.chat_id);
     const goals = this.goals(projects, worktrees, sessions);
     this.attachGoals(worktrees, goals);
 
@@ -638,7 +649,7 @@ export class Center {
     const counts: Obj = {};
     for (const b of BUCKETS) counts[b] = goals.filter((t) => t.bucket === b).length;
     counts.clone_cleanup = projectReports.reduce((n, p) => n + p.clones.filter((c: Obj) => truthy(c.flags)).length, 0);
-    counts.waiting_sessions = sessions.filter((s) => ["waiting", "needs-you"].includes(s.state)).length;
+    counts.waiting_sessions = sessions.filter((s) => !s.archived && ["waiting", "needs-you"].includes(s.state)).length;
     counts.live_sessions = sessions.filter((s) => ["working", "waiting", "needs-you", "idle"].includes(s.state)).length;
     counts.removable = worktrees.filter((w) => truthy(get(w.cleanup, "suggested"))).length;
     const wkey = (w: Obj) => [w.project, w.repo, !w.is_main, w.name];
@@ -655,7 +666,7 @@ export class Center {
       worktrees: worktrees.sort((a, b) => cmpTuple(wkey(a), wkey(b))),
       goals,
       sessions,
-      chats: this.chats(sessions),
+      chats,
       counts,
     };
   }
@@ -896,7 +907,6 @@ export class Center {
       if (at !== null && at < cutoff) continue;
       if (v.meta.session_id && !dispatches.has(v.meta.session_id)) dispatches.set(v.meta.session_id, v); // keep the newest
     }
-    const dispatchState = (v: DispatchView) => (v.running ? "working" : v.failed ? "needs-you" : "waiting");
     const dispatchField = (v: DispatchView) => ({ id: v.id, running: v.running, failed: v.failed, tokens: v.tokens,
       agent: v.meta.agent, isolated: v.meta.isolated === true, chat_id: v.meta.chat_id ?? null });
     const where = (cwdRaw: string) => {
@@ -920,12 +930,14 @@ export class Center {
       const dispLast = dv ? parseTime(dv.last_at) : null;
       const last = recLast !== null && dispLast !== null ? Math.max(recLast, dispLast) : recLast ?? dispLast;
       if (last !== null && last < cutoff) return null;
-      const ended = dv ? null : parseTime(s.ended_at);
-      if (ended !== null && ended < now() - ENDED_KEEP_DAYS * DAY) return null;
+      // held: a terminal ran the chat's session last, so the record has its state. A turn
+      // of the chat or Take over here after the record's last event ends that.
+      const heldFrom = Math.max(dv?.turns ? dispLast ?? 0 : 0, parseTime(dv?.meta.taken_at) ?? 0);
+      const held = dv !== null && !dv.running && s.mode === "interactive" && (recLast ?? 0) >= heldFrom;
+      const ended = dv && !held ? null : parseTime(s.ended_at);
+      if (!dv && ended !== null && ended < now() - ENDED_KEEP_DAYS * DAY) return null;
       let alive: boolean | null = null;
-      // A chat's session that the user resumed in a terminal: its record says interactive, and it has not ended.
-      const resumed = dv !== null && s.mode === "interactive" && s.ended_at === null && s.pid_started !== null;
-      if ((!dv || resumed) && s.pid !== null) {
+      if ((!dv || s.mode === "interactive") && s.ended_at === null && s.pid !== null) {
         const pp = await runRaw(["ps", "-o", "lstart=", "-p", String(s.pid)], { timeout: 5, env: process.env, limit: gitLimit });
         const outS = pyStrip(pp.stdout.toString("utf8"));
         if (pp.error === null && pp.code === 0 && outS) { // ps exits 1 with no output for a dead pid; anything else is unknown
@@ -934,10 +946,10 @@ export class Center {
           alive = false;
         }
       }
-      // terminal: the chat's session runs in a terminal now, so the record has its state.
-      const terminal = resumed && alive === true;
+      // terminal: the session runs in a terminal now, so the record has its state.
+      const terminal = s.mode === "interactive" && s.ended_at === null && s.pid_started !== null && alive === true;
       let state: string;
-      if (dv && !terminal) state = dispatchState(dv);
+      if (dv && !terminal && !held) state = dispatchState(dv);
       else if (ended !== null) state = "ended";
       else if (alive === false) state = "lost";
       else if (alive === null && (last === null || last < now() - 12 * 3600)) state = "lost";
@@ -945,7 +957,7 @@ export class Center {
       const { wt, project } = where(s.cwd);
       const id = s.session_id;
       return {
-        id, agent: s.agent, mode: dv && !terminal ? "dispatched" : s.mode, goal: s.goal,
+        id, chat_id: dv?.meta.chat_id ?? id, agent: s.agent, mode: dv && !terminal && !held ? "dispatched" : s.mode, goal: s.goal,
         state, cwd: s.cwd, project,
         worktree_id: wt ? wt.id : null,
         started_at: s.started_at, last_activity: iso(last), ended_at: s.ended_at,
@@ -967,7 +979,7 @@ export class Center {
       if (named.has(id)) continue;
       const { wt, project } = where(v.meta.cwd);
       out.push({
-        id, agent: v.meta.agent, mode: "dispatched", goal: v.meta.goal ?? null,
+        id, chat_id: v.meta.chat_id ?? id, agent: v.meta.agent, mode: "dispatched", goal: v.meta.goal ?? null,
         state: dispatchState(v), cwd: v.meta.cwd, project,
         worktree_id: wt ? wt.id : null,
         started_at: v.meta.created_at, last_activity: v.last_at, ended_at: null,
@@ -985,40 +997,65 @@ export class Center {
   }
 
   /**
-   * One summary per chat, newest activity first. State: working when any of its
-   * dispatches runs; lost when the runner of any dispatch died mid-turn;
-   * needs-you when the newest turn of any dispatch failed; terminal when one of
-   * its sessions runs in a terminal (a session row from sessions() with
-   * `terminal`); else waiting. Chats are not cut off by age, as sessions are.
+   * The one list of chats, newest activity first: the stored ones, and one
+   * derived from each session row that no stored chat has (a terminal session
+   * the user did not act on yet). state: the most urgent of its sessions'
+   * states. terminal: the session that runs in a terminal now, or null.
    * resume: the command that continues the newest session in a terminal.
-   * archived: the user archived the chat (acc chat archive).
+   * archived: the user archived the chat, and typed nothing in its terminal
+   * since. Stored chats are not cut off by age, as session rows are.
    */
   chats(sessions: Obj[] = []): Obj[] {
     const byChat = new Map<string, DispatchView[]>();
     for (const v of listDispatches(this.root)) {
       if (v.meta.chat_id) byChat.set(v.meta.chat_id, [...(byChat.get(v.meta.chat_id) ?? []), v]);
     }
-    const out = listChats(this.root).map((m) => {
+    const rowsOf = new Map<string, Obj[]>();
+    for (const r of sessions) rowsOf.set(r.chat_id, [...(rowsOf.get(r.chat_id) ?? []), r]);
+    const terminalOf = (rows: Obj[]) => {
+      const t = rows.find((r) => r.terminal);
+      return t ? { session_id: t.id, agent: t.agent, pid: get(t.terminal, "pid"), resume: t.resume ?? null } : null;
+    };
+    const stateOf = (v: DispatchView, rows: Obj[]): string => {
+      if (v.running) return "working";
+      const row = rows.find((r) => get(r.dispatch, "id") === v.id);
+      if (row?.mode === "interactive") return row.state;
+      return v.stale ? "lost" : dispatchState(v);
+    };
+    const URGENT = ["working", "lost", "needs-you", "waiting", "idle", "ended"];
+    const stored = listChats(this.root).map((m) => {
       const views = byChat.get(m.chat_id) ?? [];
-      const lasts = views.map((v) => v.last_at).filter(Boolean).sort();
+      const rows = rowsOf.get(m.chat_id) ?? [];
+      const lasts = [...views.map((v) => v.last_at), ...rows.map((r) => r.last_activity)].filter(Boolean).sort();
       const last_at = lasts.length ? lasts[lasts.length - 1] : m.created_at;
-      const term = sessions.find((r) => r.terminal && get(r.dispatch, "chat_id") === m.chat_id) ?? null;
-      const state = views.some((v) => v.running) ? "working" : term ? "terminal" : views.some((v) => v.stale) ? "lost"
-        : views.some((v) => v.failed) ? "needs-you" : "waiting";
+      const states = views.map((v) => stateOf(v, rows));
+      const state = URGENT.find((s) => states.includes(s)) ?? "waiting";
+      const terminal = terminalOf(rows);
       // The newest session: the one the chat continues, and the one a terminal resumes.
       const newest = views[0];
       const rec = newest?.meta.session_id ? readRecord(this.root, newest.meta.session_id) : null;
-      const resume = term ? term.resume ?? null : newest ? resumeCommand(newest.meta, rec) : null;
+      const resume = terminal ? terminal.resume : newest ? resumeCommand(newest.meta, rec) : null;
       const agents = [...new Set(views.slice().reverse().map((v) => v.meta.agent))];
+      const archivedAt = parseTime(m.archived_at);
+      const typedSince = rows.some((r) => r.mode === "interactive" && r.state !== "ended" && r.state !== "lost"
+        && (parseTime(r.turn_started) ?? 0) > (archivedAt ?? 0));
       // title: the one to show (displayTitle). turns and auto_title_turns: for the titler (chat-title.ts).
       return { id: m.chat_id, project: m.project, title: displayTitle(m), created_at: m.created_at, last_at, state,
         goals: attachedGoals(m).map((t) => t.goal), agents,
         auto_title: m.auto_title ?? null, title_source: m.title_source === "user" ? "user" : "auto",
         turns: views.reduce((n, v) => n + v.turns, 0), auto_title_turns: m.auto_title_turns ?? null,
-        archived: !!m.archived_at, resume,
-        terminal: term ? { session_id: term.id, agent: term.agent, pid: get(term.terminal, "pid"), resume: term.resume ?? null } : null };
+        archived: archivedAt !== null && !typedSince, resume, terminal };
     });
-    return out.sort((a, b) => cmpStr(b.last_at, a.last_at));
+    const known = new Set(stored.map((c) => c.id));
+    const derived = [...rowsOf].filter(([id]) => !known.has(id)).map(([id, rows]) => {
+      const r = rows[0];
+      return { id, project: r.project, title: recordTitle(r as Parameters<typeof recordTitle>[0]),
+        created_at: r.started_at ?? r.last_activity, last_at: r.last_activity ?? r.started_at, state: r.state,
+        goals: r.goal && r.project === r.goal.split("/")[0] ? [r.goal] : [], agents: [r.agent],
+        auto_title: null, title_source: "auto", turns: 0, auto_title_turns: null,
+        archived: false, resume: r.resume, terminal: terminalOf(rows) };
+    });
+    return [...stored, ...derived].sort((a, b) => cmpStr(b.last_at ?? "", a.last_at ?? ""));
   }
 
   // ---- goals -------------------------------------------------------------------
@@ -1144,7 +1181,7 @@ export class Center {
       }
     }
     for (const s of ss) {
-      if (s.state === "lost") r("session-lost", `Session ${pySlice(pyStr(s.id), 8)} stopped without saving`);
+      if (s.state === "lost" && !s.archived) r("session-lost", `Session ${pySlice(pyStr(s.id), 8)} stopped without saving`);
     }
     const last = parseTime(get(t, "last_activity"));
     if (base === "inflight" && last !== null && last < now() - STALE_DAYS * DAY) {

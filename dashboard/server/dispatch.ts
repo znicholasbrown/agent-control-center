@@ -20,6 +20,9 @@ export interface DispatchMeta {
   // Set when the chat adopted a session that started in a terminal (acc chat adopt):
   // the session exists already, so the first turn of the chat resumes it.
   adopted_at?: string;
+  // When the page took the session over from its terminal (Take over here). A
+  // terminal record from before this time no longer says the state.
+  taken_at?: string;
   // The harness transcript of that session, for its earlier turns (chat-transcript.ts).
   transcript_path?: string;
   // The model of the newest turn, as the harness reports it while the turn runs.

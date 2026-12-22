@@ -247,7 +247,7 @@ code="$(post "$TOKEN" /api/chat/send "$(jq -nc --arg id "$CID" --arg m "$long" '
 check "chat send: long text answers 200" "$code" 200
 check "chat send: long text arrives whole" "$(tail -1 "$C/acc.args")" "chat send $CID --agent claude -- $long"
 check "chat send: the text is not an argument" "$(tail -1 "$C/acc.raw")" "-"
-check "chat send: bad id is 400"   "$(post "$TOKEN" /api/chat/send '{"id":"nope","agent":"claude","message":"x"}')" 400
+check "chat send: bad id is 400"   "$(post "$TOKEN" /api/chat/send '{"id":"--x","agent":"claude","message":"x"}')" 400
 code="$(post "$TOKEN" /api/chat/attach '{"id":"'"$CID"'","goal":"p/t"}')"
 check "chat attach answers 200" "$code" 200
 check "chat attach args"           "$(tail -1 "$C/acc.args")" "chat attach $CID p/t"
@@ -267,13 +267,15 @@ check "chat rename: empty title is 400" "$code" 400
 code="$(post "$TOKEN" /api/chat/rename '{"id":"'"$CID"'","auto":true}')"
 check "chat rename auto answers 200" "$code" 200
 check "chat rename auto args"      "$(tail -1 "$C/acc.args")" "chat rename $CID --auto"
-code="$(post "$TOKEN" /api/chat/archive '{"id":"'"$CID"'","archived":true}')"
+code="$(post "$TOKEN" /api/chat/archive '{"ids":["'"$CID"'","s-2"],"archived":true}')"
 check "chat archive answers 200" "$code" 200
-check "chat archive args"          "$(tail -1 "$C/acc.args")" "chat archive $CID"
-code="$(post "$TOKEN" /api/chat/archive '{"id":"'"$CID"'","archived":false}')"
+check "chat archive args"          "$(tail -1 "$C/acc.args")" "chat archive $CID s-2"
+code="$(post "$TOKEN" /api/chat/archive '{"ids":["'"$CID"'"],"archived":false}')"
 check "chat unarchive args"        "$(tail -1 "$C/acc.args")" "chat unarchive $CID"
-code="$(post "$TOKEN" /api/chat/archive '{"id":"'"$CID"'"}')"
+code="$(post "$TOKEN" /api/chat/archive '{"ids":["'"$CID"'"]}')"
 check "chat archive: no archived is 400" "$code" 400
+check "chat archive: no ids is 400" "$(post "$TOKEN" /api/chat/archive '{"ids":[],"archived":true}')" 400
+check "chat archive: an id that starts with - is 400" "$(post "$TOKEN" /api/chat/archive '{"ids":["--x"],"archived":true}')" 400
 code="$(post "$TOKEN" /api/chat/delete '{"id":"dddddddd-0000-0000-0000-0000000000aa"}')"
 check "chat delete answers 200" "$code" 200
 check "chat delete args"           "$(tail -1 "$C/acc.args")" "chat rm dddddddd-0000-0000-0000-0000000000aa"
@@ -311,7 +313,7 @@ check "GET file: dot-dot is 400"  "$(get "${FQ}projects/p/../q/s.md")" 400
 check "GET file: a symlink out is 400" "$(get "${FQ}projects/p/notes/link.md")" 400
 check "GET file: over 1 MiB is 413" "$(get "${FQ}projects/p/notes/big.md")" 413
 check "GET file: binary is 415"   "$(get "${FQ}projects/p/notes/bin.md")" 415
-check "GET file: bad chat id is 400" "$(get "/api/file?chat=nope&path=projects/p/notes/n.md")" 400
+check "GET file: bad chat id is 400" "$(get "/api/file?chat=--x&path=projects/p/notes/n.md")" 400
 # Text in another encoding reads, read only; an image and any other file come raw.
 printf 'caf\351\n' >"$C/projects/p/notes/latin.txt"
 printf '\377\376h\000i\000' >"$C/projects/p/notes/u16.txt"

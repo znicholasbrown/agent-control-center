@@ -242,11 +242,13 @@ run chat archive "$chat"
 check "archive exits 0 and sets archived_at" '[ $rc = 0 ] && [ "$(jq -r ".archived_at | type" "$CD/$chat/meta.json")" = string ]'
 at="$(jq -r .archived_at "$CD/$chat/meta.json")"
 run chat archive "$chat"
-check "archive of an archived chat keeps the first time" '[ $rc = 0 ] && [ "$(jq -r .archived_at "$CD/$chat/meta.json")" = "$at" ]'
+check "archive of an archived chat exits 0 and stays archived" '[ $rc = 0 ] && ! [ "$(jq -r .archived_at "$CD/$chat/meta.json")" \< "$at" ]'
 run chat unarchive "$chat"
 check "unarchive removes archived_at" '[ $rc = 0 ] && [ "$(jq -r "has(\"archived_at\")" "$CD/$chat/meta.json")" = false ]'
-run chat archive "$chat" extra
-check "archive with two chats exits 2" '[ $rc = 2 ] && one_err'
+run chat archive nope "$chat" "$two"
+check "archive takes many chats; an unknown one exits 2 and does not stop the others" \
+  '[ $rc = 2 ] && one_err && [ "$(jq -r "has(\"archived_at\")" "$CD/$chat/meta.json" "$CD/$two/meta.json" | sort -u)" = true ]'
+run chat unarchive "$chat" "$two"
 run chat archive 00000000-0000-0000-0000-000000000000
 check "archive of a missing chat exits 2" '[ $rc = 2 ] && one_err'
 run chat archive "$chat"

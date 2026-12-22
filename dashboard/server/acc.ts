@@ -9,7 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   attachedGoals, type ChatEvent, type ChatMeta, createChat, deleteChat, displayTitle, listChats, migrateDispatches, pruneChats, readChat,
-  updateChat,
+  recordProject, storeChat, updateChat,
 } from "./chat.ts";
 import { setGoalStatus } from "./actions.ts";
 import { statusMain } from "./cli.ts";
@@ -495,7 +495,7 @@ function firstPrompt(root: string, meta: DispatchMeta, chat: ChatMeta | null): s
     const [project, slug] = goal.split("/");
     return goalPrompt(project, slug, goalPath(root, goal));
   }
-  if (!chat) return null;
+  if (!chat || chat.project === null) return null;
   return chatPrompt({
     project: chat.project,
     projectDir: path.join(root, "projects", chat.project),
@@ -752,7 +752,7 @@ async function turnMain(root: string, id: string): Promise<number> {
 const CHAT_USAGE = "usage: acc chat new <project> [--goal <goal>] [--title <title>]"
   + " | send <chat> --agent claude|codex [--model <model>] [--wait] -- <message>"
   + " | adopt <session> | attach [<chat>] <goal> | detach [<chat>] <goal> | rename <chat> <title> | rename <chat> --auto"
-  + " | archive <chat> | unarchive <chat> | rm <chat> | ls [<project>] [--json]"
+  + " | archive <chat>... | unarchive <chat>... | rm <chat> | ls [<project>] [--json]"
   + " (a <message> or <title> of - is read from stdin)";
 const NEW_CHAT_TITLE = "New chat";
 const IN_TERMINAL = "acc: the session runs in a terminal; stop it there, or take it over on the status page";
@@ -799,7 +799,8 @@ function chatGoal(root: string, project: string, arg: string): string {
 /** The chat, or the error line. */
 function findChat(root: string, id: string): ChatMeta | string {
   try {
-    return readChat(root, id) ?? `acc: no chat ${id}`;
+    // A terminal session gets its stored chat on its first command.
+    return storeChat(root, id) ?? `acc: no chat ${id}`;
   } catch {
     return `acc: no chat ${id}`;
   }
@@ -824,9 +825,13 @@ async function sendChat(
   // A delete or a prune can remove the chat meanwhile: updateChat then throws "no chat <id>".
   try {
     updateChat(root, chatId, (m) => {
+      // Without a project there is no folder that the write guard limits the agent to.
+      if (m.project === null) throw new ValueError("this session is not in a project; continue it in a terminal");
       const found = chatDispatches(root, chatId).find((v) => v.meta.agent === agent);
-      if (found) id = found.id;
-      else {
+      if (found) {
+        if (!fs.existsSync(found.meta.cwd)) throw new ValueError("the folder of this session is gone");
+        id = found.id;
+      } else {
         id = crypto.randomUUID();
         created = true;
         createDispatch(root, {
@@ -892,24 +897,10 @@ async function adoptSession(root: string, sessionId: string): Promise<number> {
   }
   if (!HARNESSES[record.agent]) return errorLine(unknownAgent(record.agent));
   if (codexRefused(record.agent)) return errorLine(CODEX_UNTRUSTED);
-  const projects = path.join(root, "projects");
-  const fromCwd = record.cwd.startsWith(projects + path.sep) ? record.cwd.slice(projects.length + 1).split(path.sep)[0] : "";
-  const project = record.goal?.split("/")[0] || fromCwd;
-  if (!project || !SLUG_RE.test(project) || !fs.existsSync(path.join(projects, project, "PROJECT.md"))) {
-    return errorLine(`acc: session ${sid} is not in a project`);
-  }
+  if (recordProject(root, record) === null) return errorLine(`acc: session ${sid} is not in a project`);
   if (!record.cwd || !fs.existsSync(record.cwd)) return errorLine(`acc: the folder of session ${sid} is gone`);
-  const goal = record.goal ? chatGoal(root, project, record.goal) : null;
-  const chat = createChat(root, project, titleFrom(record.title ?? record.first_prompt ?? "") || "Terminal session");
-  const at = stamp();
-  updateChat(root, chat.chat_id, (m) => {
-    if (goal && !goal.startsWith("acc:")) m.events.push({ type: "attach", goal, by: "user", at });
-    createDispatch(root, {
-      dispatch_id: crypto.randomUUID(), agent: record.agent, model: null, chat_id: m.chat_id, cwd: record.cwd,
-      session_id: sid, created_at: at, adopted_at: at,
-      ...(record.transcript_path ? { transcript_path: record.transcript_path } : {}),
-    });
-  });
+  const chat = storeChat(root, sid);
+  if (!chat) return errorLine(`acc: no session ${sid}`);
   await writeOut(`${chat.chat_id}\n`);
   return 0;
 }
@@ -991,6 +982,7 @@ async function chatMain(args: string[], root: string): Promise<number> {
     if (typeof chat === "string") return errorLine(chat);
     const arg = positional[positional.length - 1];
     let goal: string;
+    if (chat.project === null) return errorLine("acc: this session is not in a project, so it cannot have a goal");
     if (sub === "attach") {
       goal = chatGoal(root, chat.project, arg);
       if (goal.startsWith("acc:")) return errorLine(goal);
@@ -1038,14 +1030,21 @@ async function chatMain(args: string[], root: string): Promise<number> {
 
   if (sub === "archive" || sub === "unarchive") {
     // The chat and its sessions stay; a new message also brings it back.
-    if (extra([]) || positional.length !== 1) return errorLine(CHAT_USAGE);
-    const chat = findChat(root, positional[0]);
-    if (typeof chat === "string") return errorLine(chat);
-    updateChat(root, chat.chat_id, (m) => {
-      if (sub === "unarchive") delete m.archived_at;
-      else m.archived_at ??= stamp();
-    });
-    return 0;
+    // One unknown id does not stop the others.
+    if (extra([]) || positional.length < 1) return errorLine(CHAT_USAGE);
+    let failed: string | null = null;
+    for (const arg of positional) {
+      const chat = findChat(root, arg);
+      if (typeof chat === "string") {
+        failed ??= chat;
+        continue;
+      }
+      updateChat(root, chat.chat_id, (m) => {
+        if (sub === "unarchive") delete m.archived_at;
+        else m.archived_at = stamp();
+      });
+    }
+    return failed === null ? 0 : errorLine(failed);
   }
 
   if (sub === "rm") {
@@ -1087,7 +1086,7 @@ export const COMMANDS: AccCommand[] = [
   {
     name: "chat",
     summary: "Work with chats: chat new <project> [--goal g], send <chat> --agent a -- <message>,"
-      + " adopt <session>, attach|detach [<chat>] <goal>, rename <chat> <title>|--auto, archive|unarchive <chat>, rm <chat>, ls [<project>] [--json]",
+      + " adopt <session>, attach|detach [<chat>] <goal>, rename <chat> <title>|--auto, archive|unarchive <chat>..., rm <chat>, ls [<project>] [--json]",
     run: chatMain,
   },
   { name: "sessions", summary: "List agent sessions that have not ended (--all, --json)", run: sessionsMain },
