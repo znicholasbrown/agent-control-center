@@ -16,6 +16,7 @@ import path from "node:path";
 import type { Obj } from "./util.ts";
 import { readSummary } from "./summarizer.ts";
 import { readSessionRecord } from "./session-record.ts";
+import { refreshIndex } from "./transcript-index.ts";
 import { readRecord, resumeCommand } from "./terminal.ts";
 import { attachedGoals, displayTitle, listChats, recordTitle } from "./chat.ts";
 import { type DispatchView, dispatchIds, listDispatches, readMeta } from "./dispatch.ts";
@@ -34,6 +35,9 @@ import {
 export const STALE_DAYS = 14;          // an active goal untouched this long needs cleanup
 export const SESSION_KEEP_DAYS = 14;   // sessions older than this are dropped from views
 export const ENDED_KEEP_DAYS = 3;      // ended sessions stay visible this long
+// Transcript bytes one scan pass may read for the session indexes. A first
+// build of many indexes is spread over passes so a pass never blocks the server for long.
+const INDEX_BYTES_PER_PASS = 4 << 20;
 
 export const ARCHIVED = new Set(["done", "abandoned", "closed", "merged", "superseded", "cancelled", "canceled", "finished"]);
 export const PAUSED = new Set(["paused", "planned", "blocked", "parked", "on-hold", "hold", "waiting", "queued", "backlog"]);
@@ -106,6 +110,7 @@ export class Center {
   private maintRunning = false;
   private memo = new Map<string, Promise<any>>();
   private squash = new Map<string, Promise<boolean | null>>(); // never stale: keyed by both shas
+  private indexed = new Map<string, string>(); // harness id -> names, sizes and times of its transcripts when last read to the end
 
   constructor(root: string) {
     this.root = realpath(root);
@@ -895,6 +900,37 @@ export class Center {
   }
 
   // ---- sessions --------------------------------------------------------------
+  /**
+   * Refreshes the transcript index of each Claude session whose files changed
+   * since they were last read to the end. Newest transcripts go first, so live
+   * sessions are current at once; the rest go on in later passes.
+   */
+  private refreshIndexes(sessions: { id: string; transcript: string | null }[]): void {
+    const todo: { id: string; files: string[]; sig: string; newest: number }[] = [];
+    for (const { id, transcript } of sessions) {
+      if (!transcript?.endsWith(".jsonl")) continue;
+      const sub = path.join(transcript.slice(0, -".jsonl".length), "subagents");
+      const files = [transcript, ...(isDir(sub) ? listDir(sub).filter((n) => n.endsWith(".jsonl")).map((n) => path.join(sub, n)) : [])];
+      let newest = 0;
+      const sig = files.map((f) => {
+        const st = fs.statSync(f, { throwIfNoEntry: false });
+        newest = Math.max(newest, st?.mtimeMs ?? 0);
+        return `${f}:${st?.size}:${st?.mtimeMs}`;
+      }).join("\n");
+      if (this.indexed.get(id) !== sig) todo.push({ id, files, sig, newest });
+    }
+    todo.sort((a, b) => b.newest - a.newest);
+    const budget = { left: INDEX_BYTES_PER_PASS };
+    for (const t of todo) {
+      if (budget.left <= 0) break;
+      try {
+        if (refreshIndex(this.root, t.id, t.files, budget).complete) this.indexed.set(t.id, t.sig);
+      } catch {
+        // unreadable now: the next pass tries again
+      }
+    }
+  }
+
   async sessions(worktrees: Obj[], _projects: Obj[]): Promise<Obj[]> {
     const sdir = harnessSessionsDir(this.root);
     const wtPaths: [string, Obj][] = worktrees.filter((w) => !w.missing).map((w) => [realpath(w.path), w]);
@@ -918,6 +954,7 @@ export class Center {
       return { wt: hit ? hit[1] : null, project: m ? m[1] : null };
     };
     const files = isDir(sdir) ? listDir(sdir).filter((n) => n.endsWith(".json")).map((n) => path.join(sdir, n)) : [];
+    const toIndex: { id: string; transcript: string | null }[] = [];
     const rows = await Promise.all(files.map(async (f): Promise<Obj | null> => {
       let raw: unknown;
       try {
@@ -938,6 +975,7 @@ export class Center {
       const held = dv !== null && !dv.running && s.mode === "interactive" && (recLast ?? 0) >= heldFrom;
       const ended = dv && !held ? null : parseTime(s.ended_at);
       if (!dv && ended !== null && ended < now() - ENDED_KEEP_DAYS * DAY) return null;
+      if (s.agent === "claude") toIndex.push({ id: s.session_id, transcript: s.transcript_path ?? dv?.meta.transcript_path ?? null });
       let alive: boolean | null = null;
       if ((!dv || s.mode === "interactive") && s.ended_at === null && s.pid !== null) {
         const pp = await runRaw(["ps", "-o", "lstart=", "-p", String(s.pid)], { timeout: 5, env: process.env, limit: gitLimit });
@@ -971,6 +1009,7 @@ export class Center {
         ...(terminal ? { terminal: { pid: s.pid } } : {}),
       };
     }));
+    this.refreshIndexes(toIndex);
     const out = rows.filter((r): r is Obj => r !== null);
     // A dispatch no record names (yet): show it from its folder alone.
     const named = new Set(out.map((r) => r.id));

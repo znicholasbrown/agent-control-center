@@ -27,6 +27,7 @@ import { readSessionRecord } from "../dashboard/server/session-record.ts";
 import { migrateStateDirs } from "../dashboard/server/state-dirs.ts";
 import { sessionNote } from "../dashboard/server/session-note.ts";
 import { shellWriteTargets } from "../dashboard/server/shell-writes.ts";
+import { readIndex, refreshIndex } from "../dashboard/server/transcript-index.ts";
 import { parseTranscript, withTerminalTurns } from "../dashboard/server/chat-transcript.ts";
 import { chatTerminal, takeOver } from "../dashboard/server/terminal.ts";
 import {
@@ -2158,4 +2159,94 @@ describe("shellWriteTargets", () => {
   it("heredoc with a redirect on the same line", () => {
     assert.deepEqual(shellWriteTargets(`cat <<EOF > out.txt\nhello "x"\nEOF`, "/w"), ["/w/out.txt"]);
   });
+});
+
+describe("transcript index", () => {
+  const FIXTURE = path.join(ROOT, "tests/fixtures/transcripts/claude-writes.jsonl");
+  const FULL = {
+    "/w/repo/m.ts": { count: 1, last_at: "2026-01-01T10:00:00.000Z" },
+    "/w/repo/a.ts": { count: 2, last_at: "2026-01-01T10:00:10.000Z" },
+    "/w/repo/src/b.ts": { count: 1, last_at: "2026-01-01T10:00:04.000Z" },
+    "/w/repo/notes.txt": { count: 1, last_at: "2026-01-01T10:00:06.000Z" },
+    "/w/repo/n.ipynb": { count: 1, last_at: "2026-01-01T10:00:08.000Z" },
+  };
+  const copy = (root: string) => {
+    const f = path.join(root, "proj", "sess.jsonl");
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.copyFileSync(FIXTURE, f);
+    return f;
+  };
+  const late = (at: string) => JSON.stringify({ type: "assistant", timestamp: at, cwd: "/w/repo", message: { role: "assistant",
+    content: [{ type: "tool_use", id: "toolu_late", name: "Write", input: { file_path: "late.ts", content: "" } }] } }) + "\n";
+
+  it("collects Write, Edit and Bash targets", () => withStore((root) => {
+    const idx = refreshIndex(root, "s-1", [copy(root)]);
+    assert.deepEqual(idx.writes, FULL);
+    assert.deepEqual(idx.subagents, []);
+    assert.equal(idx.last_item_at, "2026-01-01T10:00:13.000Z");
+    assert.equal(idx.complete, true);
+  }));
+
+  it("goes on from the offsets when the budget runs out", () => withStore((root) => {
+    const f = copy(root);
+    const sub = path.join(root, "proj", "sess", "subagents", "agent-x.jsonl");
+    fs.mkdirSync(path.dirname(sub), { recursive: true });
+    fs.writeFileSync(sub, late("2026-01-01T11:00:00.000Z"));
+    const full = refreshIndex(root, "s-2", [f, sub]);
+    const size = fs.statSync(f).size;
+    const left = Math.ceil(size * 0.65);
+    let budget = { left };
+    let idx = refreshIndex(root, "s-1", [f, sub], budget);
+    assert.equal(idx.complete, false);
+    assert.equal(budget.left, 0);
+    assert.ok(idx.files[f].offset < size);
+    assert.equal(idx.files[sub].offset, 0);
+    budget = { left };
+    idx = refreshIndex(root, "s-1", [f, sub], budget);
+    assert.equal(idx.complete, true);
+    assert.deepEqual(idx.writes, full.writes);
+    assert.equal(idx.last_item_at, full.last_item_at);
+    assert.deepEqual(readIndex(root, "s-1"), idx);
+  }));
+
+  it("reads only complete lines", () => withStore((root) => {
+    const f = copy(root);
+    const size = fs.statSync(f).size;
+    const line = late("2026-01-01T10:00:20.000Z");
+    fs.appendFileSync(f, line.slice(0, 40));
+    let idx = refreshIndex(root, "s-1", [f]);
+    assert.deepEqual(idx.writes, FULL);
+    assert.equal(idx.files[f].offset, size);
+    fs.appendFileSync(f, line.slice(40));
+    idx = refreshIndex(root, "s-1", [f]);
+    idx = refreshIndex(root, "s-1", [f]);
+    assert.deepEqual(idx.writes["/w/repo/late.ts"], { count: 1, last_at: "2026-01-01T10:00:20.000Z" });
+    assert.equal(Object.keys(idx.writes).length, 6);
+  }));
+
+  it("starts over when a file shrinks", () => withStore((root) => {
+    const f = copy(root);
+    refreshIndex(root, "s-1", [f]);
+    fs.writeFileSync(f, fs.readFileSync(FIXTURE, "utf8").split("\n")[0] + "\n");
+    const idx = refreshIndex(root, "s-1", [f]);
+    assert.deepEqual(idx.writes, { "/w/repo/m.ts": FULL["/w/repo/m.ts"] });
+    assert.equal(idx.last_item_at, "2026-01-01T10:00:00.000Z");
+  }));
+
+  it("takes last_item_at from the newest entry", () => withStore((root) => {
+    const f = copy(root);
+    const sub = path.join(root, "proj", "sess", "subagents", "agent-x.jsonl");
+    fs.mkdirSync(path.dirname(sub), { recursive: true });
+    fs.writeFileSync(sub, late("2026-01-01T11:00:00.000Z"));
+    const idx = refreshIndex(root, "s-1", [f, sub]);
+    assert.equal(idx.last_item_at, "2026-01-01T11:00:00.000Z");
+    assert.equal(idx.writes["/w/repo/late.ts"].count, 1);
+  }));
+
+  it("saves and reads back", () => withStore((root) => {
+    assert.equal(readIndex(root, "s-1"), null);
+    const idx = refreshIndex(root, "s-1", [copy(root)]);
+    assert.deepEqual(readIndex(root, "s-1"), idx);
+    assert.ok(fs.existsSync(path.join(root, ".state", "session-index", "s-1.json")));
+  }));
 });
