@@ -6,17 +6,20 @@
 // Without one, fall back to the agent's own name for the session, then the
 // prompts, and for the request, to the agent's last message.
 import { typed } from "./format"
-import type { Session } from "./types"
+import type { HarnessSession, Session, SessionState } from "./types"
 
-export const isWaiting = (s: Session) => s.state === "waiting" || s.state === "needs-you"
+export const isWaiting = (s: { state: SessionState }) => s.state === "waiting" || s.state === "needs-you"
+
+/** Neither archived nor ended: the ones the sidebar counts and lists. */
+export const isOpen = (s: Session) => !s.archived && s.state !== "ended"
 
 /** A short name for the work the session does. */
-export function sessionTitle(s: Session): string {
+export function sessionTitle(s: HarnessSession): string {
   return s.summary?.doing || typed(s.title) || typed(s.first_prompt) || typed(s.last_prompt) || "No prompt yet"
 }
 
 /** What a waiting session needs from you, in one line; null when it waits on nothing. */
-export function sessionNeeds(s: Session): string | null {
+export function sessionNeeds(s: HarnessSession): string | null {
   if (!isWaiting(s)) return null
   // A permission prompt or other notification is the exact request: it wins.
   if (s.state === "needs-you" && s.notification) return s.notification

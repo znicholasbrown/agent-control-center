@@ -11,9 +11,9 @@ import RowMenu, { type MenuItem } from "./RowMenu.vue"
 import StateDot from "./StateDot.vue"
 import WorkTrack from "./WorkTrack.vue"
 import { SESSION, ago, lastEvent, plain, plural } from "@/lib/format"
-import { chats, repoOf, sessions, worktreesOf } from "@/lib/store"
-import { chatTo, itemTo, newChatTo, open, openProject, router } from "@/lib/ui"
-import { newestGoalChat } from "@/lib/chat"
+import { harnessSessions, repoOf, worktreesOf } from "@/lib/store"
+import { openSessionsByGoal } from "@/lib/goal-state"
+import { sessionTo, itemTo, newSessionTo, open, openProject, router } from "@/lib/ui"
 import { isSelected, selecting, setSelected } from "@/lib/selection"
 import { removeWorktrees, setGoalStatus } from "@/lib/actions"
 import { ACTION_ICON, BUCKET_ICON, STATUS_ICON, WAITING_ICON } from "@/lib/icons"
@@ -33,8 +33,8 @@ const branch = computed(() => {
 const removable = computed(() => ws.value.filter((w) => w.cleanup?.safe))
 const removeLabel = computed(() => (removable.value.length > 1 ? `Remove ${plural(removable.value.length, "worktree")}` : "Remove worktree"))
 // One time per row: the most recent event, named in its tooltip.
-const last = computed(() => lastEvent(t.value, ws.value, sessions.value.filter((s) => t.value.sessions.includes(s.id)).map((s) => s.last_activity), repoOf))
-const live = computed(() => sessions.value.filter((s) => t.value.sessions.includes(s.id) && s.state !== "ended"))
+const last = computed(() => lastEvent(t.value, ws.value, harnessSessions.value.filter((s) => t.value.sessions.includes(s.id)).map((s) => s.last_activity), repoOf))
+const live = computed(() => harnessSessions.value.filter((s) => !s.archived && t.value.sessions.includes(s.id) && s.state !== "ended"))
 const waiting = computed(() => live.value.filter(isWaiting))
 // Reasons the group heading already states are not repeated on the row,
 // except where the row's text carries a detail the heading cannot: the
@@ -69,10 +69,10 @@ const menu = computed<MenuItem[]>(() => {
   }
   items.push({ label: "Open project", icon: ACTION_ICON.project, run: () => openProject(t.value.project) })
   if (t.value.goal) {
-    // The goal's newest chat first, when it has one: going back to it is the usual step.
-    const c = newestGoalChat(chats.value, t.value.id)
-    if (c) items.push({ label: "Open chat", icon: ACTION_ICON.chat, run: () => void router.push(chatTo(c.id)) })
-    items.push({ label: "New chat", icon: ACTION_ICON.newChat, run: () => void router.push(newChatTo(t.value.id)) })
+    // The goal's newest session first, when it has one: going back to it is the usual step.
+    const c = openSessionsByGoal.value.get(t.value.id)?.[0]
+    if (c) items.push({ label: "Open session", icon: ACTION_ICON.session, run: () => void router.push(sessionTo(c.id)) })
+    items.push({ label: "New session", icon: ACTION_ICON.newSession, run: () => void router.push(newSessionTo(t.value.id)) })
   }
   if (t.value.goal) {
     const marks = ["active", "paused", "done", "abandoned"].filter((st) => st !== t.value.status_raw && `Mark ${st}` !== p?.label)

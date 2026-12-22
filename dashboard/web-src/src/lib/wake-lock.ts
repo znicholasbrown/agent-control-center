@@ -1,13 +1,13 @@
-// Keeps the screen awake while a chat is working and this tab is visible,
+// Keeps the screen awake while a session is working and this tab is visible,
 // so the machine does not idle-sleep and stop the agent mid-turn.
 //
 // The browser releases a screen wake lock by itself when the tab is hidden,
 // so the lock is asked for again each time the tab becomes visible. Browsers
 // without the Wake Lock API, or that refuse it, change nothing.
 import { computed, watch } from "vue"
-import { chats } from "./store"
+import { sessions } from "./store"
 
-const working = computed(() => chats.value.some((c) => c.state === "working"))
+const working = computed(() => sessions.value.some((c) => c.state === "working"))
 let lock: WakeLockSentinel | null = null
 
 async function sync() {

@@ -14,6 +14,7 @@ import IconTip from "@/components/app/IconTip.vue"
 import RefBadge from "@/components/app/RefBadge.vue"
 import { plural, worktreeKind } from "@/lib/format"
 import { repos, sessions, goals, worktrees } from "@/lib/store"
+import { allSessionsByGoal } from "@/lib/goal-state"
 import { keepRepo, keepSession, keepGoal, keepWorktree } from "@/lib/filters"
 import { isWaiting } from "@/lib/sessions"
 import { VIEW_ICON, WORKTREE_ICON } from "@/lib/icons"
@@ -25,7 +26,8 @@ const recent = <T extends { last_activity: string | null }>(a: T, b: T) => (b.la
 
 interface Desk { slug: string | null; asks: Session[]; working: Session[]; goals: Goal[]; last: string }
 const desks = computed<Desk[]>(() => {
-  const live = sessions.value.filter((s) => (isWaiting(s) || s.state === "working") && keepSession(s))
+  // newest first, as in the snapshot
+  const live = sessions.value.filter((s) => !s.archived && (isWaiting(s) || s.state === "working") && keepSession(s))
   const liveIds = new Set(live.map((s) => s.id))
   const by = new Map<string, Desk>()
   const desk = (slug: string | null) => {
@@ -33,12 +35,12 @@ const desks = computed<Desk[]>(() => {
     if (!by.has(k)) by.set(k, { slug, asks: [], working: [], goals: [], last: "" })
     return by.get(k)!
   }
-  for (const s of [...live].sort(recent)) (isWaiting(s) ? desk(s.project).asks : desk(s.project).working).push(s)
+  for (const s of live) (isWaiting(s) ? desk(s.project).asks : desk(s.project).working).push(s)
   // A goal whose session is live shows as that session's entry, not again as a row.
   for (const t of goals.value.filter((t) => t.bucket === "inflight" && keepGoal(t)).sort(recent)) {
-    if (!t.sessions.some((id) => liveIds.has(id))) desk(t.project).goals.push(t)
+    if (!allSessionsByGoal.value.get(t.id)?.some((s) => liveIds.has(s.id))) desk(t.project).goals.push(t)
   }
-  for (const d of by.values()) d.last = [...d.asks, ...d.working, ...d.goals].map((x) => x.last_activity ?? "").sort().pop() ?? ""
+  for (const d of by.values()) d.last = [...[...d.asks, ...d.working].map((s) => s.last_at), ...d.goals.map((t) => t.last_activity ?? "")].sort().pop() ?? ""
   return [...by.values()].sort((a, b) => Number(!!b.asks.length) - Number(!!a.asks.length)
     || Number(!!b.working.length) - Number(!!a.working.length) || b.last.localeCompare(a.last))
 })

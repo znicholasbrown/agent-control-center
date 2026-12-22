@@ -1,6 +1,6 @@
 // Drafts kept in this browser's localStorage under acc.draft.<key>: the
-// message box of each chat (key: the chat id, or "new" for the New chat
-// screen) and the project and goals of the New chat screen ("new-setup").
+// message box of each session (key: the session id, or "new" for the New session
+// screen) and the project and goals of the New session screen ("new-setup").
 // `drafts` holds every stored draft, so the page updates when one changes.
 // It follows other tabs through the storage event.
 import { ref } from "vue"
@@ -43,5 +43,5 @@ export function writeDraft(key: string, value: unknown) {
   drafts.value = next
 }
 
-/** The New chat screen's project and attached goals. */
-export interface NewChatSetup { project: string; goals: string[] }
+/** The New session screen's project and attached goals. */
+export interface NewSessionSetup { project: string; goals: string[] }

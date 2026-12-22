@@ -1,12 +1,12 @@
 <script setup lang="ts">
-// The chat panel's Goal tab (board G3): one goal, beside the chat. It shows
-// the goal that the goal list picked (?goal= on the chat page), else the
-// chat's own goal. Top to bottom: the project, the goal id, and the ticket;
+// The session panel's Goal tab (board G3): one goal, beside the session. It shows
+// the goal that the goal list picked (?goal= on the session page), else the
+// session's own goal. Top to bottom: the project, the goal id, and the ticket;
 // the title with the goal's state glyph; the goal file's current state (else
 // its next step); the worktrees, one line per repo with a count per stage
 // (how far the work has gone, as on the track), which opens to one row per
-// worktree; the goal's chats (open chats, New chat, and a closed Archived
-// group with its count). A chat with no goal offers Attach goal.
+// worktree; the goal's sessions (open sessions, New session, and a closed Archived
+// group with its count). A session with no goal offers Attach goal.
 import { computed, ref, watch } from "vue"
 import { RouterLink } from "vue-router"
 import { ChevronRight, Maximize2, MessagesSquare, Plus } from "@lucide/vue"
@@ -22,17 +22,17 @@ import StateGlyph from "./StateGlyph.vue"
 import TicketLink from "./TicketLink.vue"
 import { STEP_MARK, ago, plain, plural, trackModel } from "@/lib/format"
 import { STAGE_LABEL, worktreeGroups } from "@/lib/goal-list"
-import { allChatsByGoal, goalState } from "@/lib/goal-state"
+import { allSessionsByGoal, goalState } from "@/lib/goal-state"
 import { glyphOf } from "@/lib/last-seen"
 import { agentLabel } from "@/lib/chat"
-import { attachGoal } from "@/lib/chats"
-import { openTabs } from "@/lib/chat-tabs"
+import { attachGoal } from "@/lib/session-api"
+import { openTabs } from "@/lib/session-tabs"
 import { renderMarkdown } from "@/lib/markdown"
 import { goalById, repoOf, worktreesOf } from "@/lib/store"
-import { chatTo, goalTo, itemTo, newChatTo, pageChatId } from "@/lib/ui"
-import type { ChatLog, Worktree } from "@/lib/types"
+import { sessionTo, goalTo, itemTo, newSessionTo, pageSessionId } from "@/lib/ui"
+import type { SessionLogs, Worktree } from "@/lib/types"
 
-const props = defineProps<{ goalId: string | null; log: ChatLog }>()
+const props = defineProps<{ goalId: string | null; log: SessionLogs }>()
 const emit = defineEmits<{ changed: []; error: [message: string] }>()
 
 const goal = computed(() => (props.goalId ? goalById.value.get(props.goalId) : undefined))
@@ -60,11 +60,10 @@ function toggleRepo(repo: string, open: boolean) {
 }
 const changes = (w: Worktree) => (w.dirty ?? 0) + (w.untracked ?? 0)
 
-// Chats: open ones newest first, then the archived ones in a closed group.
-const byNewest = <C extends { last_at: string }>(cs: C[]) => [...cs].sort((a, b) => b.last_at.localeCompare(a.last_at))
-const goalChats = computed(() => (goal.value ? allChatsByGoal.value.get(goal.value.id) ?? [] : []))
-const openChats = computed(() => byNewest(goalChats.value.filter((c) => !c.archived)))
-const archived = computed(() => byNewest(goalChats.value.filter((c) => c.archived)))
+// Sessions: open ones newest first, then the archived ones in a closed group.
+const goalSessions = computed(() => (goal.value ? allSessionsByGoal.value.get(goal.value.id) ?? [] : []))
+const openSessions = computed(() => goalSessions.value.filter((c) => !c.archived))
+const archived = computed(() => goalSessions.value.filter((c) => c.archived))
 const archivedOpen = ref(false)
 watch(() => goal.value?.id, () => { archivedOpen.value = false })
 const tabbed = computed(() => new Set(openTabs.value))
@@ -149,18 +148,18 @@ const rowClass = "flex min-w-0 items-center gap-2.5 border-b px-3 outline-none l
         </div>
       </section>
 
-      <section aria-labelledby="goal-tab-chats-h">
+      <section aria-labelledby="goal-tab-sessions-h">
         <div class="mb-1.5 flex items-center">
-          <h3 id="goal-tab-chats-h" class="flex-1 text-[13px] font-semibold">Chats</h3>
+          <h3 id="goal-tab-sessions-h" class="flex-1 text-[13px] font-semibold">Sessions</h3>
           <Button v-if="goal.goal" as-child variant="ghost" size="xs">
-            <RouterLink :to="newChatTo(goal.id)"><Plus />New chat</RouterLink>
+            <RouterLink :to="newSessionTo(goal.id)"><Plus />New session</RouterLink>
           </Button>
         </div>
-        <p v-if="!openChats.length" class="text-muted-foreground">No open chats</p>
-        <ul v-else aria-label="Open chats" class="overflow-hidden rounded-md border">
-          <li v-for="c in openChats" :key="c.id">
-            <RouterLink :to="chatTo(c.id)" :aria-current="pageChatId === c.id ? 'page' : undefined"
-              :class="[rowClass, 'h-10', pageChatId === c.id && 'bg-muted']">
+        <p v-if="!openSessions.length" class="text-muted-foreground">No open sessions</p>
+        <ul v-else aria-label="Open sessions" class="overflow-hidden rounded-md border">
+          <li v-for="c in openSessions" :key="c.id">
+            <RouterLink :to="sessionTo(c.id)" :aria-current="pageSessionId === c.id ? 'page' : undefined"
+              :class="[rowClass, 'h-10', pageSessionId === c.id && 'bg-muted']">
               <StateGlyph :glyph="glyphOf(c)" :focusable="false" />
               <Tooltip v-if="c.agents[0]">
                 <TooltipTrigger as-child><span class="flex"><HarnessLogo :agent="c.agents[0]" /></span></TooltipTrigger>
@@ -178,10 +177,10 @@ const rowClass = "flex min-w-0 items-center gap-2.5 border-b px-3 outline-none l
             Archived <span class="tabular-nums">{{ archived.length }}</span>
           </CollapsibleTrigger>
           <CollapsibleContent>
-            <ul aria-label="Archived chats" class="mt-1.5 overflow-hidden rounded-md border">
+            <ul aria-label="Archived sessions" class="mt-1.5 overflow-hidden rounded-md border">
               <li v-for="c in archived" :key="c.id">
-                <RouterLink :to="chatTo(c.id)" :aria-current="pageChatId === c.id ? 'page' : undefined"
-                  :class="[rowClass, 'h-9 text-muted-foreground', pageChatId === c.id && 'bg-muted']">
+                <RouterLink :to="sessionTo(c.id)" :aria-current="pageSessionId === c.id ? 'page' : undefined"
+                  :class="[rowClass, 'h-9 text-muted-foreground', pageSessionId === c.id && 'bg-muted']">
                   <StateGlyph glyph="archived" :focusable="false" />
                   <span class="min-w-0 flex-1 truncate">{{ c.title }}</span>
                   <span class="shrink-0 text-xs whitespace-nowrap tabular">{{ ago(c.last_at) }}</span>
@@ -195,8 +194,8 @@ const rowClass = "flex min-w-0 items-center gap-2.5 border-b px-3 outline-none l
 
     <p v-else-if="goalId" class="text-muted-foreground">Goal {{ goalId }} not found</p>
     <div v-else class="flex flex-col items-start gap-3">
-      <p class="text-muted-foreground">This chat has no goal.</p>
-      <AttachGoalButton :project="log.chat.project" :attached="[]" :disabled="busy" @pick="attach" />
+      <p class="text-muted-foreground">This session has no goal.</p>
+      <AttachGoalButton v-if="log.chat.project" :project="log.chat.project" :attached="[]" :disabled="busy" @pick="attach" />
     </div>
   </div>
 </template>

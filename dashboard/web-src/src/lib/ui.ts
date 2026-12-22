@@ -1,13 +1,13 @@
 // Page-level UI state: the current view, the filter query, and the open
 // details panel (all in the URL), plus the confirm dialog.
 import { computed, defineComponent, reactive, ref, watch } from "vue"
-import { createRouter, createWebHistory } from "vue-router"
+import { createRouter, createWebHistory, type LocationQuery } from "vue-router"
 import { parse, setProject } from "./query"
 
 const Empty = defineComponent({ render: () => null })
 
-export type View = "home" | "goals" | "worktrees" | "releases" | "sessions" | "projects" | "project" | "goal" | "settings" | "chats" | "chat" | "chat-new"
-export const VIEWS: View[] = ["home", "goals", "worktrees", "releases", "sessions", "chats", "projects", "settings"]
+export type View = "home" | "goals" | "worktrees" | "releases" | "sessions" | "projects" | "project" | "goal" | "settings" | "session" | "session-new"
+export const VIEWS: View[] = ["home", "goals", "worktrees", "releases", "sessions", "projects", "settings"]
 export const VIEW_TITLE: Record<View, string> = {
   project: "Project",
   home: "Home",
@@ -18,9 +18,8 @@ export const VIEW_TITLE: Record<View, string> = {
   sessions: "Sessions",
   projects: "Projects",
   settings: "Settings",
-  chats: "Chats",
-  chat: "Chat",
-  "chat-new": "New chat",
+  session: "Session",
+  "session-new": "New session",
 }
 // The tabs of the Goals page, in order. Active is the default and has no ?tab.
 export type GoalTab = "active" | "paused" | "cleanup" | "finished"
@@ -32,10 +31,10 @@ export const TAB_TITLE: Record<GoalTab, string> = { active: "Active", paused: "P
 // link all work:
 //   /<view>  or  /projects/<slug>       the page
 //   /projects/<slug>/goals/<goal>      one goal as a full page (the panel's expand button)
-//   /chats                              every chat, archived ones apart
-//   /chats/<id>                         one chat
-//   /chats/<id>?goal=<project/goal>     that goal on the chat panel's Goal tab
-//   /chats/new?goal=<project/goal>      the New chat screen; ?goal attaches that goal
+//   /sessions                              every session, archived ones apart
+//   /sessions/<id>                         one session
+//   /sessions/<id>?goal=<project/goal>     that goal on the session panel's Goal tab
+//   /sessions/new?goal=<project/goal>      the New session screen; ?goal attaches that goal
 //                                       (here ?goal is not the goal panel)
 //   /projects/<slug>/goals|worktrees|sessions   that page for one project. The
 //                                       path sets the project, so these pages
@@ -43,13 +42,15 @@ export const TAB_TITLE: Record<GoalTab, string> = { active: "Active", paused: "P
 //   /goals?tab=paused|cleanup|finished  a tab of the Goals page (no tab: Active)
 //   ?q=<query>                          the filter query (lib/query.ts), such as
 //                                       project:<slug> repo:<name> -is:merged runs
-//   ?goal=<id> | ?worktree=<id> | ?session=<id>   the open details panel
+//   ?goal=<id> | ?worktree=<id>          the open details panel
 //   ?repo=<key>                         the expanded repo on Releases
 //   ?tab=finished                       the Finished tab on Projects
 // Opening a page or a panel adds a history entry; typing in the filter
 // replaces the current one.
 // Links from before the Goals page used /active, /paused, /cleanup, /finished;
 // the routes below redirect them to its tabs.
+// Links from before chats and sessions became one thing used /chats, and
+// ?session=<harness session id> for a details panel; both lead to the session.
 // Links from before the query language used ?project=<slug>; the router
 // moves it into ?q (see beforeEach below).
 // Links from before the router used the hash: #/<view>?project=x, #/project/<slug>.
@@ -74,14 +75,19 @@ export const router = createRouter({
     { path: "/projects/:slug", name: "project", component: Empty },
     ...SCOPED_VIEWS.map((v) => ({ path: `/projects/:slug/${v}`, name: `project-${v}`, component: Empty, meta: { view: v } })),
     { path: "/projects/:slug/goals/:goal", name: "goal", component: Empty, meta: { view: "goal" } },
-    { path: "/chats/new", name: "chat-new", component: Empty },
-    { path: "/chats/:id", name: "chat", component: Empty },
+    { path: "/sessions/new", name: "session-new", component: Empty },
+    { path: "/sessions/:id", name: "session", component: Empty },
+    { path: "/chats/:rest(.*)*", redirect: (to: { path: string; query: LocationQuery }) => ({ path: to.path.replace(/^\/chats/, "/sessions"), query: to.query }) },
     ...GOAL_TABS.map((tab) => ({ path: `/${tab}`, redirect: (to: { query: Record<string, unknown> }) => ({ path: "/goals", query: { ...to.query, tab: tab === "active" ? undefined : tab } }) })),
     { path: "/:rest(.*)*", redirect: "/" },
   ],
   scrollBehavior: (to, from, saved) => saved ?? (to.path !== from.path ? { top: 0 } : false),
 })
 router.beforeEach((to) => {
+  if (typeof to.query.session === "string" && to.query.session) {
+    const { session, ...query } = to.query
+    return { path: `/sessions/${encodeURIComponent(session as string)}`, query, replace: true }
+  }
   // A project's own pages are limited by the path; a project: chip there
   // would repeat it, or contradict it. Other filters carry over.
   const q = to.query.q
@@ -106,12 +112,12 @@ export function withQuery(change: Query, path = route.value.path) {
   for (const [k, v] of Object.entries({ ...route.value.query, ...change })) if (typeof v === "string" && v) query[k] = v
   return { path, query }
 }
-const KINDS = ["goal", "worktree", "session"] as const
+const KINDS = ["goal", "worktree"] as const
 export type ItemKind = (typeof KINDS)[number]
-const noPanel = { goal: null, worktree: null, session: null }
-// On a chat page ?goal= is the panel's Goal tab, not a details panel: opening
-// or closing a worktree or session panel there keeps it.
-const clearPanel = () => (route.value.name === "chat" ? { worktree: null, session: null } : noPanel)
+const noPanel = { goal: null, worktree: null }
+// On a session page ?goal= is the panel's Goal tab, not a details panel: opening
+// or closing a worktree panel there keeps it.
+const clearPanel = () => (route.value.name === "session" ? { worktree: null } : noPanel)
 // Values that belong to one page; going to another page drops them.
 const pageOnly = { ...noPanel, tab: null, repo: null }
 
@@ -139,9 +145,9 @@ export const ui = reactive({
   get query(): string { return query.value },
   set query(v: string) { query.value = v },
   get selected(): null | { kind: ItemKind; id: string } {
-    if (route.value.name === "chat-new") return null   // ?goal= attaches a goal there
+    if (route.value.name === "session-new") return null   // ?goal= attaches a goal there
     for (const kind of KINDS) {
-      if (kind === "goal" && route.value.name === "chat") continue   // the Goal tab (panelGoalId)
+      if (kind === "goal" && route.value.name === "session") continue   // the Goal tab (panelGoalId)
       const id = param(kind)
       if (id) return { kind, id }
     }
@@ -172,17 +178,17 @@ export const pageGoalId = computed(() => (route.value.name === "goal" ? `${route
 /** The Goals page on one tab; with a slug, that project's Goals page. */
 export const goalsTo = (tab: GoalTab = "active", slug: string | null = null) =>
   withQuery({ ...pageOnly, tab: tab === "active" ? null : tab }, slug ? `/projects/${encodeURIComponent(slug)}/goals` : "/goals")
-/** One chat. */
-export const chatTo = (id: string) => withQuery(pageOnly, `/chats/${encodeURIComponent(id)}`)
-/** The New chat screen; with a goal ("project/goal"), that goal attached and its project chosen. */
-export const newChatTo = (goal?: string) => withQuery({ ...pageOnly, goal: goal ?? null }, "/chats/new")
-/** The chat the chat page shows. */
-export const pageChatId = computed(() => (route.value.name === "chat" ? String(route.value.params.id) : null))
-/** The goal the chat panel's Goal tab shows (?goal= on a chat page); null shows the chat's own goal. */
-export const panelGoalId = computed(() => (route.value.name === "chat" ? param("goal") : null))
-export const onNewChat = computed(() => route.value.name === "chat-new")
-/** The goal the New chat screen attaches first (?goal=). */
-export const newChatGoal = computed(() => (route.value.name === "chat-new" ? param("goal") : null))
+/** One session. */
+export const sessionTo = (id: string) => withQuery(pageOnly, `/sessions/${encodeURIComponent(id)}`)
+/** The New session screen; with a goal ("project/goal"), that goal attached and its project chosen. */
+export const newSessionTo = (goal?: string) => withQuery({ ...pageOnly, goal: goal ?? null }, "/sessions/new")
+/** The session the session page shows. */
+export const pageSessionId = computed(() => (route.value.name === "session" ? String(route.value.params.id) : null))
+/** The goal the session panel's Goal tab shows (?goal= on a session page); null shows the session's own goal. */
+export const panelGoalId = computed(() => (route.value.name === "session" ? param("goal") : null))
+export const onNewSession = computed(() => route.value.name === "session-new")
+/** The goal the New session screen attaches first (?goal=). */
+export const newSessionGoal = computed(() => (route.value.name === "session-new" ? param("goal") : null))
 
 /** The Goals page section a link asks for (?tab=); the page opens and scrolls to it. */
 export const goalTab = computed<GoalTab>(() => {
@@ -271,7 +277,7 @@ export function confirm(req: ConfirmRequest): Promise<{ ok: boolean; checked: st
 export const paletteOpen = ref(false)
 export const shortcutsOpen = ref(false)
 export const newProjectOpen = ref(false)
-// New goal: the dialog's open state and how it was opened. From a chat's
+// New goal: the dialog's open state and how it was opened. From a session's
 // Attach goal list the project is fixed and the new goal is attached on success.
 export const newGoal = reactive({ open: false, project: null as string | null, fixed: false, name: "", onCreated: null as ((id: string) => void) | null })
 export function openNewGoal(opts: { project?: string | null; fixed?: boolean; name?: string; onCreated?: (id: string) => void } = {}): void {

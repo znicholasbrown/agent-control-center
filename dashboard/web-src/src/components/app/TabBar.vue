@@ -1,14 +1,14 @@
 <script setup lang="ts">
-// The open chats as flat tabs above the chat (boards S4, T7, T9). Each tab: the
+// The open sessions as flat tabs above the session (boards S4, T7, T9). Each tab: the
 // project color as a 3px top edge, the state glyph, and the title (bold when
 // active, unread, or needing you); the active tab is white with a dark line at
 // the bottom. The tooltip has the title, the goal, and the hotkey (Option+1 to
 // 9). Close (the X; on other tabs it shows on hover, or a middle click) hides
 // the tab. Drag a tab to reorder; double click it to rename in place. Right
-// click (or the context menu key) opens the chat's menu (ChatMenu) under the
+// click (or the context menu key) opens the session's menu (SessionMenu) under the
 // tab. Too many tabs scroll sideways with no scrollbar, with a shadow on each
-// side that has more tabs. + opens the New chat screen. The list and its
-// order are this browser's (lib/chat-tabs.ts).
+// side that has more tabs. + opens the New session screen. The list and its
+// order are this browser's (lib/session-tabs.ts).
 import { computed, nextTick, reactive, ref, watch } from "vue"
 import { RouterLink } from "vue-router"
 import { useResizeObserver } from "@vueuse/core"
@@ -17,29 +17,29 @@ import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Kbd } from "@/components/ui/kbd"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import ChatMenu from "./ChatMenu.vue"
+import SessionMenu from "./SessionMenu.vue"
 import StateGlyph from "./StateGlyph.vue"
-import { chatWrite, closeTab, focusRename, openTabs, renamingTab, reorderTab } from "@/lib/chat-tabs"
-import { renameChat } from "@/lib/chats"
+import { sessionWrite, closeTab, focusRename, openTabs, renamingTab, reorderTab } from "@/lib/session-tabs"
+import { renameSession } from "@/lib/session-api"
 import { ACTION_ICON } from "@/lib/icons"
 import { glyphOf } from "@/lib/last-seen"
 import { colorVar, projectColor } from "@/lib/projectLook"
-import { chats, projects } from "@/lib/store"
+import { sessions, projects } from "@/lib/store"
 import { STARTING_TABS } from "@/lib/tabs"
-import { chatTo, newChatTo, pageChatId, ui } from "@/lib/ui"
+import { sessionTo, newSessionTo, pageSessionId, ui } from "@/lib/ui"
 
-const NEW_TITLE = "New chat"
-const byId = computed(() => new Map(chats.value.map((c) => [c.id, c])))
+const NEW_TITLE = "New session"
+const byId = computed(() => new Map(sessions.value.map((c) => [c.id, c])))
 const colorOf = (slug: string) => colorVar(projectColor(projects.value.find((p) => p.slug === slug) ?? { slug, color: null }))
 const tabs = computed(() => openTabs.value.map((id, i) => {
   const c = byId.value.get(id)
   const glyph = c ? glyphOf(c) : "idle"
-  const active = id === pageChatId.value
+  const active = id === pageSessionId.value
   return {
     id, chat: c, glyph, active,
     title: c?.title ?? NEW_TITLE,
     goal: c?.goals[0]?.split("/")[1] ?? null,
-    color: c ? colorOf(c.project) : "transparent",
+    color: c?.project ? colorOf(c.project) : "transparent",
     hotkey: i < STARTING_TABS ? String(i + 1) : null,
     strong: active || glyph === "unread" || glyph === "needs-you",
   }
@@ -66,10 +66,10 @@ function onWheel(e: WheelEvent) {
 // The active tab stays in view, also after a hotkey picks one out of view,
 // and on a page load, when the snapshot adds the other tabs.
 function revealActive() {
-  const id = pageChatId.value
+  const id = pageSessionId.value
   if (id) document.getElementById(`tab-${id}`)?.scrollIntoView({ block: "nearest", inline: "nearest" })
 }
-watch(() => [pageChatId.value, tabs.value.length], () => void nextTick(revealActive), { immediate: true })
+watch(() => [pageSessionId.value, tabs.value.length], () => void nextTick(revealActive), { immediate: true })
 
 // Rename in place: Enter or leaving the box saves, Escape cancels.
 const draft = ref("")
@@ -86,7 +86,7 @@ async function endRename(save: boolean) {
   const t = draft.value.trim()
   await nextTick()
   document.querySelector<HTMLElement>(`#tab-${id} a`)?.focus()
-  if (save && t && t !== byId.value.get(id)?.title) await chatWrite(() => renameChat(id, t))
+  if (save && t && t !== byId.value.get(id)?.title) await sessionWrite(() => renameSession(id, t))
 }
 
 // Drag to reorder. The dragged tab moves to the place of the tab under the pointer.
@@ -108,7 +108,7 @@ function onDragOver(e: DragEvent, id: string) {
 // The tab menu opens under the tab, at the pointer (or the tab's start, from the keyboard).
 const bar = ref<HTMLElement | null>(null)
 const menu = reactive({ open: false, id: "", x: 0, y: 0, byPointer: false })
-const menuChat = computed(() => byId.value.get(menu.id))
+const menuSession = computed(() => byId.value.get(menu.id))
 function onContextMenu(e: MouseEvent, id: string) {
   if (!byId.value.has(id) || !bar.value) return
   e.preventDefault()
@@ -118,7 +118,7 @@ function onContextMenu(e: MouseEvent, id: string) {
   Object.assign(menu, { id, x: x - b.left, y: tab.bottom - b.top, byPointer: e.button === 2, open: true })
 }
 // From the keyboard the focus goes back to the tab. After a right click it
-// does not: the focus would open the tab's tooltip over the chat header.
+// does not: the focus would open the tab's tooltip over the session header.
 function onMenuClosed(e: Event) {
   e.preventDefault()
   if (renamingTab.value) focusRename()
@@ -132,7 +132,7 @@ function onMiddle(e: MouseEvent, id: string) {
 </script>
 
 <template>
-  <nav ref="bar" aria-label="Open chats" class="relative flex h-10 shrink-0 items-stretch border-b bg-muted/50">
+  <nav ref="bar" aria-label="Open sessions" class="relative flex h-10 shrink-0 items-stretch border-b bg-muted/50">
     <div class="relative min-w-0 flex-1">
       <div ref="scroller" class="flex h-full overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" @scroll.passive="measure" @wheel="onWheel">
         <div v-for="t in tabs" :id="`tab-${t.id}`" :key="t.id" :draggable="renamingTab !== t.id"
@@ -142,12 +142,12 @@ function onMiddle(e: MouseEvent, id: string) {
           @contextmenu="onContextMenu($event, t.id)">
           <span aria-hidden="true" class="pointer-events-none absolute inset-x-0 top-0 h-[3px]" :style="{ background: t.color }" />
           <span v-if="t.active" aria-hidden="true" class="pointer-events-none absolute inset-x-0 bottom-0 h-0.5 bg-foreground" />
-          <input v-if="renamingTab === t.id" id="tab-rename" v-model="draft" aria-label="Chat title"
+          <input v-if="renamingTab === t.id" id="tab-rename" v-model="draft" aria-label="Session title"
             class="mx-1.5 h-7 min-w-0 flex-1 rounded-sm border bg-background px-1.5 text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
             @keydown.enter.prevent="endRename(true)" @keydown.escape.prevent="endRename(false)" @blur="endRename(true)" />
           <Tooltip v-else>
             <TooltipTrigger as-child>
-              <RouterLink :to="chatTo(t.id)" draggable="false" :aria-current="t.active ? 'page' : undefined"
+              <RouterLink :to="sessionTo(t.id)" draggable="false" :aria-current="t.active ? 'page' : undefined"
                 class="flex h-full min-w-0 flex-1 items-center gap-2 pr-1 pl-3 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                 :class="t.strong && 'font-semibold'"
                 @dblclick.prevent="startRename(t.id)" @mousedown.middle.prevent @auxclick="onMiddle($event, t.id)">
@@ -177,18 +177,18 @@ function onMiddle(e: MouseEvent, id: string) {
     </div>
     <Tooltip>
       <TooltipTrigger as-child>
-        <Button as-child variant="ghost" class="h-full w-10 shrink-0 rounded-none text-muted-foreground" :class="ui.view === 'chat-new' && 'bg-background text-foreground'">
-          <RouterLink :to="newChatTo()" aria-label="New chat"><Plus /></RouterLink>
+        <Button as-child variant="ghost" class="h-full w-10 shrink-0 rounded-none text-muted-foreground" :class="ui.view === 'session-new' && 'bg-background text-foreground'">
+          <RouterLink :to="newSessionTo()" aria-label="New session"><Plus /></RouterLink>
         </Button>
       </TooltipTrigger>
-      <TooltipContent>New chat</TooltipContent>
+      <TooltipContent>New session</TooltipContent>
     </Tooltip>
     <DropdownMenu v-model:open="menu.open">
       <DropdownMenuTrigger as-child>
         <span tabindex="-1" class="pointer-events-none absolute size-px" :style="{ left: `${menu.x}px`, top: `${menu.y}px` }" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" class="min-w-52 p-1.5" @close-auto-focus="onMenuClosed">
-        <ChatMenu v-if="menuChat" :chat="menuChat" />
+        <SessionMenu v-if="menuSession" :session="menuSession" />
       </DropdownMenuContent>
     </DropdownMenu>
   </nav>

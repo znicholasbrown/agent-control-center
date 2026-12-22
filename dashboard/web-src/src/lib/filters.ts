@@ -3,13 +3,15 @@
 import { computed, reactive } from "vue"
 import { useLocalStorage } from "@vueuse/core"
 import { hasLocalWork } from "./format"
-import { chats, now, projectName, projects, repos, sessions, goals, worktrees } from "./store"
+import { now, projectName, projects, repos, sessions, goals, worktrees } from "./store"
 import { matchItem, parse, suggest, type Facts, type Item, type Key, type Kind, type Page, type Section, type Token } from "./query"
 import { tokens, ui, type View } from "./ui"
 import { filterPicksBucket, listedByDefault } from "./goal-list"
-import { CHAT } from "./chat-search"
-import { chatFactsHere } from "./chat-find"
-import type { ChatSummary, Project, Repo, Session, Goal, Worktree } from "./types"
+import { SESSION } from "./session-search"
+import { goalsOf } from "./goal-state"
+import { isOpen } from "./sessions"
+import { sessionFactsHere } from "./session-find"
+import type { Project, Repo, Session, Goal, Worktree } from "./types"
 
 const GOAL: Kind = {
   name: "goal",
@@ -31,11 +33,6 @@ const WORKTREE: Kind = {
     missing: "folder is missing",
   },
   has: { goal: "has a goal", pr: "has a PR", branch: "has a branch" },
-}
-const SESSION: Kind = {
-  name: "session",
-  is: { "needs-you": "needs you", waiting: "waiting for you", working: "working", idle: "idle", lost: "lost", ended: "ended" },
-  has: { worktree: "has a worktree", project: "has a project" },
 }
 const REPO: Kind = {
   name: "repo",
@@ -74,17 +71,12 @@ export const facts = {
       updated: w.last_activity, text: [w.id, w.branch, w.goal_id, w.merge?.label, w.pr?.title, w.pr ? `#${w.pr.number}` : null],
     }
   },
-  session: (s: Session): Facts => ({
-    project: s.project ? [s.project] : [], repo: repoOf(s.worktree_id),
-    is: [s.state], has: yes({ worktree: s.worktree_id, project: s.project }),
-    updated: s.last_activity, text: [s.id, s.cwd, s.first_prompt, s.last_prompt, s.worktree_id, s.title, s.summary?.doing, s.summary?.needs_you],
-  }),
+  session: (s: Session): Facts => sessionFactsHere(s),
   repo: (r: Repo): Facts => ({
     project: r.projects, repo: [r.name],
     is: yes({ unreleased: (r.release.unreleased_count ?? 0) > 0 }), has: yes({ releases: r.release.tag }),
     updated: r.trunk_head?.date ?? null, text: [r.name, r.slug, ...r.projects],
   }),
-  chat: (c: ChatSummary): Facts => chatFactsHere(c),
   project: (p: Project): Facts => ({
     project: [p.slug], repo: p.clones.map((c) => c.repo),
     is: [p.status === "done" ? "finished" : p.status], has: yes({ code: p.code_exists, outcome: p.has_outcome }),
@@ -102,9 +94,8 @@ const PAGES: Record<View, Page> = {
   projects: { kinds: [PROJECT] },
   project: { kinds: [GOAL, WORKTREE, SESSION], scoped: true },
   settings: { kinds: [] },
-  chats: { kinds: [CHAT] },
-  chat: { kinds: [] },
-  "chat-new": { kinds: [] },
+  session: { kinds: [] },
+  "session-new": { kinds: [] },
 }
 // A project's own pages (and the project page) are scoped: project: does not apply there.
 export const page = computed<Page>(() => (ui.scope ? { ...PAGES[ui.view], scoped: true } : PAGES[ui.view]))
@@ -117,7 +108,6 @@ const keep = <T>(kind: Kind, f: (x: T) => Facts) => (x: T) => {
 export const keepGoal = keep(GOAL, facts.goal)
 export const keepWorktree = keep(WORKTREE, facts.worktree)
 export const keepSession = keep(SESSION, facts.session)
-export const keepChat = keep(CHAT, facts.chat)
 export const keepRepo = keep(REPO, facts.repo)
 export const keepProject = keep(PROJECT, facts.project)
 
@@ -129,7 +119,6 @@ const pageItems = computed<Item[]>(() => {
     if (kind === GOAL) for (const t of goals.value) { if (inPage(t.project)) out.push({ kind, facts: facts.goal(t) }) }
     if (kind === WORKTREE) for (const w of worktrees.value) { if (!w.is_main && inPage(w.project)) out.push({ kind, facts: facts.worktree(w) }) }
     if (kind === SESSION) for (const s of sessions.value) { if (inPage(s.project)) out.push({ kind, facts: facts.session(s) }) }
-    if (kind === CHAT) for (const c of chats.value) { if (inPage(c.project)) out.push({ kind, facts: facts.chat(c) }) }
     if (kind === REPO) for (const r of repos.value) out.push({ kind, facts: facts.repo(r) })
     if (kind === PROJECT) for (const p of projects.value) out.push({ kind, facts: facts.project(p) })
   }
@@ -165,10 +154,12 @@ export const pageFilter: FilterField = reactive({
 // Without an is: value, it lists the active goals only (listedByDefault).
 const listQuery = useLocalStorage("acc.goalListFilter", "")
 const listTokens = computed(() => parse(listQuery.value))
-const LIST_PAGE: Page = { kinds: [GOAL, CHAT] }
+/** The sessions of no goal. */
+export const looseSessions = computed(() => sessions.value.filter((s) => !goalsOf(s).length))
+const LIST_PAGE: Page = { kinds: [GOAL, SESSION] }
 const listItems = computed(() => [
   ...goals.value.map((t) => ({ kind: GOAL, facts: facts.goal(t), byDefault: listedByDefault(t) })),
-  ...chats.value.filter((c) => !c.goals.length).map((c) => ({ kind: CHAT, facts: facts.chat(c), byDefault: !c.archived })),
+  ...looseSessions.value.map((c) => ({ kind: SESSION, facts: facts.session(c), byDefault: isOpen(c) })),
 ])
 const listMatch = (q: Token[], f: Facts, kind: Kind, byDefault: boolean) =>
   (byDefault || filterPicksBucket(q)) && matchItem(q, f, kind, LIST_PAGE, now.value)
@@ -180,8 +171,8 @@ export const goalListFilter: FilterField = reactive({
   suggest: (draft: string) => suggest(draft, listTokens.value, listItems.value, LIST_PAGE, now.value, valueName, (q, i) => listMatch(q, i.facts, i.kind, i.byDefault)),
 })
 /**
- * Whether a goal, or a chat with no goal, is in the goal list. Like paused
- * goals, archived chats show only when the filter asks with is: (is:archived).
+ * Whether a goal, or a session with no goal, is in the goal list. Like paused
+ * goals, archived and ended sessions show only when the filter asks with is:.
  */
 export const keepListGoal = (t: Goal) => listMatch(listTokens.value, facts.goal(t), GOAL, listedByDefault(t))
-export const keepListChat = (c: ChatSummary) => listMatch(listTokens.value, facts.chat(c), CHAT, !c.archived)
+export const keepListSession = (c: Session) => listMatch(listTokens.value, facts.session(c), SESSION, isOpen(c))

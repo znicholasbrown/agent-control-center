@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// A chat's conversation: each turn (your message with a sent mark, the logo
+// A session's conversation: each turn (your message with a sent mark, the logo
 // of the harness it went to, the model, and its notes about other sessions folded, the
 // agent's work folded (its texts and tool calls before the reply, in order;
 // while the turn runs, the latest tool call shows under the fold), the reply
@@ -23,14 +23,14 @@ import { plural } from "@/lib/format"
 import { elapsed, useSecondClock } from "@/lib/clock"
 import { renderMarkdown } from "@/lib/markdown"
 import { agentLabel, chatEntries, modelLabel, type ModelChoice, projectPathOf, splitAttachments, splitWork, type SentFile, type SessionLog, type WorkItem } from "@/lib/chat"
-import { fetchModels, imageUrl, resolveChatPath, uploadUrl } from "@/lib/chats"
+import { fetchModels, imageUrl, resolveSessionPath, uploadUrl } from "@/lib/session-api"
 import FileIcon from "./files/FileIcon.vue"
 import { centerPath, fileName } from "@/lib/files"
 import type { ChatEvent } from "@/lib/types"
 
 const props = defineProps<{
   chatId: string
-  /** The chat's project: edited files outside it get no chip. */
+  /** The session's project: edited files outside it get no chip. */
   project: string
   sessions: SessionLog[]
   events: ChatEvent[]
@@ -41,7 +41,7 @@ const props = defineProps<{
 const emit = defineEmits<{ changed: []; error: [message: string]; "open-file": [path: string] }>()
 const clock = useSecondClock()
 
-// key: stable while the chat grows (a turn's key and its part of the turn),
+// key: stable while the session grows (a turn's key and its part of the turn),
 // so an open fold stays on its entry when a running turn above it gains items.
 type Entry = { key: string } & (
   | { kind: "msg"; who: "user" | "agent"; text: string; harness: string; model: string | null; note?: string | null; images?: { n: number; name: string }[]; files?: SentFile[]; terminal?: boolean }
@@ -102,7 +102,7 @@ async function onLinkActivate(e: Event) {
   e.preventDefault()
   const p = a.dataset.file ?? ""
   try {
-    const found = await resolveChatPath(props.chatId, p)
+    const found = await resolveSessionPath(props.chatId, p)
     if (found) emit("open-file", found)
     else emit("error", `No file ${p} in this project`)
   } catch (err) {

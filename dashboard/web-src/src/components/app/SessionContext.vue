@@ -1,9 +1,9 @@
 <script setup lang="ts">
-// The chat panel's Context tab: the attached goals (each with its status and
+// The session panel's Context tab: the attached goals (each with its status and
 // who attached it; Attach goal adds one of the project's active goals, the
-// row menu detaches), the chat's own sessions (state, harness, and tokens
-// as icons with counts), the other live sessions on those goals or their
-// worktrees, and the goals' worktrees with their changed files.
+// row menu detaches), where it runs (one entry per
+// harness: its state, folder, turns, times, and tokens), the other open
+// sessions on those goals or their worktrees, and the goals' worktrees with their changed files.
 import { computed, ref } from "vue"
 import { RouterLink } from "vue-router"
 import { ArrowDown, ArrowUp, DatabaseZap, Unlink } from "@lucide/vue"
@@ -11,17 +11,20 @@ import AttachGoalButton from "./AttachGoalButton.vue"
 import IconTip from "./IconTip.vue"
 import StateGlyph from "./StateGlyph.vue"
 import RowMenu, { type MenuItem } from "./RowMenu.vue"
-import { SESSION, plural } from "@/lib/format"
+import { END_REASON, SESSION, ago, plural } from "@/lib/format"
 import { ACTION_ICON } from "@/lib/icons"
-import { sessionTitle } from "@/lib/sessions"
-import { SESSION_GLYPH } from "@/lib/chat-state"
-import { sessions, goalById, worktreesOf } from "@/lib/store"
-import { itemTo, open } from "@/lib/ui"
-import { agentLabel, findSession, relatedSessions, sessionTokens } from "@/lib/chat"
-import { attachGoal, detachGoal } from "@/lib/chats"
-import type { ChatLog } from "@/lib/types"
+import { isOpen } from "@/lib/sessions"
+import { goalsOf } from "@/lib/goal-state"
+import { glyphOf } from "@/lib/last-seen"
+import { rowsOf } from "@/lib/session-rows"
+import { SESSION_GLYPH } from "@/lib/session-state"
+import { harnessSessions, sessions, goalById, worktreesOf } from "@/lib/store"
+import { itemTo, open, sessionTo } from "@/lib/ui"
+import { agentLabel, findSession, sessionTokens } from "@/lib/chat"
+import { attachGoal, detachGoal } from "@/lib/session-api"
+import type { SessionLogs } from "@/lib/types"
 
-const props = defineProps<{ log: ChatLog }>()
+const props = defineProps<{ log: SessionLogs }>()
 const emit = defineEmits<{ changed: []; error: [message: string] }>()
 const chatId = computed(() => props.log.chat.chat_id)
 
@@ -47,8 +50,8 @@ const menu = (goal: string): MenuItem[] => [
   { label: "Detach", icon: Unlink, danger: true, run: () => void run(() => detachGoal(chatId.value, goal)) },
 ]
 
-// The chat's own sessions: each log with its session row, when the row is on the page.
-const own = computed(() => props.log.sessions.map((x) => ({ log: x, row: findSession(sessions.value, x.meta.dispatch_id) })))
+// What each harness ran in this session: its log with its record, when the record is on the page.
+const own = computed(() => props.log.sessions.map((x) => ({ log: x, row: findSession(harnessSessions.value, x.meta.dispatch_id) })))
 const stateOf = (o: (typeof own.value)[number]) => {
   const st = o.log.running ? "working" : o.log.stale ? "lost" : o.row ? o.row.state : "idle"
   return { ...SESSION[st], glyph: SESSION_GLYPH[st] }
@@ -62,12 +65,12 @@ const TOKENS = [
 ] as const
 
 const worktrees = computed(() => attached.value.flatMap((a) => (a.row ? worktreesOf(a.row) : [])))
-const related = computed(() => relatedSessions(
-  sessions.value.filter((s) => s.state !== "ended"),
-  props.log.goals.map((a) => a.goal),
-  worktrees.value.map((w) => w.id),
-  own.value.flatMap((o) => (o.row ? [o.row.id] : [])),
-))
+const related = computed(() => {
+  const trees = new Set(worktrees.value.map((w) => w.id))
+  const goals = new Set(props.log.goals.map((a) => a.goal))
+  return sessions.value.filter((s) => s.id !== chatId.value && isOpen(s)
+    && (goalsOf(s).some((g) => goals.has(g)) || rowsOf(s.id).some((r) => r.worktree_id !== null && trees.has(r.worktree_id))))
+})
 </script>
 
 <template>
@@ -75,7 +78,7 @@ const related = computed(() => relatedSessions(
     <section aria-labelledby="ctx-goals-h" class="flex flex-col gap-2">
       <div class="flex items-center gap-2">
         <h3 id="ctx-goals-h" class="text-xs font-medium text-muted-foreground">Goals</h3>
-        <span class="ml-auto"><AttachGoalButton :project="log.chat.project" :attached="log.goals.map((a) => a.goal)" :disabled="busy" @pick="attach" /></span>
+        <span class="ml-auto"><AttachGoalButton v-if="log.chat.project" :project="log.chat.project" :attached="log.goals.map((a) => a.goal)" :disabled="busy" @pick="attach" /></span>
       </div>
       <p v-if="!attached.length" class="text-muted-foreground">No goals attached</p>
       <ul v-else class="flex flex-col gap-2">
@@ -91,17 +94,28 @@ const related = computed(() => relatedSessions(
     </section>
 
     <section aria-labelledby="ctx-sessions-h" class="flex flex-col gap-2">
-      <h3 id="ctx-sessions-h" class="text-xs font-medium text-muted-foreground">Sessions</h3>
-      <p v-if="!own.length" class="text-muted-foreground">No sessions yet</p>
+      <h3 id="ctx-sessions-h" class="text-xs font-medium text-muted-foreground">Runs in</h3>
+      <p v-if="!own.length" class="text-muted-foreground">Not started</p>
       <ul v-else class="flex flex-col gap-3">
         <li v-for="o in own" :key="o.log.meta.dispatch_id" class="flex flex-col gap-1.5">
           <div class="flex items-center gap-2">
             <StateGlyph :glyph="stateOf(o).glyph" :label="stateOf(o).label" />
-            <RouterLink v-if="o.row" :to="itemTo('session', o.row.id)" class="-mx-1 rounded-sm px-1 font-medium outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring">{{ agentLabel(o.log.meta.agent) }}</RouterLink>
-            <span v-else class="font-medium">{{ agentLabel(o.log.meta.agent) }}</span>
+            <span class="font-medium">{{ agentLabel(o.log.meta.agent) }}</span>
             <span class="text-muted-foreground">{{ stateOf(o).label }}</span>
           </div>
-          <p class="flex flex-wrap gap-x-3 gap-y-1 pl-5.5 text-xs text-muted-foreground tabular-nums">
+          <dl class="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-x-2 gap-y-0.5 pl-5.5 text-xs [&_dt]:text-muted-foreground">
+            <template v-if="o.row?.worktree_id">
+              <dt>Worktree</dt>
+              <dd class="truncate"><RouterLink :to="itemTo('worktree', o.row.worktree_id)" class="-mx-1 rounded-sm px-1 font-mono outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring">{{ o.row.worktree_id.split("/").slice(1).join("/") }}</RouterLink></dd>
+            </template>
+            <template v-else><dt>Folder</dt><dd class="font-mono [overflow-wrap:anywhere]">{{ o.row?.cwd ?? o.log.meta.cwd }}</dd></template>
+            <template v-if="o.row">
+              <dt>Turns</dt><dd>{{ o.row.turns }}<span v-if="o.row.compactions" class="text-muted-foreground">, {{ plural(o.row.compactions, "compaction") }}</span></dd>
+              <dt>Started</dt><dd>{{ ago(o.row.started_at) }}</dd>
+              <template v-if="o.row.ended_at"><dt>Ended</dt><dd>{{ ago(o.row.ended_at) }}<span v-if="END_REASON[o.row.end_reason ?? '']" class="text-muted-foreground">, {{ END_REASON[o.row.end_reason ?? ""] }}</span></dd></template>
+            </template>
+          </dl>
+          <p v-if="TOKENS.some((t) => sessionTokens(o.log.items)[t.key])" class="flex flex-wrap gap-x-3 gap-y-1 pl-5.5 text-xs text-muted-foreground tabular-nums">
             <IconTip v-for="t in TOKENS" :key="t.key" :icon="t.icon" :label="`${count(sessionTokens(o.log.items)[t.key])} ${t.label}`">{{ count(sessionTokens(o.log.items)[t.key]) }}</IconTip>
           </p>
         </li>
@@ -110,9 +124,9 @@ const related = computed(() => relatedSessions(
         <h4 class="mt-2 text-xs font-medium text-muted-foreground">Related sessions</h4>
         <ul class="flex flex-col gap-1.5">
           <li v-for="s in related" :key="s.id" class="flex min-w-0 items-center gap-2">
-            <StateGlyph :glyph="SESSION_GLYPH[s.state]" :label="SESSION[s.state].label" />
-            <RouterLink :to="itemTo('session', s.id)" class="-mx-1 min-w-0 truncate rounded-sm px-1 outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring">{{ sessionTitle(s) }}</RouterLink>
-            <span class="ml-auto shrink-0 text-xs text-muted-foreground">{{ SESSION[s.state].label }}</span>
+            <StateGlyph :glyph="glyphOf(s)" />
+            <RouterLink :to="sessionTo(s.id)" class="-mx-1 min-w-0 truncate rounded-sm px-1 outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring">{{ s.title }}</RouterLink>
+            <span class="ml-auto shrink-0 text-xs text-muted-foreground">{{ ago(s.last_at) }}</span>
           </li>
         </ul>
       </template>

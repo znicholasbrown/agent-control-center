@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import RefBadge from "@/components/app/RefBadge.vue"
 import { ACTION_ICON, BUCKET_ICON, SESSION_ICON, THEME_ICON, VIEW_ICON, WORKTREE_ICON } from "@/lib/icons"
-// Cmd+K: jump to a view, a chat, a project, a goal, a worktree, a session, a repo, or run a page action.
+// Cmd+K: jump to a view, a session, a project, a goal, a worktree, a repo, or run a page action.
 // Every item leads with the icon the rest of the app uses for the same thing (lib/icons.ts).
 import ProjectLink from "@/components/app/ProjectLink.vue"
 import { computed } from "vue"
@@ -9,16 +9,17 @@ import {
   CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator, CommandShortcut,
 } from "@/components/ui/command"
 import { SESSION, plain, worktreeKind } from "@/lib/format"
-import { chats, projectName, projects, repos, requestRefresh, sessions, goals, worktrees } from "@/lib/store"
-import { VIEWS, VIEW_TITLE, chatTo, go, newChatTo, open, openProject, newProjectOpen, openNewGoal, paletteOpen, releaseTo, router, shortcutsOpen, ui, type View } from "@/lib/ui"
+import { projectName, projects, repos, requestRefresh, sessions, goals, worktrees } from "@/lib/store"
+import { VIEWS, VIEW_TITLE, sessionTo, go, newSessionTo, open, openProject, newProjectOpen, openNewGoal, paletteOpen, releaseTo, router, shortcutsOpen, ui, type View } from "@/lib/ui"
 import ProjectIcon from "./ProjectIcon.vue"
 import { mode } from "@/lib/theme"
-import { sessionTitle } from "@/lib/sessions"
-import { openChatSearch } from "@/lib/chat-find"
+import { isWaiting } from "@/lib/sessions"
+import { openSessionSearch } from "@/lib/session-find"
 
 // Open goals first; finished ones are still findable by name.
 const allGoals = computed(() => goals.value.filter((t) => t.goal).sort((a, b) => Number(a.bucket === "archived") - Number(b.bucket === "archived")))
-const liveSessions = computed(() => sessions.value.filter((s) => s.state !== "ended"))
+// Archived sessions are in the session search.
+const kept = computed(() => sessions.value.filter((s) => !s.archived))
 const releaseRepos = computed(() => repos.value.filter((r) => r.release.tag))
 const goalWts = computed(() => worktrees.value.filter((w) => !w.is_main))
 function run(fn: () => void) { paletteOpen.value = false; fn() }
@@ -28,7 +29,7 @@ const KEYS: Partial<Record<View, string>> = { home: "G H", goals: "G T", worktre
 </script>
 
 <template>
-  <CommandDialog v-model:open="paletteOpen" class="sm:max-w-2xl" title="Go to" description="Views, chats, projects, goals, worktrees, sessions, repos, and actions">
+  <CommandDialog v-model:open="paletteOpen" class="sm:max-w-2xl" title="Go to" description="Views, sessions, projects, goals, worktrees, repos, and actions">
     <CommandInput placeholder="Search" />
     <CommandList>
       <CommandEmpty>No matches</CommandEmpty>
@@ -38,8 +39,8 @@ const KEYS: Partial<Record<View, string>> = { home: "G H", goals: "G T", worktre
         </CommandItem>
       </CommandGroup>
       <CommandGroup heading="Actions">
-        <CommandItem value="action search chats find messages sessions" @select="run(() => openChatSearch())"><component :is="ACTION_ICON.searchChats" aria-hidden="true" />Search chats</CommandItem>
-        <CommandItem value="action new chat create" @select="run(() => void router.push(newChatTo()))"><component :is="ACTION_ICON.newChat" aria-hidden="true" />New chat</CommandItem>
+        <CommandItem value="action search sessions find messages chats" @select="run(() => openSessionSearch())"><component :is="ACTION_ICON.searchSessions" aria-hidden="true" />Search sessions</CommandItem>
+        <CommandItem value="action new session chat create" @select="run(() => void router.push(newSessionTo()))"><component :is="ACTION_ICON.newSession" aria-hidden="true" />New session</CommandItem>
         <CommandItem value="action new project create" @select="run(() => { newProjectOpen = true })"><component :is="ACTION_ICON.newProject" aria-hidden="true" />New project</CommandItem>
         <CommandItem value="action new goal create" @select="run(() => openNewGoal({ project: ui.scope }))"><component :is="ACTION_ICON.newGoal" aria-hidden="true" />New goal</CommandItem>
         <CommandItem value="action refresh check github" @select="run(requestRefresh)"><component :is="ACTION_ICON.refresh" aria-hidden="true" />Refresh</CommandItem>
@@ -49,12 +50,12 @@ const KEYS: Partial<Record<View, string>> = { home: "G H", goals: "G T", worktre
         <CommandItem value="action keyboard shortcuts" @select="run(showShortcuts)"><component :is="ACTION_ICON.shortcuts" aria-hidden="true" />Keyboard shortcuts<CommandShortcut>?</CommandShortcut></CommandItem>
       </CommandGroup>
       <CommandSeparator />
-      <CommandGroup v-if="chats.length" heading="Chats">
-        <CommandItem v-for="c in chats" :key="c.id" :value="`chat ${c.title} ${c.id}`" @select="run(() => void router.push(chatTo(c.id)))">
-          <component :is="VIEW_ICON.chat" class="text-muted-foreground" aria-hidden="true" />
+      <CommandGroup v-if="kept.length" heading="Sessions">
+        <CommandItem v-for="s in kept" :key="s.id" :value="`session ${s.id} ${s.project ?? ''} ${s.title}`" @select="run(() => void router.push(sessionTo(s.id)))">
+          <component :is="SESSION_ICON[s.state]" :class="isWaiting(s) ? 'text-state-cleanup-foreground' : 'text-muted-foreground'" aria-hidden="true" />
           <span class="flex min-w-0 flex-col">
-            <span class="truncate">{{ c.title }}</span>
-            <span class="truncate text-xs text-muted-foreground"><ProjectLink :slug="c.project" :link="false" /></span>
+            <span class="truncate">{{ s.title }}</span>
+            <span class="flex min-w-0 items-center gap-x-3 overflow-hidden text-xs whitespace-nowrap text-muted-foreground">{{ SESSION[s.state].label }}<ProjectLink v-if="s.project" :slug="s.project" :link="false" /></span>
           </span>
         </CommandItem>
       </CommandGroup>
@@ -78,15 +79,6 @@ const KEYS: Partial<Record<View, string>> = { home: "G H", goals: "G T", worktre
           <span class="flex min-w-0 flex-col items-start">
             <RefBadge>{{ w.repo }}/{{ w.name }}</RefBadge>
             <span class="truncate text-xs text-muted-foreground"><ProjectLink :slug="w.project" :link="false" /></span>
-          </span>
-        </CommandItem>
-      </CommandGroup>
-      <CommandGroup v-if="liveSessions.length" heading="Sessions">
-        <CommandItem v-for="s in liveSessions" :key="s.id" :value="`session ${s.id} ${s.project ?? ''} ${sessionTitle(s)}`" @select="run(() => open('session', s.id))">
-          <component :is="SESSION_ICON[s.state]" :class="s.state === 'waiting' || s.state === 'needs-you' ? 'text-state-cleanup-foreground' : 'text-muted-foreground'" aria-hidden="true" />
-          <span class="flex min-w-0 flex-col">
-            <span class="truncate">{{ sessionTitle(s) }}</span>
-            <span class="flex min-w-0 items-center gap-x-3 overflow-hidden text-xs whitespace-nowrap text-muted-foreground">{{ SESSION[s.state].label }}<ProjectLink v-if="s.project" :slug="s.project" :link="false" /></span>
           </span>
         </CommandItem>
       </CommandGroup>

@@ -1,7 +1,7 @@
-// The dispatch chat's items grouped into turns: each user message starts a
+// The dispatch session's items grouped into turns: each user message starts a
 // turn, and the tool lines, agent text, and end that follow belong to it.
 // Pure, so the unit tests import it without the page (tests/web-chat.test.ts).
-import type { ChatEvent, ChatItem, ChatLog, Goal, Tokens } from "./types"
+import type { ChatEvent, ChatItem, HarnessSession, SessionLogs, Goal, Tokens } from "./types"
 
 export const STALE_ERROR = "The turn stopped without finishing"
 
@@ -71,14 +71,6 @@ export function newestDispatch<S extends { goal: string | null; started_at: stri
 }
 
 /**
- * The goal's newest chat: the first chat that has the goal attached, in the
- * snapshot's order (newest first). undefined when no chat has it.
- */
-export function newestGoalChat<C extends { goals: string[] }>(chats: C[], goalId: string): C | undefined {
-  return chats.find((c) => c.goals.includes(goalId))
-}
-
-/**
  * The session row a panel id names. A Codex dispatch's row starts with the
  * dispatch id as its id and takes the thread id once the first turn reports
  * it, so an id that names no row falls back to the row with that dispatch id.
@@ -91,7 +83,7 @@ export function findSession<S extends { id: string; dispatch?: { id: string } | 
  * Loads the log of the dispatch a panel shows. Only the newest request
  * sets the log. When the dispatch changes, or the panel shows a session
  * without one (null), the old log is cleared at once, so that one session
- * never shows the chat of another.
+ * never shows the session of another.
  */
 export function logLoader<L>(fetchLog: (id: string) => Promise<L>, set: (log: L | null) => void) {
   let seq = 0
@@ -128,7 +120,7 @@ export interface SessionLog {
 export interface QueuedMessage { qid: string; message: string; model: string | null; at: string }
 
 /**
- * A turn of a chat. ChatTurn.agent holds the reply texts, so the
+ * A turn of a session. ChatTurn.agent holds the reply texts, so the
  * harness that ran the turn is `harness` ("claude" or "codex").
  */
 export interface GoalTurn extends ChatTurn {
@@ -142,7 +134,7 @@ export interface GoalTurn extends ChatTurn {
   note: string | null
   /** Stable across refetches: the dispatch id and the turn's number in its session. */
   key: string
-  /** The turn ran in the terminal: read from the harness transcript, not sent from the chat. */
+  /** The turn ran in the terminal: read from the harness transcript, not sent from the session. */
   terminal: boolean
   /** When the turn started: its user message, or its first item. */
   at: string
@@ -181,7 +173,7 @@ export function goalChat(sessions: SessionLog[]): GoalTurn[] {
   return all.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0)).map((x) => x.turn)
 }
 
-/** The turns the chat filter shows: "all", or one harness. */
+/** The turns the session filter shows: "all", or one harness. */
 export function showTurns(turns: GoalTurn[], show: string): GoalTurn[] {
   return show === "all" ? turns : turns.filter((t) => t.harness === show)
 }
@@ -196,7 +188,7 @@ export function targetSession(sessions: SessionLog[], agent: string): string | n
 }
 
 /**
- * The harness and model of the chat's last sent message: a turn's user item,
+ * The harness and model of the session's last sent message: a turn's user item,
  * a queued message, or a session whose first turn has not started. The model
  * is "" for the harness default. With no message: claude and its default.
  */
@@ -248,11 +240,11 @@ export function sessionTokens(items: ChatItem[]): Tokens {
   return t
 }
 
-/** One line of a chat's conversation: a turn, or an attach or detach. */
+/** One line of a session's conversation: a turn, or an attach or detach. */
 export type ChatEntry = { kind: "turn"; turn: GoalTurn } | { kind: "event"; event: ChatEvent }
 
 /**
- * The chat's turns and its attach and detach events in time order. An event
+ * The session's turns and its attach and detach events in time order. An event
  * at the same time as a turn comes first: the turn can use what it attached.
  */
 export function chatEntries(sessions: SessionLog[], events: ChatEvent[]): ChatEntry[] {
@@ -264,20 +256,7 @@ export function chatEntries(sessions: SessionLog[], events: ChatEvent[]): ChatEn
 }
 
 /**
- * Sessions that work on the chat's attached goals (by goal, or by one of
- * their worktrees) but are not the chat's own, most recent first.
- */
-export function relatedSessions<S extends { id: string; goal: string | null; worktree_id: string | null; last_activity: string | null }>(
-  sessions: S[], goals: string[], worktreeIds: string[], chatSessionIds: string[],
-): S[] {
-  const t = new Set(goals), w = new Set(worktreeIds), own = new Set(chatSessionIds)
-  return sessions
-    .filter((s) => !own.has(s.id) && ((s.goal !== null && t.has(s.goal)) || (s.worktree_id !== null && w.has(s.worktree_id))))
-    .sort((a, b) => (b.last_activity ?? "").localeCompare(a.last_activity ?? ""))
-}
-
-/**
- * What the New chat screen does with a ?goal= that was not in the snapshot when
+ * What the New session screen does with a ?goal= that was not in the snapshot when
  * the page opened. "drop" when the project is no longer the one the page chose
  * (the user picked another), "apply" once the goal is in the snapshot, else "wait".
  */
@@ -291,7 +270,7 @@ export interface ModelChoice { id: string; name: string }
 
 /**
  * The models the picker lists for one harness, each once: the ones used in
- * this chat (newest first), then the harness's catalog, then the names you
+ * this session (newest first), then the harness's catalog, then the names you
  * typed before. A used or typed id that the catalog knows takes its name.
  */
 export function modelChoices(catalog: ModelChoice[], used: string[], typed: string[]): { used: ModelChoice[]; catalog: ModelChoice[]; typed: ModelChoice[] } {
@@ -384,12 +363,12 @@ export function splitWork(work: WorkItem[]): { work: WorkItem[]; reply: string |
   return { work: work.filter((_, i) => i !== last), reply: (work[last] as { text: string }).text }
 }
 
-// The Attach goal list's groups, in this order: a chat can pick up active,
+// The Attach goal list's groups, in this order: a session can pick up active,
 // paused, and needs-cleanup work; finished goals stay out.
 const ATTACH_GROUPS = [["inflight", "Active"], ["paused", "Paused"], ["dangling", "Needs cleanup"]] as const
 export type AttachGroup = { title: (typeof ATTACH_GROUPS)[number][1]; goals: Goal[] }
 
-/** The project's goals a chat can attach, by group, newest activity first; attached ones are left out. */
+/** The project's goals a session can attach, by group, newest activity first; attached ones are left out. */
 export function attachGroups(goals: Goal[], project: string, attached: string[]): AttachGroup[] {
   const mine = goals.filter((t) => t.project === project && t.goal && !attached.includes(t.id))
   const newest = (a: Goal, b: Goal) => (b.last_activity ?? "").localeCompare(a.last_activity ?? "") || a.id.localeCompare(b.id)
@@ -398,7 +377,19 @@ export function attachGroups(goals: Goal[], project: string, attached: string[])
     .filter((g) => g.goals.length)
 }
 
+/** Log items made from a harness session's record, for a harness whose transcript the server cannot read. */
+export function recordItems(r: Pick<HarnessSession, "first_prompt" | "last_prompt" | "started_at" | "last_activity"> & { last_message?: string | null }): ChatItem[] {
+  const first = r.started_at ?? r.last_activity ?? "", last = r.last_activity ?? first
+  const end = (at: string): ChatItem => ({ type: "turn_end", at, ok: true, exit_code: null, tokens: null })
+  const out: ChatItem[] = []
+  if (r.first_prompt && r.first_prompt !== r.last_prompt) out.push({ type: "user", text: r.first_prompt, at: first, from: "terminal" }, end(first))
+  if (r.last_prompt) out.push({ type: "user", text: r.last_prompt, at: last, from: "terminal" })
+  if (r.last_message) out.push({ type: "agent", text: r.last_message, at: last })
+  if (r.last_prompt || r.last_message) out.push(end(last))
+  return out
+}
+
 /** The title to show (server chat.ts displayTitle): the renamed title, else the automatic one, else the first message line. */
-export function chatTitle(c: Pick<ChatLog["chat"], "title" | "auto_title" | "title_source">): string {
+export function sessionLogTitle(c: Pick<SessionLogs["chat"], "title" | "auto_title" | "title_source">): string {
   return c.title_source === "user" ? c.title : c.auto_title || c.title
 }

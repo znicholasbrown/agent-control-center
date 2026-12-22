@@ -1,4 +1,4 @@
-// The chat panel's file helpers: tool paths as project paths, and the open
+// The session panel's file helpers: tool paths as project paths, and the open
 // file tabs. Every path the page sends is relative to the center root, for
 // example projects/demo/goals/t1.md (server chat-files.ts).
 // Pure, so the unit tests import it without the page (tests/web-chat.test.ts).

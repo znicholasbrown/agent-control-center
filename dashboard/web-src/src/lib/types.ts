@@ -99,8 +99,17 @@ export interface Repo {
   }
 }
 
-export interface Session {
+/**
+ * The record of one harness session: a session that the agent CLI (Claude
+ * Code, Codex) keeps. For internals only; the page lists Session, which can
+ * hold several of these.
+ */
+export interface HarnessSession {
   id: string
+  /** The Session it belongs to. */
+  chat_id: string
+  /** Its session is archived. */
+  archived: boolean
   agent: string
   state: SessionState
   cwd: string
@@ -130,14 +139,14 @@ export interface Session {
   resume: string | null
   /** Set when the page started the session without a terminal (a dispatch). */
   dispatch?: { id: string; running: boolean; failed: boolean; tokens: Tokens; agent?: string; isolated?: boolean; chat_id?: string | null } | null
-  /** Set when a chat's session runs in a terminal now (mode is then interactive). */
+  /** Set when a session's session runs in a terminal now (mode is then interactive). */
   terminal?: { pid: number }
 }
 
 /** Token counts of a dispatched session, summed over its turns. */
 export interface Tokens { input: number; output: number; cache_read: number }
 
-/** One stored item of a dispatched chat (server dispatch-types.ts). */
+/** One stored item of a dispatched session (server dispatch-types.ts). */
 export type ChatItem =
   // model: the model the turn ran with (null: the harness default).
   // note: the notes about other sessions that went to the agent before the text.
@@ -149,7 +158,7 @@ export type ChatItem =
   | { type: "turn_end"; at: string; ok: boolean; exit_code: number | null; tokens: Tokens | null; error?: string; model?: string }
   | { type: "stopped"; at: string }
 
-/** GET /api/dispatch/log: the chat of one dispatch. */
+/** GET /api/dispatch/log: the session of one dispatch. */
 export interface DispatchLog {
   meta: { dispatch_id: string; agent: string; model: string | null; goal?: string; chat_id?: string; cwd: string; session_id: string | null; created_at: string; isolated?: boolean; adopted_at?: string; turn_model?: { at: string; model: string } }
   items: ChatItem[]
@@ -161,9 +170,9 @@ export interface DispatchLog {
 /** GET /api/chat/dir: one entry of a worktree folder. */
 export interface DirEntry { name: string; dir: boolean }
 
-/** GET /api/chat/files?id=: what a chat can open. Every path is relative to the center root. */
-export interface ChatFiles {
-  /** Files the chat's agents read or edited, newest first. */
+/** GET /api/chat/files?id=: what a session can open. Every path is relative to the center root. */
+export interface SessionFiles {
+  /** Files the session's agents read or edited, newest first. */
   recent: { path: string; action: "read" | "edit"; agent: string; at: string }[]
   /** Attached goals' goal files, the project's notes (newest first), PROJECT.md. */
   docs: string[]
@@ -175,42 +184,43 @@ export interface ChatFiles {
 /** encoding: how the server read the bytes (server chat-files.ts decodeText); only "utf-8" can be saved. */
 export interface FileText { path: string; text: string; encoding?: string; mtime: number }
 
-/** One line of the chat list in the snapshot (server scan.ts chats()). */
-export interface ChatSummary {
+/** One line of the session list in the snapshot (server scan.ts chats()). */
+export interface Session {
   id: string
-  project: string
+  /** Null for a session that a terminal ran outside every project. */
+  project: string | null
   title: string
   created_at: string
-  /** The newest dispatch activity, else created_at. */
+  /** The newest activity, else created_at. */
   last_at: string
-  /** lost: the runner of a dispatch died mid-turn. terminal: one of its sessions runs in a terminal. */
-  state: "working" | "needs-you" | "lost" | "waiting" | "terminal"
+  /** The most urgent state of its harness sessions. lost: a turn stopped without an end. */
+  state: SessionState
   /** "project/goal" ids now attached. */
   goals: string[]
   agents: string[]
   /** title is the one to show; auto_title is the summarizer's, null until it gives one. */
   auto_title: string | null
-  /** "user": the chat was renamed, and automatic titles stop. */
+  /** "user": the session was renamed, and automatic titles stop. */
   title_source: "auto" | "user"
   /** Finished turns, and their count at the last automatic title run. */
   turns: number
   auto_title_turns: number | null
-  /** The user archived the chat (acc chat archive). */
+  /** You archived it. A new prompt or message takes it out of the archive. */
   archived: boolean
-  /** The command that continues the chat's newest session in a terminal; null before it has a session id. */
+  /** The command that continues the session in a terminal; null before it has a harness session id. */
   resume: string | null
-  /** The session that runs in a terminal now: the chat does not send until it ends or you take it over. */
+  /** The harness session that runs in a terminal now: the page does not send until it ends or you take it over. */
   terminal: { session_id: string; agent: string; pid: number; resume: string | null } | null
 }
 
-/** An attach or detach, as stored in the chat (server chat.ts). */
+/** An attach or detach, as stored in the session (server chat.ts). */
 export interface ChatEvent { type: "attach" | "detach"; goal: string; by: string; at: string }
 
-/** GET /api/chat?id=: one chat, its attached goals, and the log of each session, oldest first. */
-export interface ChatLog {
+/** GET /api/chat?id=: one session, its attached goals, and the log of each session, oldest first. */
+export interface SessionLogs {
   chat: {
-    chat_id: string; project: string; title: string; created_at: string; events: ChatEvent[]
-    /** Missing in chats from before automatic titles: missing means null and "auto". */
+    chat_id: string; project: string | null; title: string; created_at: string; events: ChatEvent[]
+    /** Missing in sessions from before automatic titles: missing means null and "auto". */
     auto_title?: string | null; title_source?: "auto" | "user"
   }
   goals: { goal: string; by: string; at: string }[]
@@ -259,8 +269,8 @@ export interface Snapshot {
   repos: Repo[]
   worktrees: Worktree[]
   goals: Goal[]
-  sessions: Session[]
-  chats: ChatSummary[]
+  sessions: HarnessSession[]
+  chats: Session[]
   counts: Record<string, number>
 }
 

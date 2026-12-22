@@ -1,8 +1,8 @@
-// The harness and model pairs that turns ran with most recently, across chats,
+// The harness and model pairs that turns ran with most recently, across sessions,
 // for the Recent group of the model picker. Kept in this browser
-// (localStorage), newest first, each pair once. The chat page adds the pairs
+// (localStorage), newest first, each pair once. The session page adds the pairs
 // of its turns (the model the harness reported, else the one asked for), so
-// the New chat screen offers them too.
+// the New session screen offers them too.
 import { ref } from "vue"
 
 export interface RecentModel { agent: string; model: string; at: string }

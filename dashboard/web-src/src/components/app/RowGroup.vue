@@ -8,19 +8,18 @@ import { computed } from "vue"
 import { selection, setSelected } from "@/lib/selection"
 
 import type { Component } from "vue"
-// cards: the rows are cards in a grid (SessionCard), not lines in one bordered list.
-const props = defineProps<{ title: string; selectIds?: string[]; icon?: Component; loud?: boolean; cards?: boolean }>()
+const props = defineProps<{ title: string; selectIds?: string[]; icon?: Component; loud?: boolean }>()
 const picked = computed(() => (props.selectIds ?? []).filter((id) => selection.value.has(id)).length)
 const all = computed(() => !!props.selectIds?.length && picked.value === props.selectIds.length)
 </script>
 
 <template>
   <section class="group/rowgroup mt-10 first:mt-6">
-    <!-- Card groups line the heading up with the cards. Otherwise the checkbox column is always kept, at the same place as the rows'
+    <!-- The checkbox column is always kept, at the same place as the rows'
          checkbox column, so every heading's title lines up with its rows'
          titles whether or not the group can be selected. -->
-    <div class="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1" :class="cards ? 'pl-1' : 'pl-[17px]'">
-      <span v-if="!selectIds?.length" :class="cards ? 'hidden' : 'size-4 shrink-0'" aria-hidden="true" />
+    <div class="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1 pl-[17px]">
+      <span v-if="!selectIds?.length" class="size-4 shrink-0" aria-hidden="true" />
       <input v-else type="checkbox" :checked="all" :indeterminate.prop="picked > 0 && !all"
         :aria-label="`Select all ${selectIds.length} in ${title}`"
         class="size-4 shrink-0 cursor-pointer accent-primary transition-opacity"
@@ -32,10 +31,7 @@ const all = computed(() => !!props.selectIds?.length && picked.value === props.s
       </h2>
       <div class="ml-auto"><slot name="action" /></div>
     </div>
-    <div v-if="cards" class="grid gap-3.5 @3xl:grid-cols-2 @6xl:grid-cols-3">
-      <slot />
-    </div>
-    <div v-else class="overflow-hidden rounded-lg border bg-card">
+    <div class="overflow-hidden rounded-lg border bg-card">
       <slot />
     </div>
     <slot name="after" />

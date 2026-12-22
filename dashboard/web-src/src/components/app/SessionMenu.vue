@@ -1,42 +1,43 @@
 <script setup lang="ts">
-// The items of a chat's menu (board T9), for the tab menu and the chat
+// The items of a session's menu (board T9), for the tab menu and the session
 // header's More actions: Rename (in place, in the tab), Use automatic title
 // (only after a rename, when there is an automatic title), Attach goal (a
-// submenu of the project's goals; attaching replaces the chat's goal), Detach
-// goal, Archive chat (or Unarchive chat), and Delete chat last. Put it inside
+// submenu of the project's goals; attaching replaces the session's goal), Detach
+// goal, Archive session (or Unarchive session), and Delete session last. Put it inside
 // a DropdownMenuContent whose close-auto-focus calls focusRename when
 // renamingTab is set: the menu holds the focus until it closes.
 import { computed } from "vue"
 import {
   DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger,
 } from "@/components/ui/dropdown-menu"
-import { archiveFromTab, chatWrite, deleteFromTab, renamingTab } from "@/lib/chat-tabs"
+import { archive, removeSessions, renamingTab, sessionWrite, unarchive } from "@/lib/session-tabs"
 import { attachGroups } from "@/lib/chat"
-import { archiveChat, attachGoal, detachGoal, revertToAutoTitle } from "@/lib/chats"
+import { attachGoal, detachGoal, revertToAutoTitle } from "@/lib/session-api"
 import { plain } from "@/lib/format"
 import { ACTION_ICON } from "@/lib/icons"
 import { goals } from "@/lib/store"
 import { openNewGoal } from "@/lib/ui"
-import type { ChatSummary } from "@/lib/types"
+import type { Session } from "@/lib/types"
 
-export type MenuChat = Pick<ChatSummary, "id" | "project" | "goals" | "title_source" | "auto_title" | "archived">
+export type MenuSession = Pick<Session, "id" | "project" | "goals" | "title_source" | "auto_title" | "archived">
 
-const props = defineProps<{ chat: MenuChat }>()
-const id = computed(() => props.chat.id)
-const groups = computed(() => attachGroups(goals.value, props.chat.project, props.chat.goals))
-const attach = (goal: string) => chatWrite(() => attachGoal(id.value, goal))
+const props = defineProps<{ session: MenuSession }>()
+const id = computed(() => props.session.id)
+const groups = computed(() => props.session.project ? attachGroups(goals.value, props.session.project, props.session.goals) : [])
+const attach = (goal: string) => sessionWrite(() => attachGoal(id.value, goal))
 const slug = (goal: string) => goal.slice(goal.indexOf("/") + 1)
 function newGoal() {
-  openNewGoal({ project: props.chat.project, fixed: true, onCreated: (goal) => void attach(goal) })
+  openNewGoal({ project: props.session.project, fixed: true, onCreated: (goal) => void attach(goal) })
 }
 </script>
 
 <template>
   <DropdownMenuItem class="px-2.5 py-2" @select="renamingTab = id"><component :is="ACTION_ICON.rename" aria-hidden="true" />Rename</DropdownMenuItem>
-  <DropdownMenuItem v-if="chat.title_source === 'user' && chat.auto_title" class="px-2.5 py-2" @select="chatWrite(() => revertToAutoTitle(id))">
+  <DropdownMenuItem v-if="session.title_source === 'user' && session.auto_title" class="px-2.5 py-2" @select="sessionWrite(() => revertToAutoTitle(id))">
     <component :is="ACTION_ICON.autoTitle" aria-hidden="true" />Use automatic title
   </DropdownMenuItem>
-  <DropdownMenuSub>
+  <!-- A session outside every project has no goals to attach. -->
+  <DropdownMenuSub v-if="session.project">
     <DropdownMenuSubTrigger class="px-2.5 py-2"><component :is="ACTION_ICON.attach" aria-hidden="true" />Attach goal</DropdownMenuSubTrigger>
     <DropdownMenuSubContent class="max-h-80 w-72 overflow-y-auto p-1.5">
       <template v-for="g in groups" :key="g.title">
@@ -53,14 +54,14 @@ function newGoal() {
       <DropdownMenuItem class="px-2.5 py-2" @select="newGoal"><component :is="ACTION_ICON.newGoal" aria-hidden="true" />New goal</DropdownMenuItem>
     </DropdownMenuSubContent>
   </DropdownMenuSub>
-  <DropdownMenuItem v-for="g in chat.goals" :key="g" class="px-2.5 py-2" @select="chatWrite(() => detachGoal(id, g))">
-    <component :is="ACTION_ICON.detach" aria-hidden="true" />{{ chat.goals.length > 1 ? `Detach ${slug(g)}` : "Detach goal" }}
+  <DropdownMenuItem v-for="g in session.goals" :key="g" class="px-2.5 py-2" @select="sessionWrite(() => detachGoal(id, g))">
+    <component :is="ACTION_ICON.detach" aria-hidden="true" />{{ session.goals.length > 1 ? `Detach ${slug(g)}` : "Detach goal" }}
   </DropdownMenuItem>
   <DropdownMenuSeparator />
-  <DropdownMenuItem v-if="chat.archived" class="px-2.5 py-2" @select="chatWrite(() => archiveChat(id, false))">
-    <component :is="ACTION_ICON.archive" aria-hidden="true" />Unarchive chat
+  <DropdownMenuItem v-if="session.archived" class="px-2.5 py-2" @select="unarchive([id])">
+    <component :is="ACTION_ICON.unarchive" aria-hidden="true" />Unarchive session
   </DropdownMenuItem>
-  <DropdownMenuItem v-else class="px-2.5 py-2" @select="archiveFromTab(id)"><component :is="ACTION_ICON.archive" aria-hidden="true" />Archive chat</DropdownMenuItem>
+  <DropdownMenuItem v-else class="px-2.5 py-2" @select="archive([id])"><component :is="ACTION_ICON.archive" aria-hidden="true" />Archive session</DropdownMenuItem>
   <DropdownMenuSeparator />
-  <DropdownMenuItem variant="destructive" class="px-2.5 py-2" @select="deleteFromTab(id)"><component :is="ACTION_ICON.remove" aria-hidden="true" />Delete chat</DropdownMenuItem>
+  <DropdownMenuItem variant="destructive" class="px-2.5 py-2" @select="removeSessions([id])"><component :is="ACTION_ICON.remove" aria-hidden="true" />Delete session</DropdownMenuItem>
 </template>

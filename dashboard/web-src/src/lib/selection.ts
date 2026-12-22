@@ -1,4 +1,4 @@
-// The selected goal rows (by goal id) for the selection bar. Leaving the
+// The selected rows (goal ids, which hold a "/", and session ids, which do not) for the selection bar. Leaving the
 // page or switching a Goals tab clears it, so an action never applies to
 // rows the user can no longer see.
 import { computed, ref, watch } from "vue"

@@ -1,4 +1,5 @@
 // Page shortcuts. J/K move between rows, Enter opens (row titles are links), X selects,
+// E archives a session,
 // "/" filters, G then a letter switches view, R refreshes, ? lists them,
 // Cmd/Ctrl+K opens the palette. Nothing fires while typing in a field.
 import { onBeforeUnmount, onMounted } from "vue"
@@ -37,6 +38,17 @@ export function useShortcuts(focusFilter: () => void) {
       // Select the focused row for the selection bar.
       const box = (document.activeElement as HTMLElement | null)?.closest(".group\\/row")?.querySelector<HTMLInputElement>("[data-row-select]")
       if (box) { e.preventDefault(); box.click() }
+    }
+    else if (k === "e") {
+      // Archive the selected sessions, else the focused row's, else the one on the page.
+      const row = (document.activeElement as HTMLElement | null)?.closest(".group\\/row")
+      const button = document.querySelector<HTMLElement>("[data-archive-selected]") ?? row?.querySelector<HTMLElement>("[data-archive]")
+        ?? document.querySelector<HTMLElement>("header [data-archive]")
+      if (!button || e.repeat) return
+      e.preventDefault()
+      // The row leaves its group: go on from the next one.
+      if (row?.contains(button)) moveRow(1)
+      button.click()
     }
     else if (k === "/") { e.preventDefault(); focusFilter() }
     else if (k === "?") { e.preventDefault(); shortcutsOpen.value = true }

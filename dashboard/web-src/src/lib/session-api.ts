@@ -1,17 +1,17 @@
-// The chat API: read a chat, start one, send a message, attach or detach a
+// The session API: read a session, start one, send a message, attach or detach a
 // goal, rename it (or go back to its automatic title), archive it, and delete it. A refusal comes back as the CLI's one error line,
 // which the rejected promise carries. Stop and the notes switch act on one
 // dispatch (lib/dispatch.ts).
 import { getJSON, post } from "./store"
 import type { ModelChoice } from "./chat"
-import type { ChatFiles, ChatLog, DirEntry, FileText } from "./types"
+import type { SessionFiles, SessionLogs, DirEntry, FileText } from "./types"
 
-export const fetchChat = (id: string) => getJSON<ChatLog>(`/api/chat?id=${encodeURIComponent(id)}`)
+export const fetchSession = (id: string) => getJSON<SessionLogs>(`/api/chat?id=${encodeURIComponent(id)}`)
 
 /**
- * Creates the chat and sends the first message; returns the chat id. When
- * the chat was created but the send failed, the rejected ApiError carries
- * the chat's id, so the page can open the chat and show the error there.
+ * Creates the session and sends the first message; returns the session id. When
+ * the session was created but the send failed, the rejected ApiError carries
+ * the session's id, so the page can open the session and show the error there.
  */
 /** A pasted image the message refers to as "[Image #n]"; name is the stored file (uploadImage). */
 export interface MessageImage { n: number; name: string }
@@ -20,12 +20,12 @@ export type MessageFile = { n: number; name: string } | { n: number; path: strin
 /** What a send carries besides the text. */
 export interface Attachments { images: MessageImage[]; files: MessageFile[] }
 
-export async function newChat(b: { project: string; goals: string[]; agent: string; model?: string; message: string } & Partial<Attachments>): Promise<string> {
+export async function newSession(b: { project: string; goals: string[]; agent: string; model?: string; message: string } & Partial<Attachments>): Promise<string> {
   return (await post<{ id: string }>("/api/chat/new", b)).id
 }
 
 /** model applies to this turn only; leave it out for the harness default. */
-export async function sendChat(id: string, agent: string, message: string, model?: string, a: Attachments = { images: [], files: [] }): Promise<void> {
+export async function sendToSession(id: string, agent: string, message: string, model?: string, a: Attachments = { images: [], files: [] }): Promise<void> {
   await post("/api/chat/send", {
     id, agent, message, ...(model ? { model } : {}),
     ...(a.images.length ? { images: a.images } : {}), ...(a.files.length ? { files: a.files } : {}),
@@ -68,8 +68,8 @@ export async function detachGoal(id: string, goal: string): Promise<void> {
   await post("/api/chat/detach", { id, goal })
 }
 
-/** Renames the chat. Automatic titles stop for it until revertToAutoTitle. */
-export async function renameChat(id: string, title: string): Promise<void> {
+/** Renames the session. Automatic titles stop for it until revertToAutoTitle. */
+export async function renameSession(id: string, title: string): Promise<void> {
   await post("/api/chat/rename", { id, title })
 }
 
@@ -78,37 +78,32 @@ export async function revertToAutoTitle(id: string): Promise<void> {
   await post("/api/chat/rename", { id, auto: true })
 }
 
-/** Archives the chat (archived: true) or brings it back. The chat and its sessions stay. */
-export async function archiveChat(id: string, archived: boolean): Promise<void> {
-  await post("/api/chat/archive", { id, archived })
+/** Archives sessions (archived: true) or brings them back. Nothing is deleted. */
+export async function archiveSessions(ids: string[], archived: boolean): Promise<void> {
+  await post("/api/chat/archive", { ids, archived })
 }
 
-/** Deletes the chat and its sessions. Refused (409) while a turn runs in it. */
-/** Take over here: stop the terminal process of the chat's session. Waits until it exits (up to 10 s). */
-export async function takeOverChat(id: string): Promise<void> {
+/** Deletes the session and its sessions. Refused (409) while a turn runs in it. */
+/** Take over here: stop the terminal process of the session's session. Waits until it exits (up to 10 s). */
+export async function takeOverSession(id: string): Promise<void> {
   await post("/api/chat/takeover", { id })
 }
 
-/** Continue in chat: the chat for a session that started in a terminal (made when it has none). Returns its id. */
-export async function adoptSession(session: string): Promise<string> {
-  return (await post<{ id: string }>("/api/chat/adopt", { session })).id
-}
-
-export async function deleteChat(id: string): Promise<void> {
+export async function deleteSession(id: string): Promise<void> {
   await post("/api/chat/delete", { id })
 }
 
-// The chat's files (server chat-files.ts): every path is relative to the center root.
-export const fetchChatFiles = (id: string) => getJSON<ChatFiles>(`/api/chat/files?id=${encodeURIComponent(id)}`)
+// The session's files (server chat-files.ts): every path is relative to the center root.
+export const fetchSessionFiles = (id: string) => getJSON<SessionFiles>(`/api/chat/files?id=${encodeURIComponent(id)}`)
 
 /** within: one worktree's center-relative path, to list only its files (no docs). */
-export async function searchChatFiles(id: string, q: string, within?: string): Promise<string[]> {
+export async function searchSessionFiles(id: string, q: string, within?: string): Promise<string[]> {
   const inPart = within === undefined ? "" : `&in=${encodeURIComponent(within)}`
   return (await getJSON<{ paths: string[] }>(`/api/chat/search?id=${encodeURIComponent(id)}&q=${encodeURIComponent(q)}${inPart}`)).paths
 }
 
-/** One folder of a chat's worktree (`within`, its center-relative path); dir "" is its top. */
-export async function listChatDir(id: string, within: string, dir: string): Promise<DirEntry[]> {
+/** One folder of a session's worktree (`within`, its center-relative path); dir "" is its top. */
+export async function listSessionDir(id: string, within: string, dir: string): Promise<DirEntry[]> {
   return (await getJSON<{ entries: DirEntry[] }>(
     `/api/chat/dir?id=${encodeURIComponent(id)}&in=${encodeURIComponent(within)}&dir=${encodeURIComponent(dir)}`)).entries
 }
@@ -124,8 +119,8 @@ export async function saveFile(chat: string, path: string, text: string, mtime: 
   return (await post<{ mtime: number }>("/api/file/save", { chat, path, text, mtime })).mtime
 }
 
-/** The center-relative path of the file that a path in the chat names, or null (server resolveChatPath). */
-export async function resolveChatPath(chat: string, path: string): Promise<string | null> {
+/** The center-relative path of the file that a path in the session names, or null (server resolveSessionPath). */
+export async function resolveSessionPath(chat: string, path: string): Promise<string | null> {
   return (await getJSON<{ path: string | null }>(`/api/chat/resolve?id=${encodeURIComponent(chat)}&path=${encodeURIComponent(path)}`)).path
 }
 

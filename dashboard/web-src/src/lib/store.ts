@@ -3,7 +3,7 @@
 // the page polls every 5 seconds and retries events every minute.
 import { computed, ref, shallowRef } from "vue"
 import { liveControl } from "./live"
-import type { ChatSummary, CheckResult, Project, Repo, Session, Snapshot, Goal, Worktree } from "./types"
+import type { Session, CheckResult, Project, Repo, HarnessSession, Snapshot, Goal, Worktree } from "./types"
 
 // The last complete state is kept in localStorage, so a reload shows it at
 // once and the fresh state replaces it when it arrives; the Refresh button's
@@ -13,8 +13,8 @@ import type { ChatSummary, CheckResult, Project, Repo, Session, Snapshot, Goal, 
 // Change the key's version when the state's shape changes: the page draws the
 // cached copy before the fresh state arrives, so a copy in the old shape can
 // crash it. The old copies are removed so they do not use up the quota.
-const CACHE_KEY = "acc.snapshot.v2"
-const OLD_CACHE_KEYS = ["acc.snapshot.v1"]   // v1: chats had tasks, not goals
+const CACHE_KEY = "acc.snapshot.v3"
+const OLD_CACHE_KEYS = ["acc.snapshot.v1"]   // v1: sessions had tasks, not goals
 let lastKey = ""
 function readCache(): Snapshot | null {
   try {
@@ -124,7 +124,7 @@ export class ApiError extends Error {
   status?: number
   ignored?: string[]
   blockers?: string[]
-  /** A chat that was created although the request failed (POST /api/chat/new). */
+  /** A session that was created although the request failed (POST /api/chat/new). */
   id?: string
 }
 
@@ -228,17 +228,18 @@ export async function requestRefresh() {
 const empty: Snapshot["goals"] = []
 export const goals = computed<Goal[]>(() => snapshot.value?.goals ?? empty)
 export const worktrees = computed<Worktree[]>(() => snapshot.value?.worktrees ?? [])
-export const sessions = computed<Session[]>(() => snapshot.value?.sessions ?? [])
+/** The records the agent CLIs keep (types.ts HarnessSession). */
+export const harnessSessions = computed<HarnessSession[]>(() => snapshot.value?.sessions ?? [])
 export const repos = computed<Repo[]>(() => snapshot.value?.repos ?? [])
 export const projects = computed<Project[]>(() => snapshot.value?.projects ?? [])
-/** Newest activity first. A cached snapshot from before chats has none. */
-export const chats = computed<ChatSummary[]>(() => snapshot.value?.chats ?? [])
+/** Every session, newest activity first. */
+export const sessions = computed<Session[]>(() => snapshot.value?.chats ?? [])
 export const worktreeById = computed(() => new Map(worktrees.value.map((w) => [w.id, w])))
 export const goalById = computed(() => new Map(goals.value.map((t) => [t.id, t])))
 /** A goal's worktrees on this machine, in the order its goal file lists them. */
 export const worktreesOf = (t: Goal): Worktree[] =>
   (t.worktree_ids ?? []).map((id) => worktreeById.value.get(id)).filter((w): w is Worktree => !!w)
-/** A project's active goals (with a goal file), the ones a chat can attach. */
+/** A project's active goals (with a goal file), the ones a session can attach. */
 export const activeGoals = (slug: string) => goals.value.filter((t) => t.project === slug && t.goal && t.bucket === "inflight")
 export const projectName = (slug: string) => projects.value.find((p) => p.slug === slug)?.name ?? slug
 export const repoOf = (w: Worktree) => repos.value.find((r) => r.name === w.repo && r.projects.includes(w.project))

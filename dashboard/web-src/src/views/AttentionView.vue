@@ -12,6 +12,7 @@ import { projectName, projects, sessions, goals } from "@/lib/store"
 import { go, inProject, openProject, tokens, ui } from "@/lib/ui"
 import { keepSession, keepGoal } from "@/lib/filters"
 import { BUCKET_ICON, WAITING_ICON } from "@/lib/icons"
+import { isWaiting } from "@/lib/sessions"
 import type { Goal } from "@/lib/types"
 
 // scope: limit to one project (the project page) instead of the page filter.
@@ -19,7 +20,7 @@ const props = defineProps<{ withSessions: boolean; scope?: string; hideEmpty?: b
 const inScope = (slug: string | null | undefined) => (props.scope ? slug === props.scope : inProject(slug))
 
 const waiting = computed(() => props.withSessions
-  ? sessions.value.filter((s) => (s.state === "waiting" || s.state === "needs-you") && inScope(s.project) && keepSession(s))
+  ? sessions.value.filter((s) => !s.archived && isWaiting(s) && inScope(s.project) && keepSession(s))
   : [])
 
 const groups = computed(() => {
@@ -48,7 +49,7 @@ const unusedKb = computed(() => unusedClones.value.reduce((a, c) => a + (c.size_
 </script>
 
 <template>
-  <RowGroup v-if="waiting.length" title="Sessions waiting on you" :icon="WAITING_ICON" loud>
+  <RowGroup v-if="waiting.length" title="Sessions waiting on you" :select-ids="waiting.map((s) => s.id)" :icon="WAITING_ICON" loud>
     <SessionRow v-for="s in waiting" :key="s.id" :session="s" />
   </RowGroup>
 

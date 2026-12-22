@@ -1,98 +1,90 @@
 <script setup lang="ts">
-// A session that waits on you or works, as a card. Waiting: the ask is the
-// headline (bell), what the session is doing sits under it. Working: what it
-// is doing is the headline, your last message under it, and a ring and a
-// light on the top edge move while it works. Icons stand for the words, with
-// the words in tooltips. Idle, lost, and ended sessions stay rows (SessionRow).
-// Clicking the card opens the details panel: the headline is a link whose
-// ::after covers the card, as in ListRow.
+// A session that waits on you or works, as an entry in a project's desk on
+// Home (ProjectDesk). Waiting: the ask is the headline (bell), what the
+// session is doing sits under it. Working: what it is doing is the headline,
+// your last message under it, and a ring and a light on the top edge move
+// while it works. Icons stand for the words, with the words in tooltips.
+// Archive is always in view. Clicking the card opens the session: the headline
+// is a link whose ::after covers the card, as in ListRow.
 import { computed } from "vue"
 import { RouterLink } from "vue-router"
 import { Bell, Hourglass, MessageSquare } from "@lucide/vue"
+import ArchiveButton from "./ArchiveButton.vue"
 import IconTip from "./IconTip.vue"
-import ProjectLink from "./ProjectLink.vue"
 import RefBadge from "./RefBadge.vue"
-import RowMenu from "./RowMenu.vue"
+import RowMenu, { type MenuItem } from "./RowMenu.vue"
 import WorkingRing from "./WorkingRing.vue"
 import { ago, since, typed } from "@/lib/format"
 import { elapsed, useSecondClock } from "@/lib/clock"
-import { isWaiting, sessionNeeds, sessionTitle } from "@/lib/sessions"
+import { goalsOf } from "@/lib/goal-state"
+import { ACTION_ICON } from "@/lib/icons"
+import { isWaiting } from "@/lib/sessions"
+import { leadRow, needsOf } from "@/lib/session-rows"
+import { removeSessions } from "@/lib/session-tabs"
 import { flashOf, isPending } from "@/lib/feedback"
-import { itemTo, open, ui } from "@/lib/ui"
-import { goals } from "@/lib/store"
-import { copy, removeSessions } from "@/lib/actions"
+import { itemTo, open, sessionTo } from "@/lib/ui"
+import { copy } from "@/lib/actions"
 import type { Session } from "@/lib/types"
 
-// desk: an entry inside a project desk (ProjectDesk): no border or project
-// line of its own (the desk header names the project), more room, a larger headline.
-const props = defineProps<{ session: Session; desk?: boolean }>()
+const props = defineProps<{ session: Session }>()
 const s = computed(() => props.session)
+const row = computed(() => leadRow(s.value))
 const waiting = computed(() => isWaiting(s.value))
-const title = computed(() => sessionTitle(s.value))
-const needs = computed(() => sessionNeeds(s.value))
-const prompt = computed(() => typed(s.value.last_prompt))
-const goal = computed(() => goals.value.find((t) => t.goal && t.sessions.includes(s.value.id)))
-const selected = computed(() => ui.selected?.kind === "session" && ui.selected?.id === s.value.id)
+const needs = computed(() => needsOf(s.value))
+const prompt = computed(() => typed(row.value?.last_prompt))
+const goal = computed(() => goalsOf(s.value)[0])
+const worktree = computed(() => row.value?.worktree_id)
 const busy = computed(() => isPending(`session:${s.value.id}`))
 const flashN = computed(() => flashOf(`session:${s.value.id}`))
 // Ticks every second; only working cards read it, so only they redraw.
 const clock = useSecondClock()
-const menu = computed(() => [
-  { label: "Open details", run: () => open("session", s.value.id) },
-  ...(goal.value ? [{ label: "Open goal", run: () => open("goal", goal.value!.id) }] : []),
-  ...(s.value.resume ? [{ label: "Copy resume command", run: () => copy(s.value.resume!) }] : []),
-  ...(s.value.state !== "working" ? [{ label: "Remove session", danger: true, run: () => removeSessions([s.value]) }] : []),
+const menu = computed<MenuItem[]>(() => [
+  ...(goal.value ? [{ label: "Open goal", icon: ACTION_ICON.goal, run: () => open("goal", goal.value!) }] : []),
+  ...(s.value.resume ? [{ label: "Copy resume command", icon: ACTION_ICON.copy, run: () => void copy(s.value.resume!) }] : []),
+  ...(waiting.value ? [{ label: "Delete session", icon: ACTION_ICON.remove, danger: true, run: () => void removeSessions([s.value.id]) }] : []),
 ])
 </script>
 
 <template>
-  <article class="group/row relative flex flex-col gap-3 overflow-hidden text-sm transition-opacity"
-    :class="[desk ? ['border-t px-5 py-5 first:border-t-0', waiting ? 'bg-state-cleanup/5 hover:bg-state-cleanup/10' : 'hover:bg-muted/40']
-      : ['rounded-lg border bg-card p-4 hover:bg-muted/40', !waiting && 'border-state-active-foreground/30'],
-      selected && 'bg-muted ring-2 ring-ring/40', busy && 'opacity-60']" :aria-busy="busy || undefined">
+  <article class="group/row relative flex flex-col gap-3 overflow-hidden border-t px-5 py-5 text-sm transition-opacity first:border-t-0"
+    :class="[waiting ? 'bg-state-cleanup/5 hover:bg-state-cleanup/10' : 'hover:bg-muted/40', busy && 'opacity-60']" :aria-busy="busy || undefined">
     <span v-if="flashN" :key="flashN" class="changed-flash pointer-events-none absolute inset-0" aria-hidden="true" />
     <span v-if="!waiting" class="working-edge" aria-hidden="true" />
 
-    <div v-if="!desk" class="flex min-h-7 items-center justify-between gap-3 text-xs text-muted-foreground">
-      <span class="relative z-10 min-w-0 truncate">
-        <ProjectLink v-if="s.project" :slug="s.project" />
-        <RefBadge v-else size="sm">{{ s.cwd }}</RefBadge>
-      </span>
-      <div class="relative z-10 -my-1 -mr-1.5 shrink-0 opacity-0 transition-opacity group-hover/row:opacity-100 group-focus-within/row:opacity-100 has-[[data-state=open]]:opacity-100 pointer-coarse:opacity-100">
-        <RowMenu :label="`More actions for session ${s.id.slice(0, 8)}`" :items="menu" />
+    <div class="absolute top-3.5 right-3 z-10 flex items-center">
+      <div v-if="menu.length" class="opacity-0 transition-opacity group-hover/row:opacity-100 group-focus-within/row:opacity-100 has-[[data-state=open]]:opacity-100 pointer-coarse:opacity-100">
+        <RowMenu :label="`More actions for ${s.title}`" :items="menu" />
       </div>
-    </div>
-    <div v-else class="absolute top-3.5 right-3 z-10 opacity-0 transition-opacity group-hover/row:opacity-100 group-focus-within/row:opacity-100 has-[[data-state=open]]:opacity-100 pointer-coarse:opacity-100">
-      <RowMenu :label="`More actions for session ${s.id.slice(0, 8)}`" :items="menu" />
+      <ArchiveButton :id="s.id" :title="s.title" :archived="s.archived" />
     </div>
 
-    <div class="flex items-start gap-2.5" :class="desk && 'pr-8'">
+    <div class="flex items-start gap-2.5 pr-16">
       <IconTip v-if="waiting" :icon="Bell" label="Needs you" icon-class="size-4 text-state-cleanup-foreground" class="relative z-10 mt-0.5 shrink-0" />
-      <IconTip v-else-if="desk" :icon="WorkingRing" label="Working" icon-class="size-4" class="relative z-10 mt-0.5 shrink-0" />
-      <RouterLink :to="itemTo('session', s.id)" data-row-open
-        :class="desk ? 'text-base' : 'text-[17px]'" class="line-clamp-3 leading-snug font-semibold outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring"
-        :aria-current="selected ? 'true' : undefined">
-        {{ waiting ? needs ?? title : title }}
+      <IconTip v-else :icon="WorkingRing" label="Working" icon-class="size-4" class="relative z-10 mt-0.5 shrink-0" />
+      <RouterLink :to="sessionTo(s.id)" data-row-open
+        class="line-clamp-3 text-base leading-snug font-semibold outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring">
+        {{ waiting ? needs ?? s.title : s.title }}
       </RouterLink>
     </div>
 
-    <p v-if="waiting && needs" class="line-clamp-2 pl-6.5 leading-relaxed text-muted-foreground">{{ title }}</p>
-    <p v-else-if="!waiting && prompt" class="flex items-start gap-2 leading-relaxed text-muted-foreground" :class="desk && 'pl-6.5'">
+    <p v-if="waiting && needs" class="line-clamp-2 pl-6.5 leading-relaxed text-muted-foreground">{{ s.title }}</p>
+    <p v-else-if="!waiting && prompt" class="flex items-start gap-2 pl-6.5 leading-relaxed text-muted-foreground">
       <IconTip :icon="MessageSquare" label="Your last message" icon-class="size-3.5" class="relative z-10 mt-1 shrink-0" />
       <span class="line-clamp-2">{{ prompt }}</span>
     </p>
 
     <!-- When the ask came (waiting), or how long the current turn has run (working). -->
-    <div class="mt-auto flex min-w-0 items-center gap-3 text-xs text-muted-foreground" :class="(waiting || desk) && 'pl-6.5'">
-      <IconTip v-if="waiting" :icon="Hourglass" :label="`Waiting for ${since(s.last_activity)}`" icon-class="size-3.5 text-state-cleanup-foreground"
-        class="relative z-10 shrink-0 whitespace-nowrap">{{ ago(s.last_activity) }}</IconTip>
-      <IconTip v-else-if="s.turn_started" :icon="WorkingRing" :label="`This turn has run for ${since(s.turn_started)}`" icon-class="size-3.5"
-        class="relative z-10 shrink-0 font-medium whitespace-nowrap tabular-nums text-state-active-foreground">{{ elapsed(s.turn_started, clock) }}</IconTip>
+    <div class="mt-auto flex min-w-0 items-center gap-3 pl-6.5 text-xs text-muted-foreground">
+      <IconTip v-if="waiting" :icon="Hourglass" :label="`Waiting for ${since(s.last_at)}`" icon-class="size-3.5 text-state-cleanup-foreground"
+        class="relative z-10 shrink-0 whitespace-nowrap">{{ ago(s.last_at) }}</IconTip>
+      <IconTip v-else-if="row?.turn_started" :icon="WorkingRing" :label="`This turn has run for ${since(row.turn_started)}`" icon-class="size-3.5"
+        class="relative z-10 shrink-0 font-medium whitespace-nowrap tabular-nums text-state-active-foreground">{{ elapsed(row.turn_started, clock) }}</IconTip>
       <!-- Records from before the hook kept turn_started: the last update instead. -->
-      <IconTip v-else :icon="WorkingRing" :label="`Working, last update ${ago(s.last_activity)}`" icon-class="size-3.5"
-        class="relative z-10 shrink-0 font-medium whitespace-nowrap text-state-active-foreground">{{ ago(s.last_activity) }}</IconTip>
-      <RefBadge v-if="goal" size="sm" class="relative z-10 min-w-0" :to="itemTo('goal', goal.id)">{{ goal.goal }}</RefBadge>
-      <RefBadge v-else-if="s.worktree_id" size="sm" class="relative z-10 min-w-0" :to="itemTo('worktree', s.worktree_id)">{{ s.worktree_id.split("/").slice(1).join("/") }}</RefBadge>
+      <IconTip v-else :icon="WorkingRing" :label="`Working, last update ${ago(s.last_at)}`" icon-class="size-3.5"
+        class="relative z-10 shrink-0 font-medium whitespace-nowrap text-state-active-foreground">{{ ago(s.last_at) }}</IconTip>
+      <RefBadge v-if="goal" size="sm" class="relative z-10 min-w-0" :to="itemTo('goal', goal)">{{ goal.split("/")[1] }}</RefBadge>
+      <RefBadge v-else-if="worktree" size="sm" class="relative z-10 min-w-0" :to="itemTo('worktree', worktree)">{{ worktree.split("/").slice(1).join("/") }}</RefBadge>
+      <RefBadge v-else-if="!s.project && row" size="sm" class="relative z-10 min-w-0">{{ row.cwd }}</RefBadge>
     </div>
   </article>
 </template>

@@ -1,9 +1,9 @@
 <script setup lang="ts">
-// One worktree of a chat as a folder tree, in the Files tab. The top row is
+// One worktree of a session as a folder tree, in the Files tab. The top row is
 // the worktree (its name, and its changed files); under it, its folders and
 // files as git lists them (server listDir: tracked files, and new ones that
 // .gitignore does not exclude). Folders load when they open.
-// The folders that hold files the chat's agents read or edited open by
+// The folders that hold files the session's agents read or edited open by
 // themselves, at the start and when a later turn touches a new file; those
 // files show the read or edit icon. A folder you close stays closed until a
 // turn touches a new file in it.
@@ -14,16 +14,16 @@ import { ChevronRight, Eye, FilePen, Folder, FolderOpen, GitBranch } from "@luci
 import IconTip from "../IconTip.vue"
 import FileRow from "./FileRow.vue"
 import { agentLabel } from "@/lib/chat"
-import { listChatDir } from "@/lib/chats"
+import { listSessionDir } from "@/lib/session-api"
 import { plural } from "@/lib/format"
-import type { ChatFiles, DirEntry } from "@/lib/types"
+import type { SessionFiles, DirEntry } from "@/lib/types"
 
-type Recent = ChatFiles["recent"][number]
+type Recent = SessionFiles["recent"][number]
 const props = defineProps<{
   chat: string
   project: string
-  worktree: ChatFiles["worktrees"][number]
-  /** The chat's recent files, all worktrees: the tree takes its own. */
+  worktree: SessionFiles["worktrees"][number]
+  /** The session's recent files, all worktrees: the tree takes its own. */
   recent: Recent[]
   active: string | null
   /** Open the worktree at the start even with no recent file in it. */
@@ -52,7 +52,7 @@ async function load(dir: string) {
   if (!listings.value.has(dir)) listings.value = new Map(listings.value).set(dir, null)
   let next: Listing
   try {
-    next = await listChatDir(props.chat, props.worktree.path, dir)
+    next = await listSessionDir(props.chat, props.worktree.path, dir)
   } catch (e) {
     next = { error: (e as Error).message }
   }

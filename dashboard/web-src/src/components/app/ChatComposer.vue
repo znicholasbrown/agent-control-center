@@ -1,19 +1,19 @@
 <script setup lang="ts">
-// The message box of a chat, after the AI Elements Prompt Input pattern: the
+// The message box of a session, after the AI Elements Prompt Input pattern: the
 // attachments, the text, then a row with Attach, the harness and model menu
 // (ModelPicker), and one solid button. The harness and model are by default
-// the ones of the chat's last sent message (lastSent), until you pick others in
+// the ones of the session's last sent message (lastSent), until you pick others in
 // this box; the model applies to the turn it is sent with. Enter sends; Shift+Enter
 // (or Enter while an input method composes) adds a line.
 //
-// Attachments: paste files, drop them on the box (or on the chat page, which
+// Attachments: paste files, drop them on the box (or on the session page, which
 // calls attach()), or use Attach. Attach uploads files from this computer
-// and, in a chat, adds files of the project (FileSearch). A file from the
+// and, in a session, adds files of the project (FileSearch). A file from the
 // panel's lists can be dragged in too. Each attachment goes into the text at
 // the cursor as "[Image #n]" (an image) or "[File #n]" (any other file); the
 // server names their files at the end of the message, and the agent opens
 // them with its own tools. An upload is stored on this machine at once
-// (lib/chats.ts uploadAttachment). Removing a preview removes its references
+// (lib/session-api.ts uploadAttachment). Removing a preview removes its references
 // from the text, and deleting every reference removes the preview. Hovering
 // a preview marks its references in the text.
 //
@@ -21,10 +21,10 @@
 // message (it runs as that session's next turn), and with an empty box it
 // stops the turn (`stop`).
 // The draft (text, attachments, harness, model) is kept in this browser
-// under draftKey, so a reload or a visit to another chat does not lose it.
+// under draftKey, so a reload or a visit to another session does not lose it.
 // Only a send that the server took clears it. restore() puts the text of
 // queued messages back after a Stop.
-// The New chat screen uses the same box: slot "chips" goes above the text,
+// The New session screen uses the same box: slot "chips" goes above the text,
 // slot "start" at the start of the row.
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue"
 import { ArrowUp, FolderSearch, ListPlus, LoaderCircle, Paperclip, Square, Upload, X } from "@lucide/vue"
@@ -36,26 +36,26 @@ import FileIcon from "./files/FileIcon.vue"
 import FileSearch from "./files/FileSearch.vue"
 import ModelPicker from "./ModelPicker.vue"
 import { AGENTS, agentLabel, attachmentRefs, dropRef, insertRef, modelSuggestions, projectPathOf, refSpans, splitAttachments, lastSent, goalChat, type SessionLog } from "@/lib/chat"
-import { imageUrl, uploadAttachment, type Attachments } from "@/lib/chats"
+import { imageUrl, uploadAttachment, type Attachments } from "@/lib/session-api"
 import { readDraft, writeDraft } from "@/lib/drafts"
 import { noteModels, recentModels } from "@/lib/recent-models"
 import { fileName, folderOf, locate } from "@/lib/files"
 
 const props = withDefaults(defineProps<{
-  /** The chat's sessions: they set the default harness and the models used in the chat. */
+  /** The session's sessions: they set the default harness and the models used in the session. */
   sessions?: SessionLog[]
   /** Harnesses that run a turn now. */
   runningAgents?: string[]
   send: (b: { agent: string; model?: string; message: string } & Attachments) => Promise<void>
   /** Stops the harness's running turn. Without it, the button never stops. */
   stop?: (agent: string) => Promise<void>
-  /** The chat and its project, for adding project files. The New chat screen has neither. */
+  /** The session and its project, for adding project files. The New session screen has neither. */
   chat?: string
   project?: string
   submitLabel?: string
   disabled?: boolean
   autofocus?: boolean
-  /** Where the draft is kept in this browser: the chat id, or "new" for the New chat screen. */
+  /** Where the draft is kept in this browser: the session id, or "new" for the New session screen. */
   draftKey: string
 }>(), { sessions: () => [], runningAgents: () => [], submitLabel: "Send", disabled: false, autofocus: false })
 /** The error line under the box: a failed send, or one the page sets. */
@@ -78,7 +78,7 @@ const model = computed({
   set: (m: string) => { pickedModel.value = m },
 })
 const used = computed(() => Object.fromEntries(AGENTS.map((a) => [a, modelSuggestions(props.sessions, a)])))
-// The models this chat's turns ran with go into the picker's Recent group (lib/recent-models.ts).
+// The models this session's turns ran with go into the picker's Recent group (lib/recent-models.ts).
 watch(() => props.sessions, (s) => {
   noteModels(goalChat(s).flatMap((t) => (t.model ? [{ agent: t.harness, model: t.model, at: t.at }] : [])))
 }, { immediate: true })
@@ -266,7 +266,7 @@ function onDrop(e: DragEvent) {
   dragging.value = false
   if (!e.dataTransfer || !canTake(e.dataTransfer)) return
   e.preventDefault()
-  // The chat page also listens for drops (to end its overlay): it skips this one.
+  // The session page also listens for drops (to end its overlay): it skips this one.
   ;(e as DragEvent & { accTaken?: boolean }).accTaken = true
   attach(e.dataTransfer)
 }

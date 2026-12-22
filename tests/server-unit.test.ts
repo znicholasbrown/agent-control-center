@@ -1922,6 +1922,18 @@ function terminalCenter(rec: Record<string, unknown> = {}): { root: string; c: C
   return { root, c, record, list: async () => c.chats(await c.sessions([], [])) };
 }
 
+test("a harness session whose id is not a UUID reads as a chat with an empty log", () => {
+  const { root, record } = terminalCenter();
+  try {
+    record({ session_id: "ses_1" }, "ses_1");
+    const found = loadChat(root, "ses_1")!;
+    assert.equal(found.views[0].id, "ses_1");
+    assert.deepEqual(readItems(root, "ses_1"), []);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("a terminal session is in the chat list without a stored chat, and keeps its id when it is stored", async () => {
   const { root, list } = terminalCenter();
   try {
@@ -1936,7 +1948,7 @@ test("a terminal session is in the chat list without a stored chat, and keeps it
     assert.equal(listDispatches(root).length, 1, "stored once");
     const [s, ...more] = await list();
     assert.equal(more.length, 0, "one row, not two");
-    assert.deepEqual([s.id, s.title, s.state, s.goals], [d.id, d.title, d.state, d.goals]);
+    assert.deepEqual([s.id, s.title, s.state, s.goals, s.last_at], [d.id, d.title, d.state, d.goals, d.last_at], "storing it is not activity");
     assert.equal(loadChat(root, "../x"), null);
     assert.equal(storeChat(root, "nope"), null);
   } finally {

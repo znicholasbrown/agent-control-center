@@ -1,31 +1,19 @@
 // The goal list in the sidebar (components/app/GoalList.vue): which goals it
 // shows, the glyph each goal shows, and its time. Pure, with type-only
 // imports, so the unit tests run it in Node (tests/web-chat.test.ts).
-import type { Glyph } from "./chat-state"
+import type { Glyph } from "./session-state"
 import type { Token } from "./query"
-import type { Goal, Session } from "./types"
+import type { Goal, HarnessSession } from "./types"
 
-/** Most urgent first. A goal shows the first of these that any of its chats or sessions has. */
+/** Most urgent first. A goal shows the first of these that any of its sessions has. */
 export const GLYPH_ORDER: Glyph[] = ["needs-you", "lost", "working", "terminal", "unread", "idle", "archived"]
 
 export function goalGlyph(glyphs: Glyph[]): Glyph {
   return GLYPH_ORDER.find((g) => glyphs.includes(g)) ?? "idle"
 }
 
-/**
- * The glyph of a goal's session that no chat shows: a terminal session, or a
- * dispatch from before chats. Null for an ended session and for a chat's own
- * session (the chat's glyph stands for it).
- */
-export function sessionGlyph(s: Pick<Session, "state" | "mode" | "dispatch">): Glyph | null {
-  if (s.state === "ended" || s.dispatch?.chat_id) return null
-  if (s.state === "needs-you" || s.state === "lost") return s.state
-  if (s.mode === "interactive") return "terminal"
-  return s.state === "waiting" ? "unread" : s.state   // as SESSION_GLYPH in chat-state.ts
-}
-
 /** A session whose request goes on the goal row's second line: a permission prompt, or a terminal waiting for you. */
-export const asksOnRow = (s: Pick<Session, "state" | "mode">) =>
+export const asksOnRow = (s: Pick<HarnessSession, "state" | "mode">) =>
   s.state === "needs-you" || (s.mode === "interactive" && s.state === "waiting")
 
 /**
@@ -46,8 +34,8 @@ export function newest(times: (string | null | undefined)[]): string | null {
   return best
 }
 
-/** Each goal id to the chats attached to it, in the order given. */
-export function chatsByGoal<C extends { goals: string[] }>(chats: C[]): Map<string, C[]> {
+/** Each goal id to the sessions attached to it, in the order given. */
+export function sessionsByGoal<C extends { goals: string[] }>(chats: C[]): Map<string, C[]> {
   const m = new Map<string, C[]>()
   for (const c of chats) for (const g of c.goals) m.set(g, [...(m.get(g) ?? []), c])
   return m

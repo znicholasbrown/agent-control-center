@@ -11,12 +11,13 @@ import BusyButton from "./BusyButton.vue"
 import AppLink from "./AppLink.vue"
 import ExtLink from "./ExtLink.vue"
 import PrState from "./PrState.vue"
-import StateDot from "./StateDot.vue"
+import StateGlyph from "./StateGlyph.vue"
 import WorkTrack from "./WorkTrack.vue"
-import { SESSION, ago, localState, lowerFirst, plural, safeUrl } from "@/lib/format"
+import { glyphOf } from "@/lib/last-seen"
+import { ago, localState, lowerFirst, plural, safeUrl } from "@/lib/format"
 import { isPending } from "@/lib/feedback"
-import { sessions } from "@/lib/store"
-import { itemTo } from "@/lib/ui"
+import { harnessSessions, sessions } from "@/lib/store"
+import { itemTo, sessionTo } from "@/lib/ui"
 import { branchUrl, commitUrl, compareUrl, worktreeRepo } from "@/lib/links"
 import { copy, removeWorktrees } from "@/lib/actions"
 import { ACTION_ICON } from "@/lib/icons"
@@ -33,7 +34,11 @@ const props = defineProps<{
 }>()
 const w = computed(() => props.worktree)
 const repo = computed(() => worktreeRepo(w.value))
-const inWorktree = computed(() => (props.showSessions ? sessions.value.filter((s) => s.worktree_id === w.value.id) : []))
+const inWorktree = computed(() => {
+  if (!props.showSessions) return []
+  const ids = new Set(harnessSessions.value.filter((r) => r.worktree_id === w.value.id).map((r) => r.chat_id))
+  return sessions.value.filter((s) => ids.has(s.id) && !s.archived)
+})
 </script>
 
 <template>
@@ -71,8 +76,8 @@ const inWorktree = computed(() => (props.showSessions ? sessions.value.filter((s
       <template v-if="inWorktree.length">
         <dt>Sessions</dt>
         <dd class="flex flex-col gap-1">
-          <AppLink v-for="s in inWorktree" :key="s.id" :to="itemTo('session', s.id)" class="w-fit">
-            <StateDot :mark="SESSION[s.state].mark" :label="`${SESSION[s.state].label}, ${ago(s.last_activity)}`" />
+          <AppLink v-for="s in inWorktree" :key="s.id" :to="sessionTo(s.id)" class="inline-flex w-fit max-w-full items-center gap-2">
+            <StateGlyph :glyph="glyphOf(s)" :focusable="false" /><span class="truncate">{{ s.title }}</span><span class="shrink-0 text-xs text-muted-foreground">{{ ago(s.last_at) }}</span>
           </AppLink>
         </dd>
       </template>

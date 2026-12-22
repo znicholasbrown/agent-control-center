@@ -2,7 +2,7 @@
 // New goal: the form asks for a project, a name, a file name, an optional description,
 // and an optional ticket. The server runs bin/goal-new and pushes the docs
 // (dashboard/server/new-goal.ts); the steps show here while they run, as in
-// New project. Opened from a chat's Attach goal list (lib/ui.ts openNewGoal),
+// New project. Opened from a session's Attach goal list (lib/ui.ts openNewGoal),
 // the project is fixed and the new goal is attached when it exists.
 import { computed, reactive, ref, watch } from "vue"
 import { useRouter } from "vue-router"
@@ -67,7 +67,7 @@ async function create() {
     phase.value = "done"
     await fetchState()
     if (onCreated) {
-      // From a chat: attach the goal and close; the chat shows it.
+      // From a session: attach the goal and close; the session shows it.
       newGoal.open = false
       onCreated(r.id)
       toast.success(`Created ${name}.`)

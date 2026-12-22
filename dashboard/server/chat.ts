@@ -158,12 +158,13 @@ export function storeChat(root: string, id: string): ChatMeta | null {
   return withGuard(base, "the chat store", () => {
     const again = have();
     if (again) return again;
-    const at = stamp();
+    // The record's own times: storing a session is not activity in it.
+    const at = r.started_at ?? r.last_activity ?? stamp();
     const project = recordProject(root, r);
     const chat = newChat(root, project, recordTitle(r), at, recordEvents(root, r, project, at), "auto", id);
     createDispatch(root, {
       dispatch_id: crypto.randomUUID(), agent: r.agent, model: null, chat_id: id, cwd: r.cwd,
-      session_id: r.session_id, created_at: at, adopted_at: at,
+      session_id: r.session_id, created_at: r.last_activity ?? at, adopted_at: stamp(),
       ...(r.transcript_path ? { transcript_path: r.transcript_path } : {}),
     });
     return chat;
