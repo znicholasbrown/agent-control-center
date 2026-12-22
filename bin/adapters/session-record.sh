@@ -176,5 +176,9 @@ if [ "$event" = "start" ]; then
     | while IFS= read -r f; do
         [ -e "$dir/$(basename "$f")" ] || rm -f "$f"
       done
+  # Subagent result texts go with their index.
+  for d in "$CC_ROOT/.state/session-index"/*.subagents; do
+    [ -d "$d" ] && [ ! -e "${d%.subagents}.json" ] && rm -rf "$d"
+  done
 fi
 exit 0

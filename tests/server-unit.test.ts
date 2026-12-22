@@ -27,7 +27,7 @@ import { readSessionRecord } from "../dashboard/server/session-record.ts";
 import { migrateStateDirs } from "../dashboard/server/state-dirs.ts";
 import { sessionNote } from "../dashboard/server/session-note.ts";
 import { shellWriteTargets } from "../dashboard/server/shell-writes.ts";
-import { readIndex, refreshIndex } from "../dashboard/server/transcript-index.ts";
+import { readIndex, readSubagent, refreshIndex } from "../dashboard/server/transcript-index.ts";
 import { parseTranscript, withTerminalTurns } from "../dashboard/server/chat-transcript.ts";
 import { chatTerminal, takeOver } from "../dashboard/server/terminal.ts";
 import {
@@ -2248,5 +2248,115 @@ describe("transcript index", () => {
     const idx = refreshIndex(root, "s-1", [copy(root)]);
     assert.deepEqual(readIndex(root, "s-1"), idx);
     assert.ok(fs.existsSync(path.join(root, ".state", "session-index", "s-1.json")));
+  }));
+});
+
+describe("subagent records", () => {
+  const MAIN = path.join(ROOT, "tests/fixtures/transcripts/claude-subagents.jsonl");
+  const SUB = path.join(ROOT, "tests/fixtures/transcripts/claude-subagents/subagents/agent-abg1.jsonl");
+  // The session's transcript and its subagent transcript; `lines` keeps only the first lines of the transcript.
+  const copy = (root: string, lines?: number) => {
+    const f = path.join(root, "proj", "sess.jsonl");
+    const sub = path.join(root, "proj", "sess", "subagents", "agent-abg1.jsonl");
+    fs.mkdirSync(path.dirname(sub), { recursive: true });
+    const text = fs.readFileSync(MAIN, "utf8");
+    fs.writeFileSync(f, lines === undefined ? text : text.split("\n").slice(0, lines).join("\n") + "\n");
+    fs.copyFileSync(SUB, sub);
+    return [f, sub];
+  };
+  const rec = (root: string, id: string) => refreshIndex(root, "s-1", copy(root)).subagents.find((r) => r.id === id);
+
+  it("pairs a foreground subagent", () => withStore((root) => {
+    assert.deepEqual(rec(root, "toolu_fg1"), {
+      id: "toolu_fg1", description: "Search the fake repo", type: "Explore", background: false,
+      started_at: "2026-02-01T10:00:00.000Z", ended_at: "2026-02-01T10:00:30.000Z", state: "done", result_chars: 224,
+    });
+  }));
+
+  it("pairs a background subagent with its later result", () => withStore((root) => {
+    const [f, sub] = copy(root);
+    // The first pass reads only the start and the launch acknowledgement.
+    const ackEnd = fs.readFileSync(f, "utf8").split("\n").slice(0, 4).join("\n").length + 1;
+    let idx = refreshIndex(root, "s-1", [f, sub], { left: ackEnd });
+    let bg = idx.subagents.find((r) => r.id === "toolu_bg1")!;
+    assert.equal(bg.background, true);
+    assert.equal(bg.ended_at, null);
+    assert.equal(bg.result_chars, null);
+    assert.equal(readSubagent(root, "s-1", "toolu_bg1", "working")!.record.state, "running");
+    idx = refreshIndex(root, "s-1", [f, sub]);
+    bg = idx.subagents.find((r) => r.id === "toolu_bg1")!;
+    assert.deepEqual(bg, {
+      id: "toolu_bg1", description: "Build the fake part", type: "general-purpose", background: true,
+      started_at: "2026-02-01T10:01:00.000Z", ended_at: "2026-02-01T10:05:02.000Z", state: "done", result_chars: 23,
+    });
+    assert.deepEqual(readSubagent(root, "s-1", "toolu_bg1", "ended")!.result, "The fake part is built.");
+    // A start in a subagent transcript pairs with its result in the session transcript.
+    const nested = idx.subagents.find((r) => r.id === "toolu_nest1")!;
+    assert.equal(nested.ended_at, "2026-02-01T10:06:00.000Z");
+    // A file read again from the start adds no second record.
+    fs.writeFileSync(f, fs.readFileSync(f, "utf8").split("\n").slice(0, 2).join("\n") + "\n");
+    idx = refreshIndex(root, "s-1", [f, sub]);
+    assert.equal(idx.subagents.find((r) => r.id === "toolu_bg1"), undefined);
+    fs.writeFileSync(f, fs.readFileSync(MAIN, "utf8"));
+    idx = refreshIndex(root, "s-1", [f, sub]);
+    assert.deepEqual(idx.subagents.map((r) => r.id), ["toolu_fg1", "toolu_bg1", "toolu_nest1", "toolu_err1", "toolu_bg2"]);
+  }));
+
+  it("marks an error result failed", () => withStore((root) => {
+    assert.equal(rec(root, "toolu_err1")!.state, "failed");
+    assert.equal(readSubagent(root, "s-1", "toolu_err1", null)!.result, "Agent type 'nope' not found.");
+    assert.equal(rec(root, "toolu_nest1")!.state, "failed");
+  }));
+
+  it("keeps the full result text", () => withStore((root) => {
+    refreshIndex(root, "s-1", copy(root));
+    const got = readSubagent(root, "s-1", "toolu_fg1", "ended")!;
+    assert.equal(got.result, "Summary of the fake search. ".repeat(8));
+    assert.equal(got.result!.length, 224);
+    assert.ok(fs.existsSync(path.join(root, ".state", "session-index", "s-1.subagents", "toolu_fg1.txt")));
+    assert.equal(readSubagent(root, "s-1", "toolu_nope", "ended"), null);
+    assert.equal(readSubagent(root, "s-2", "toolu_fg1", "ended"), null);
+    assert.equal(readSubagent(root, "s-1", "../s-1", "ended"), null);
+  }));
+
+  it("unknown when the session ended with no result", () => withStore((root) => {
+    // Before the notifications: the background subagent has no result yet.
+    refreshIndex(root, "s-1", copy(root, 8));
+    assert.equal(readSubagent(root, "s-1", "toolu_bg1", "waiting")!.record.state, "running");
+    assert.equal(readSubagent(root, "s-1", "toolu_bg1", "ended")!.record.state, "unknown");
+    assert.equal(readSubagent(root, "s-1", "toolu_bg1", null)!.record.state, "unknown");
+    assert.equal(readSubagent(root, "s-1", "toolu_bg1", "ended")!.result, null);
+    // A launch answer in a subagent transcript has no structured fields; it is still not the result.
+    assert.equal(readSubagent(root, "s-1", "toolu_nest1", "working")!.record.state, "running");
+  }));
+
+  it("marks a stopped subagent failed", () => withStore((root) => {
+    // It ended without finishing, so it is failed, not running, even while the session works.
+    refreshIndex(root, "s-1", copy(root));
+    const bg2 = readSubagent(root, "s-1", "toolu_bg2", "working")!;
+    assert.equal(bg2.record.state, "failed");
+    assert.equal(bg2.record.ended_at, "2026-02-01T10:06:30.000Z");
+  }));
+
+  it("keeps a result that names only its agent", () => withStore((root) => {
+    // The notification names only the agent, and it is read before the subagent
+    // transcript that ties the agent to its tool call.
+    const f = path.join(root, "proj", "sess.jsonl");
+    const sub = path.join(root, "proj", "sess", "subagents", "agent-ap1.jsonl");
+    fs.mkdirSync(path.dirname(sub), { recursive: true });
+    fs.writeFileSync(f, JSON.stringify({ type: "queue-operation", operation: "enqueue", timestamp: "2026-02-01T10:09:00.000Z",
+      content: "<task-notification>\n<task-id>ach1</task-id>\n<status>completed</status>\n<result>The child fake is done.</result>\n</task-notification>" }) + "\n");
+    fs.writeFileSync(sub, [
+      JSON.stringify({ type: "assistant", timestamp: "2026-02-01T10:08:00.000Z", message: { role: "assistant",
+        content: [{ type: "tool_use", id: "toolu_ch1", name: "Agent", input: { description: "Child fake", prompt: "x" } }] } }),
+      JSON.stringify({ type: "user", timestamp: "2026-02-01T10:08:01.000Z", message: { role: "user",
+        content: [{ type: "tool_result", tool_use_id: "toolu_ch1", content: [{ type: "text", text: "Async agent launched successfully.\nagentId: ach1" }] }] } }),
+    ].join("\n") + "\n");
+    refreshIndex(root, "s-1", [f, sub]);
+    const got = readSubagent(root, "s-1", "toolu_ch1", "ended")!;
+    assert.equal(got.record.state, "done");
+    assert.equal(got.record.background, true);
+    assert.equal(got.result, "The child fake is done.");
+    assert.ok(fs.existsSync(path.join(root, ".state", "session-index", "s-1.subagents", "agent-ach1.txt")));
   }));
 });
