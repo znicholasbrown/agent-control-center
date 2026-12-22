@@ -16,6 +16,7 @@ import { findSession, logLoader, recordItems, splitAttachments } from "@/lib/cha
 import { stopTurn } from "@/lib/dispatch"
 import { glyphOf } from "@/lib/last-seen"
 import { openFile } from "@/lib/open-files"
+import { newestSummary } from "@/lib/queue"
 import { draftRevs, held, type ReplyPayload } from "@/lib/queue-actions"
 import { fetchSession } from "@/lib/session-api"
 import { goalById, harnessSessions, projectName, projects } from "@/lib/store"
@@ -46,7 +47,7 @@ watch(() => [props.session.last_at, props.session.state, props.session.goals.joi
 
 // The newest summary of the session's harness sessions.
 const summary = computed(() => {
-  const s = [...rows.value].sort((a, b) => (b.last_activity ?? "").localeCompare(a.last_activity ?? "")).find((r) => r.summary)?.summary
+  const s = newestSummary(rows.value)
   return s?.needs_you ?? s?.doing ?? null
 })
 const project = computed(() => {

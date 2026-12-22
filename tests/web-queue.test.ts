@@ -3,8 +3,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { doublePress, keepCurrent, pileOf, snoozeTime } from "../dashboard/web-src/src/lib/queue.ts";
-import type { Session } from "../dashboard/web-src/src/lib/types.ts";
+import { doublePress, keepCurrent, newestSummary, pileOf, snoozeTime } from "../dashboard/web-src/src/lib/queue.ts";
+import type { HarnessSession, Session } from "../dashboard/web-src/src/lib/types.ts";
 
 const s = (o: Partial<Session>): Session => ({ id: "x", project: "p", title: "t", created_at: "2026-12-20T00:00:00Z",
   last_at: "2026-12-20T00:00:00Z", state: "waiting", goals: [], agents: ["claude"], auto_title: null, title_source: "auto",
@@ -21,6 +21,16 @@ test("pileOf keeps waiting app sessions, questions first, oldest first", () => {
     s({ id: "n", state: "needs-you", last_at: "2026-12-19T00:00:00Z" }),
   ];
   assert.deepEqual(pileOf(list, (x) => x.id === "q", NOW).map((x) => x.id), ["q", "n", "b", "y", "a"]);
+});
+
+test("newestSummary reads the newest row that has a summary", () => {
+  const row = (last_activity: string, asks: boolean | null) => ({ last_activity,
+    summary: asks === null ? null : { doing: null, needs_you: null, asks, at: null, error: null } }) as HarnessSession;
+  const old = row("2026-12-20T00:00:00Z", true), newer = row("2026-12-21T00:00:00Z", false);
+  assert.equal(newestSummary([old, newer])!.asks, false);
+  assert.equal(newestSummary([newer, old])!.asks, false);
+  assert.equal(newestSummary([old, row("2026-12-22T00:00:00Z", null)])!.asks, true);
+  assert.equal(newestSummary([]), null);
 });
 
 test("snoozeTime", () => {

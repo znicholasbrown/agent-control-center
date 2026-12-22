@@ -19,7 +19,7 @@ import { readDraft, writeDraft } from "@/lib/drafts"
 import { ago } from "@/lib/format"
 import { overlayOpen } from "@/lib/keyboard"
 import { glyphOf } from "@/lib/last-seen"
-import { doublePress, keepCurrent, setAside, snoozeTime, type SnoozeRule } from "@/lib/queue"
+import { DOUBLE_PRESS_MS, doublePress, keepCurrent, setAside, snoozeTime, type SnoozeRule } from "@/lib/queue"
 import { currentId, front, held, holdReply, remember, undoLast, waitingPile, type ReplyPayload } from "@/lib/queue-actions"
 import { newSession, snoozeSessions, type Attachments } from "@/lib/session-api"
 import { archive, sessionWrite, unarchive } from "@/lib/session-tabs"
@@ -185,11 +185,15 @@ function focusEnd(e: Event) {
 // ---- keys ------------------------------------------------------------------
 const card = ref<InstanceType<typeof QueueCard> | null>(null)
 const press = doublePress()
+/** When the keyboard Up opened the follow-up form; a second Up within the window takes its goal off. */
+let upOpened: number | null = null
 const typing = (t: EventTarget | null) => {
   const el = t as HTMLElement | null
   return !!el && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName))
 }
 function onKey(e: KeyboardEvent) {
+  const opened = upOpened
+  upOpened = null
   if (e.key === "Escape") {
     // Open menus and dialogs close themselves; else Esc leaves the reply box.
     if (!overlayOpen() && typing(e.target)) (e.target as HTMLElement).blur()
@@ -211,17 +215,26 @@ function onKey(e: KeyboardEvent) {
   }
   if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key) || e.repeat) return
   if (e.shiftKey && e.key !== "ArrowLeft") return
+  // The only arrow that acts in a text field: the second Up of the double press that opened the form.
+  if (e.key === "ArrowUp" && followUp.value && opened !== null && e.timeStamp - opened <= DOUBLE_PRESS_MS) {
+    e.preventDefault()
+    followGoals.value = []
+    return
+  }
+  if (typing(e.target)) return
   const second = press(e.shiftKey ? `Shift+${e.key}` : e.key, e.timeStamp) === 2
-  // The second press of Up or Down acts although the first one opened a dialog.
+  // The second Down acts although the first one opened a dialog.
   if (second && e.key === "ArrowDown" && askingArchive) { e.preventDefault(); confirmArchive(); return }
-  if (second && e.key === "ArrowUp" && followUp.value) { e.preventDefault(); followGoals.value = []; return }
-  if (typing(e.target) || overlayOpen() || e.defaultPrevented) return
+  if (overlayOpen() || e.defaultPrevented) return
   e.preventDefault()
   if (e.shiftKey) { if (current.value) snoozeOpen.value = true }
   else if (e.key === "ArrowLeft") step(-1)
   else if (e.key === "ArrowRight") step(1)
   else if (e.key === "ArrowDown") void askArchive()
-  else openFollowUp(true)
+  else {
+    openFollowUp(true)
+    upOpened = e.timeStamp
+  }
 }
 onMounted(() => window.addEventListener("keydown", onKey))
 onBeforeUnmount(() => window.removeEventListener("keydown", onKey))
@@ -306,20 +319,8 @@ const bottomActions = computed<KeyAction[]>(() => [
 </template>
 
 <style>
-/* Tooltips on this page use the light theme. They render outside the page's element. */
-:root:has([data-queue-page]) [data-slot="tooltip-content"] {
-  background: var(--popover);
-  color: var(--popover-foreground);
-  border: 1px solid var(--border);
-  box-shadow: 0 4px 12px rgb(0 0 0 / 0.08);
-}
-:root:has([data-queue-page]) [data-slot="tooltip-content"] .fill-foreground { display: none !important; }  /* reka sets display inline */
 /* The page never scrolls, so it keeps no scrollbar gutter: the card gets the full width. */
 :root:has([data-queue-page]) { scrollbar-gutter: auto; }
-:root:has([data-queue-page]) [data-slot="tooltip-content"] [data-slot="kbd"] {
-  background: var(--muted);
-  color: var(--muted-foreground);
-}
 
 .queue-left-enter-active, .queue-left-leave-active,
 .queue-right-enter-active, .queue-right-leave-active,

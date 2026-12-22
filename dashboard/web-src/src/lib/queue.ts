@@ -2,7 +2,7 @@
 // snooze ends, and the double press. Pure, with type imports only, so the unit
 // tests run it in node without the Vue toolchain.
 
-import type { Session } from "./types.ts"
+import type { HarnessSession, Session } from "./types.ts"
 
 export type SnoozeRule = "1h" | "3h" | "1d" | "mon10" | { at: string }
 
@@ -43,6 +43,10 @@ export function snoozeTime(rule: SnoozeRule, now: Date): Date | null {
 export const setAside = (s: Session, nowMs: number): boolean =>
   s.archived || (s.snoozed_until !== null && Date.parse(s.snoozed_until) > nowMs)
 
+/** The newest summary among one session's harness rows: the card shows it, and the pile order reads it. */
+export const newestSummary = (rows: HarnessSession[]) =>
+  [...rows].sort((a, b) => (b.last_activity ?? "").localeCompare(a.last_activity ?? "")).find((r) => r.summary)?.summary ?? null
+
 /** The sessions that wait for your reply: questions first, then the longest wait. */
 export function pileOf(sessions: Session[], asks: (s: Session) => boolean, nowMs: number): Session[] {
   return sessions
@@ -58,8 +62,11 @@ export function keepCurrent(pile: Session[], currentId: string | null): number {
   return Math.max(0, pile.findIndex((s) => s.id === currentId))
 }
 
+/** The window of a double press. */
+export const DOUBLE_PRESS_MS = 400
+
 /** Says whether a key press is the second of the same key within the window. A third press starts over. */
-export function doublePress(windowMs = 400): (key: string, atMs: number) => 1 | 2 {
+export function doublePress(windowMs = DOUBLE_PRESS_MS): (key: string, atMs: number) => 1 | 2 {
   let last: { key: string; at: number } | null = null
   return (key, atMs) => {
     const second = last !== null && last.key === key && atMs - last.at <= windowMs

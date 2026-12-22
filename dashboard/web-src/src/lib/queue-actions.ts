@@ -7,14 +7,19 @@ import { SendHorizontal } from "@lucide/vue"
 import { stopTurn } from "./dispatch"
 import { readDraft, writeDraft } from "./drafts"
 import { fileName } from "./files"
-import { HOLD_MS, UNDO_MS, pileOf } from "./queue"
+import { HOLD_MS, UNDO_MS, newestSummary, pileOf } from "./queue"
 import { fetchSession, sendToSession, type Attachments } from "./session-api"
 import { fetchState, harnessSessions, now, sessions } from "./store"
 import { router, ui, viewTo } from "./ui"
+import type { HarnessSession } from "./types"
 
 export type ReplyPayload = { agent: string; model?: string; message: string } & Attachments
 
-const asking = computed(() => new Set(harnessSessions.value.filter((s) => s.summary?.asks).map((s) => s.chat_id)))
+const asking = computed(() => {
+  const rows = new Map<string, HarnessSession[]>()
+  for (const r of harnessSessions.value) rows.set(r.chat_id, [...(rows.get(r.chat_id) ?? []), r])
+  return new Set([...rows].filter(([, r]) => newestSummary(r)?.asks).map(([id]) => id))
+})
 /** The sessions that wait for you, in Queue order. The Queue page and the rail's count both use it. */
 export const waitingPile = computed(() => pileOf(sessions.value, (s) => asking.value.has(s.id), now.value))
 
@@ -141,7 +146,8 @@ export function holdReply(id: string, title: string, b: ReplyPayload) {
         close()
         toast.error(e.message)
         setHeld(id, null)
-        if (!undone) putBack(id, b)
+        // Also after an undo during the send: that undo stops here, so the text comes back only from this.
+        putBack(id, b)
         return false
       },
     )

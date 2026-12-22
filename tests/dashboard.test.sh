@@ -275,6 +275,16 @@ code="$(post "$TOKEN" /api/session/archive '{"ids":["'"$CID"'"]}')"
 check "chat archive: no archived is 400" "$code" 400
 check "chat archive: no ids is 400" "$(post "$TOKEN" /api/session/archive '{"ids":[],"archived":true}')" 400
 check "chat archive: an id that starts with - is 400" "$(post "$TOKEN" /api/session/archive '{"ids":["--x"],"archived":true}')" 400
+until="$(node -e 'console.log(new Date(Date.now() + 3600e3).toISOString())')"
+code="$(post "$TOKEN" /api/session/snooze '{"ids":["'"$CID"'"],"until":"'"$until"'"}')"
+check "chat snooze answers 200" "$code" 200
+check "chat snooze args"           "$(tail -1 "$C/acc.args")" "session snooze --until $until $CID"
+code="$(post "$TOKEN" /api/session/snooze '{"ids":["'"$CID"'"],"until":null}')"
+check "chat unsnooze answers 200" "$code" 200
+check "chat unsnooze args"         "$(tail -1 "$C/acc.args")" "session unsnooze $CID"
+check "chat snooze: a past time is 400" "$(post "$TOKEN" /api/session/snooze '{"ids":["'"$CID"'"],"until":"2020-01-01T00:00:00Z"}')" 400
+check "chat snooze: an unreadable time is 400" "$(post "$TOKEN" /api/session/snooze '{"ids":["'"$CID"'"],"until":"junk"}')" 400
+check "chat snooze: a refused time runs nothing" "$(tail -1 "$C/acc.args")" "session unsnooze $CID"
 code="$(post "$TOKEN" /api/session/delete '{"id":"dddddddd-0000-0000-0000-0000000000aa"}')"
 check "chat delete answers 200" "$code" 200
 check "chat delete args"           "$(tail -1 "$C/acc.args")" "session rm dddddddd-0000-0000-0000-0000000000aa"
