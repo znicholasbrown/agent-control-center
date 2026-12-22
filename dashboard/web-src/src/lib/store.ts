@@ -10,10 +10,15 @@ import type { ChatSummary, CheckResult, Project, Repo, Session, Snapshot, Goal, 
 // "Updated …" time comes from the state, so it shows the cached copy's age.
 // While a restarted server is still on its first scan (loading), the cached
 // copy stays. The state is about 1 MB; a copy that does not fit is skipped.
-const CACHE_KEY = "acc.snapshot.v1"
+// Change the key's version when the state's shape changes: the page draws the
+// cached copy before the fresh state arrives, so a copy in the old shape can
+// crash it. The old copies are removed so they do not use up the quota.
+const CACHE_KEY = "acc.snapshot.v2"
+const OLD_CACHE_KEYS = ["acc.snapshot.v1"]   // v1: chats had tasks, not goals
 let lastKey = ""
 function readCache(): Snapshot | null {
   try {
+    for (const k of OLD_CACHE_KEYS) localStorage.removeItem(k)
     const raw = localStorage.getItem(CACHE_KEY)
     const j = raw ? (JSON.parse(raw) as Snapshot) : null
     return j && !j.loading ? j : null
