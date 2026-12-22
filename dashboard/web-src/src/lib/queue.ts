@@ -39,11 +39,14 @@ export function snoozeTime(rule: SnoozeRule, now: Date): Date | null {
   return ahead > 0 && ahead <= 366 * DAY ? at : null
 }
 
+/** True when you archived the session, or its snooze has not ended: it is not in the Queue. */
+export const setAside = (s: Session, nowMs: number): boolean =>
+  s.archived || (s.snoozed_until !== null && Date.parse(s.snoozed_until) > nowMs)
+
 /** The sessions that wait for your reply: questions first, then the longest wait. */
 export function pileOf(sessions: Session[], asks: (s: Session) => boolean, nowMs: number): Session[] {
   return sessions
-    .filter((s) => s.origin === "app" && !s.archived && (s.state === "waiting" || s.state === "needs-you")
-      && (s.snoozed_until === null || Date.parse(s.snoozed_until) <= nowMs))
+    .filter((s) => s.origin === "app" && !setAside(s, nowMs) && (s.state === "waiting" || s.state === "needs-you"))
     .sort((a, b) => Number(asks(b)) - Number(asks(a))
       || Date.parse(a.last_at) - Date.parse(b.last_at)
       || a.id.localeCompare(b.id))

@@ -30,6 +30,7 @@ import SelectionBar from "@/components/app/SelectionBar.vue"
 import PageTitle from "@/components/app/PageTitle.vue"
 import CenterFavicon from "@/components/app/CenterFavicon.vue"
 import HomeView from "@/views/HomeView.vue"
+import QueueView from "@/views/QueueView.vue"
 import GoalsView from "@/views/GoalsView.vue"
 import GoalPage from "@/views/GoalPage.vue"
 import WorktreesView from "@/views/WorktreesView.vue"
@@ -97,22 +98,24 @@ const openPalette = () => { paletteOpen.value = true }
   <ConfigProvider :scroll-body="false">
   <TooltipProvider :delay-duration="300">
     <!-- The sidebar holds the icon rail (3rem) and the goal list. -->
-    <SidebarProvider style="--sidebar-width: 24rem">
+    <!-- The Queue has the rail only. -->
+    <SidebarProvider :style="{ '--sidebar-width': ui.view === 'queue' ? '3rem' : '24rem' }">
       <AppSidebar />
-      <SidebarInset class="min-w-0">
+      <!-- The Queue fills the window: its card has one size for the window. -->
+      <SidebarInset class="min-w-0" :class="ui.view === 'queue' && 'h-svh overflow-hidden'">
         <!-- The session pages fill the window with their own header. -->
         <SessionPage v-if="ui.view === 'session'" :key="pageSessionId ?? ''" />
         <NewSessionPage v-else-if="ui.view === 'session-new'" />
         <template v-else>
         <header ref="header" class="sticky top-0 z-20 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80">
           <div class="flex flex-wrap items-center gap-x-4 gap-y-3 px-5 py-4 sm:flex-nowrap md:px-8">
-            <SidebarTrigger class="-ml-1" />
+            <SidebarTrigger v-if="ui.view !== 'queue'" class="-ml-1" />
             <!-- The title does not shrink; the filter box gives up width first. -->
             <div class="min-w-0 max-w-full shrink-0">
               <PageTitle />
             </div>
             <div class="ml-auto flex w-full min-w-0 items-center gap-2 sm:w-auto sm:shrink">
-              <QueryInput v-if="ui.view !== 'settings'" :placeholder="placeholder" />
+              <QueryInput v-if="ui.view !== 'settings' && ui.view !== 'queue'" :placeholder="placeholder" />
               <Button v-if="ui.view === 'projects'" @click="newProjectOpen = true"><Plus />New project</Button>
               <Button v-if="ui.view === 'goals'" @click="openNewGoal({ project: ui.scope })"><Plus />New goal</Button>
               <Button v-if="ui.view === 'sessions'" as-child><RouterLink :to="newSessionTo()"><Plus /><span class="max-sm:sr-only">New session</span></RouterLink></Button>
@@ -146,7 +149,7 @@ const openPalette = () => { paletteOpen.value = true }
           </div>
         </header>
 
-        <div id="content" class="@container flex-1 px-5 pb-20 md:px-8">
+        <div id="content" class="@container flex-1" :class="ui.view === 'queue' ? 'flex min-h-0 flex-col bg-muted/30' : 'px-5 pb-20 md:px-8'">
           <Alert v-if="connection === 'down'" variant="destructive" class="mt-4">
             <AlertTitle>Server not responding</AlertTitle>
             <AlertDescription>
@@ -167,6 +170,7 @@ const openPalette = () => { paletteOpen.value = true }
           <template v-else>
             <SelectionBar />
             <HomeView v-if="ui.view === 'home'" />
+            <QueueView v-else-if="ui.view === 'queue'" />
             <GoalsView v-else-if="ui.view === 'goals'" />
             <GoalPage v-else-if="ui.view === 'goal'" />
             <WorktreesView v-else-if="ui.view === 'worktrees'" />

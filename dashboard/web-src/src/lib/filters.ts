@@ -96,6 +96,7 @@ const PAGES: Record<View, Page> = {
   settings: { kinds: [] },
   session: { kinds: [] },
   "session-new": { kinds: [] },
+  queue: { kinds: [] },
 }
 // A project's own pages (and the project page) are scoped: project: does not apply there.
 export const page = computed<Page>(() => (ui.scope ? { ...PAGES[ui.view], scoped: true } : PAGES[ui.view]))

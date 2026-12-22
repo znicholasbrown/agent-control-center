@@ -97,7 +97,7 @@ const centerName = computed(() => snapshot.value?.center.name ?? "Control center
         </SidebarMenu>
       </SidebarFooter>
     </Sidebar>
-    <Sidebar collapsible="none" class="min-w-0 flex-1" aria-label="Goals">
+    <Sidebar v-if="ui.view !== 'queue'" collapsible="none" class="min-w-0 flex-1" aria-label="Goals">
       <GoalList />
     </Sidebar>
   </Sidebar>

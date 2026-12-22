@@ -10,16 +10,10 @@
 // When the session was created but its first message failed, the session opens
 // anyway with the error under its message box, so you can send again.
 import { computed, ref, watch } from "vue"
-import { FolderClosed, X } from "@lucide/vue"
-import { Button } from "@/components/ui/button"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import TabBar from "@/components/app/TabBar.vue"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import AttachGoalButton from "@/components/app/AttachGoalButton.vue"
-import ChatComposer from "@/components/app/ChatComposer.vue"
-import ProjectIcon from "@/components/app/ProjectIcon.vue"
-import { ApiError, activeGoals, sessions, projectName, projects, goalById } from "@/lib/store"
+import NewSessionForm from "@/components/app/NewSessionForm.vue"
+import { ApiError, sessions, projects, goalById } from "@/lib/store"
 import { pendingGoalStep } from "@/lib/chat"
 import { newSession, type Attachments } from "@/lib/session-api"
 import { drafts, readDraft, writeDraft, type NewSessionSetup } from "@/lib/drafts"
@@ -73,13 +67,7 @@ watch([project, attached, () => !!drafts.value.new], ([p, a, has]) => {
   writeDraft("new-setup", has && p ? { project: p, goals: a } satisfies NewSessionSetup : null)
 })
 
-const slug = (goal: string) => goal.split("/").slice(1).join("/") || goal
-const suggestions = computed(() => (project.value ? activeGoals(project.value).filter((t) => !attached.value.includes(t.id)) : []))
-const attach = (t: string) => { if (!attached.value.includes(t)) attached.value = [...attached.value, t] }
-const detach = (t: string) => { attached.value = attached.value.filter((x) => x !== t) }
-
 const error = ref<string | null>(null)
-const chosen = computed(() => openProjects.value.find((p) => p.slug === project.value) ?? null)
 async function start(b: { agent: string; model?: string; message: string } & Attachments) {
   try {
     const id = await newSession({ project: project.value, goals: attached.value, agent: b.agent, model: b.model, message: b.message, images: b.images, files: b.files })
@@ -100,46 +88,7 @@ async function start(b: { agent: string; model?: string; message: string } & Att
     <div class="px-5 pt-4 md:px-6"><SidebarTrigger class="-ml-1" /></div>
     <div class="mx-auto flex w-full max-w-[780px] flex-col gap-6 px-5 pt-20 pb-16">
       <h1 class="text-2xl font-semibold tracking-tight">New session</h1>
-      <ChatComposer v-model:error="error" draft-key="new" :send="start" submit-label="Start" :disabled="!project" autofocus>
-        <template #chips>
-          <ul v-if="attached.length" class="flex flex-wrap gap-1.5 px-1" aria-label="Attached goals">
-            <li v-for="t in attached" :key="t" class="inline-flex items-center gap-1 rounded-md border bg-muted/50 py-0.5 pr-0.5 pl-2 font-mono text-xs">
-              {{ slug(t) }}
-              <Tooltip>
-                <TooltipTrigger as-child>
-                  <Button type="button" variant="ghost" size="icon-xs" :aria-label="`Remove ${slug(t)}`" @click="detach(t)"><X /></Button>
-                </TooltipTrigger>
-                <TooltipContent>Remove</TooltipContent>
-              </Tooltip>
-            </li>
-          </ul>
-        </template>
-        <template #start>
-          <Select v-model="project">
-            <SelectTrigger variant="ghost" size="sm" class="max-w-56" aria-label="Project">
-              <SelectValue placeholder="Project">
-                <span class="flex min-w-0 items-center gap-1.5">
-                  <ProjectIcon v-if="chosen" :project="chosen" />
-                  <FolderClosed v-else aria-hidden="true" />
-                  <span class="truncate">{{ chosen?.name ?? "Project" }}</span>
-                </span>
-              </SelectValue>
-            </SelectTrigger>
-            <SelectContent position="popper" align="start" class="max-h-80">
-              <SelectItem v-for="p in openProjects" :key="p.slug" :value="p.slug">
-                <ProjectIcon :project="p" />{{ p.name }}
-              </SelectItem>
-            </SelectContent>
-          </Select>
-          <AttachGoalButton variant="ghost" :project="project || null" :attached="attached" @pick="attach" />
-        </template>
-      </ChatComposer>
-      <section v-if="project && suggestions.length" aria-labelledby="new-session-active-h" class="flex flex-col gap-2">
-        <h2 id="new-session-active-h" class="text-xs font-medium text-muted-foreground">Active goals in {{ projectName(project) }}</h2>
-        <div class="flex flex-wrap gap-2">
-          <Button v-for="t in suggestions" :key="t.id" type="button" variant="outline" size="sm" class="font-mono text-xs" @click="attach(t.id)">{{ t.goal }}</Button>
-        </div>
-      </section>
+      <NewSessionForm v-model:project="project" v-model:attached="attached" v-model:error="error" draft-key="new" :send="start" />
     </div>
   </div>
 </template>

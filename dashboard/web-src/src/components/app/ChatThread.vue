@@ -37,6 +37,8 @@ const props = defineProps<{
   show: string
   /** Dispatch ids whose session row says a turn runs: the row can come before the refetched log. */
   runningIds: string[]
+  /** Fold each turn before the newest one to one line (the Queue card). */
+  foldEarlier?: boolean
 }>()
 const emit = defineEmits<{ changed: []; error: [message: string]; "open-file": [path: string] }>()
 const clock = useSecondClock()
@@ -49,10 +51,18 @@ type Entry = { key: string } & (
   | { kind: "work"; items: WorkItem[]; running: boolean }
   | { kind: "files"; paths: string[] }
   | { kind: "failed"; error: string | null; harness: string }
-  | { kind: "stopped" })
+  | { kind: "stopped" }
+  | { kind: "turn"; turn: string; line: string })
+// Turns that were folded to one line and are open now.
+const openTurns = ref(new Set<string>())
+/** A folded turn's line: the first line of its reply, else of your message. */
+const foldLine = (reply: string | null, user: string) =>
+  (reply ?? splitAttachments(user).text).split("\n").map((l) => l.replace(/[*_`#>]/g, "").trim()).find(Boolean) ?? ""
 const entries = computed<Entry[]>(() => {
   const out: Entry[] = []
-  for (const e of chatEntries(props.sessions, props.events)) {
+  const all = chatEntries(props.sessions, props.events)
+  const newest = [...all].reverse().find((e) => e.kind === "turn" && (props.show === "all" || e.turn.harness === props.show))
+  for (const e of all) {
     if (e.kind === "event") {
       // Events are only appended, so the index is a stable key.
       out.push({ key: `ev:${props.events.indexOf(e.event)}`, kind: "event", event: e.event })
@@ -60,6 +70,10 @@ const entries = computed<Entry[]>(() => {
     }
     const t = e.turn
     if (props.show !== "all" && t.harness !== props.show) continue
+    if (props.foldEarlier && e !== newest) {
+      out.push({ key: `${t.key}:fold`, kind: "turn", turn: t.key, line: foldLine(splitWork(t.work).reply, t.user) })
+      if (!openTurns.value.has(t.key)) continue
+    }
     if (t.user) {
       // Attachments show as thumbnails and file chips, not as the file lines the agent got.
       const u = splitAttachments(t.user)
@@ -81,7 +95,7 @@ const goalSlug = (goal: string) => goal.split("/").slice(1).join("/") || goal
 
 const open = ref(new Set<string>())
 const notesOpen = ref(new Set<string>())
-watch(() => props.chatId, () => { open.value = new Set(); notesOpen.value = new Set() })
+watch(() => props.chatId, () => { open.value = new Set(); notesOpen.value = new Set(); openTurns.value = new Set() })
 const flipped = (set: Set<string>, k: string) => { const n = new Set(set); if (n.has(k)) n.delete(k); else n.add(k); return n }
 // The image the viewer shows, or null.
 const viewed = ref<{ src: string; name: string } | null>(null)
@@ -135,6 +149,14 @@ const running = computed(() => props.sessions
         <li v-if="m.kind === 'event'" class="flex items-center justify-center gap-1.5 py-1 text-xs text-muted-foreground">
           <component :is="m.event.type === 'attach' ? Link2 : Unlink" class="size-3.5 shrink-0" aria-hidden="true" />
           <span class="min-w-0 truncate">{{ who(m.event.by) }} {{ m.event.type === "attach" ? "attached" : "detached" }} <span class="font-mono">{{ goalSlug(m.event.goal) }}</span></span>
+        </li>
+        <li v-else-if="m.kind === 'turn'">
+          <button type="button" :aria-expanded="openTurns.has(m.turn)"
+            class="flex w-full min-w-0 items-center gap-1.5 rounded-sm text-left text-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            @click="openTurns = flipped(openTurns, m.turn)">
+            <component :is="openTurns.has(m.turn) ? ChevronDown : ChevronRight" class="size-3.5 shrink-0" aria-hidden="true" />
+            <span class="truncate">{{ m.line }}</span>
+          </button>
         </li>
         <li v-else-if="m.kind === 'work'">
           <button type="button" :aria-expanded="open.has(m.key)"

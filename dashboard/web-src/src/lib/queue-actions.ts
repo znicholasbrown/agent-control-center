@@ -1,0 +1,150 @@
+// The Queue page's state that must outlive the page: which card is current,
+// and the replies that are held or can still be undone. A held reply goes out
+// although you leave /queue before its timer ends.
+import { markRaw, ref } from "vue"
+import { toast } from "vue-sonner"
+import { SendHorizontal } from "@lucide/vue"
+import { stopTurn } from "./dispatch"
+import { readDraft, writeDraft } from "./drafts"
+import { fileName } from "./files"
+import { HOLD_MS, UNDO_MS } from "./queue"
+import { fetchSession, sendToSession, type Attachments } from "./session-api"
+import { fetchState } from "./store"
+import { router, ui, viewTo } from "./ui"
+
+export type ReplyPayload = { agent: string; model?: string; message: string } & Attachments
+
+/** The card the page shows. */
+export const currentId = ref<string | null>(null)
+/** A card that an undo put back on top; it shows although it is not in the pile yet. */
+export const front = ref<string | null>(null)
+/** Held replies by session id: the text that is sending. */
+export const held = ref<ReadonlyMap<string, string>>(new Map())
+/** Counts the times a session's reply text was put back, so its box reads the draft again. */
+export const draftRevs = ref<Record<string, number>>({})
+
+let lastUndo: (() => void) | null = null
+/** Keeps the undo of the newest card action (Cmd+Z). */
+export const remember = (undo: () => void) => { lastUndo = undo }
+export function undoLast() {
+  const undo = lastUndo
+  lastUndo = null
+  undo?.()
+}
+
+const unsent = new Set<string>()
+window.addEventListener("beforeunload", (e) => { if (unsent.size) e.preventDefault() })
+
+function setHeld(id: string, text: string | null) {
+  const next = new Map(held.value)
+  if (text === null) next.delete(id)
+  else next.set(id, text)
+  held.value = next
+}
+
+/** Puts a reply back in the session's box, before anything typed since, and puts its card on top. */
+function putBack(id: string, b: ReplyPayload) {
+  const now = readDraft(id) as { text?: string; attachments?: { n: number }[] } | null
+  const attachments = [
+    ...b.images.map((i) => ({ n: i.n, kind: "image", label: `Image #${i.n}`, name: i.name, path: null, size: null })),
+    ...b.files.map((f) => ({
+      n: f.n, kind: "file", label: fileName("path" in f ? f.path : f.name),
+      name: "name" in f ? f.name : null, path: "path" in f ? f.path : null, size: null,
+    })),
+  ]
+  const taken = new Set(attachments.map((a) => a.n))
+  writeDraft(id, {
+    text: [b.message, now?.text].filter(Boolean).join("\n\n"),
+    attachments: [...attachments, ...(now?.attachments ?? []).filter((a) => !taken.has(a.n))],
+    agent: b.agent,
+    model: b.model ?? "",
+  })
+  draftRevs.value = { ...draftRevs.value, [id]: (draftRevs.value[id] ?? 0) + 1 }
+  front.value = id
+  currentId.value = id
+}
+
+/** The newest hold of each session: its number, and how to take its toast away. */
+const newest = new Map<string, { hold: number; close: () => void }>()
+let holds = 0
+
+/**
+ * Holds a reply for HOLD_MS, then sends it. Undo during the hold cancels the
+ * send; until UNDO_MS after the send, undo stops the turn. Both put the text back.
+ */
+export function holdReply(id: string, title: string, b: ReplyPayload) {
+  // A new reply ends the undo of the one before it: that turn is over.
+  newest.get(id)?.close()
+  const hold = ++holds
+  const toastId = `queue-send-${hold}`
+  const replaced = () => newest.get(id)?.hold !== hold
+  const end = Date.now() + HOLD_MS + UNDO_MS
+  let sending: Promise<boolean> | null = null
+  let sentAt = 0
+  let undone = false
+  let closer = 0
+
+  const show = () => toast(title, {
+    id: toastId,
+    description: `${Math.max(0, Math.ceil((end - Date.now()) / 1000))} s`,
+    icon: markRaw(SendHorizontal),
+    duration: Number.POSITIVE_INFINITY,
+    position: "bottom-left",
+    action: { label: "Undo", onClick: () => void undo() },
+  })
+  const tick = window.setInterval(show, 1000)
+  const close = () => {
+    window.clearInterval(tick)
+    window.clearTimeout(closer)
+    toast.dismiss(toastId)
+  }
+
+  newest.set(id, { hold, close })
+
+  async function undo() {
+    if (undone || replaced() || (sentAt && Date.now() - sentAt > UNDO_MS)) return
+    undone = true
+    window.clearTimeout(timer)
+    close()
+    unsent.delete(id)
+    if (sending) {
+      if (!(await sending) || replaced()) return
+      try {
+        const log = await fetchSession(id)
+        if (replaced()) return
+        for (const s of log.sessions) if (s.running) await stopTurn(s.meta.dispatch_id)
+      } catch (e) {
+        toast.error((e as Error).message)
+      }
+      await fetchState()
+    }
+    setHeld(id, null)
+    putBack(id, b)
+    if (ui.view !== "queue") void router.push(viewTo("queue"))
+  }
+
+  const timer = window.setTimeout(() => {
+    unsent.delete(id)
+    sentAt = Date.now()
+    closer = window.setTimeout(close, UNDO_MS)
+    sending = sendToSession(id, b.agent, b.message, b.model, { images: b.images, files: b.files }).then(
+      async () => {
+        await fetchState()
+        setHeld(id, null)
+        return true
+      },
+      (e: Error) => {
+        close()
+        toast.error(e.message)
+        setHeld(id, null)
+        if (!undone) putBack(id, b)
+        return false
+      },
+    )
+  }, HOLD_MS)
+
+  unsent.add(id)
+  setHeld(id, b.message)
+  show()
+  remember(() => void undo())
+}

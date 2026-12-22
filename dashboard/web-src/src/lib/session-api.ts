@@ -83,6 +83,11 @@ export async function archiveSessions(ids: string[], archived: boolean): Promise
   await post("/api/session/archive", { ids, archived })
 }
 
+/** Snoozes sessions until a time (ISO); null ends the snooze. */
+export async function snoozeSessions(ids: string[], until: string | null): Promise<void> {
+  await post("/api/session/snooze", { ids, until })
+}
+
 /** Deletes the session and its sessions. Refused (409) while a turn runs in it. */
 /** Take over here: stop the terminal process of the session's session. Waits until it exits (up to 10 s). */
 export async function takeOverSession(id: string): Promise<void> {

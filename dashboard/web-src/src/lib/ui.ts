@@ -6,11 +6,12 @@ import { parse, setProject } from "./query"
 
 const Empty = defineComponent({ render: () => null })
 
-export type View = "home" | "goals" | "worktrees" | "releases" | "sessions" | "projects" | "project" | "goal" | "settings" | "session" | "session-new"
-export const VIEWS: View[] = ["home", "goals", "worktrees", "releases", "sessions", "projects", "settings"]
+export type View = "home" | "goals" | "worktrees" | "releases" | "sessions" | "projects" | "project" | "goal" | "settings" | "session" | "session-new" | "queue"
+export const VIEWS: View[] = ["home", "queue", "goals", "worktrees", "releases", "sessions", "projects", "settings"]
 export const VIEW_TITLE: Record<View, string> = {
   project: "Project",
   home: "Home",
+  queue: "Queue",
   goals: "Goals",
   goal: "Goal",
   worktrees: "Worktrees",
@@ -31,6 +32,7 @@ export const TAB_TITLE: Record<GoalTab, string> = { active: "Active", paused: "P
 // link all work:
 //   /<view>  or  /projects/<slug>       the page
 //   /projects/<slug>/goals/<goal>      one goal as a full page (the panel's expand button)
+//   /queue                                 the sessions that wait for you, one card at a time
 //   /sessions                              every session, archived ones apart
 //   /sessions/<id>                         one session
 //   /sessions/<id>?goal=<project/goal>     that goal on the session panel's Goal tab
