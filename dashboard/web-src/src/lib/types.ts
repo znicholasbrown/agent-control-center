@@ -127,7 +127,7 @@ export interface HarnessSession {
   /** The agent's last reply before it stopped, shortened. */
   last_message?: string | null
   /** Written by the configured summarizer command while the session waits; see Settings. */
-  summary?: { doing: string | null; needs_you: string | null; at: string | null; error: string | null } | null
+  summary?: { doing: string | null; needs_you: string | null; asks: boolean | null; at: string | null; error: string | null } | null
   compactions: number
   turns: number
   /** When the current turn started (the last prompt you sent); missing in records from before. */

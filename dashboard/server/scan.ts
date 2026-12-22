@@ -1275,9 +1275,9 @@ export function cmpTuple(a: unknown[], b: unknown[]): number {
   return a.length - b.length;
 }
 
-/** The page's view of a session summary: the two lines, when, and the last error. */
+/** The page's view of a session summary: the two lines, whether the agent asks, when, and the last error. */
 function summaryOf(root: string, id: string): Obj | null {
   const s = readSummary(root, id);
   if (!s || (!s.doing && !s.needs_you && !s.error)) return null;
-  return { doing: s.doing ?? null, needs_you: s.needs_you ?? null, at: s.at ?? null, error: s.error ?? null };
+  return { doing: s.doing ?? null, needs_you: s.needs_you ?? null, asks: s.asks ?? null, at: s.at ?? null, error: s.error ?? null };
 }

@@ -293,10 +293,18 @@ test("ticketLink places URLs, bare ids, and GitHub numbers by the project's trac
 test("parseSummary reads the two lines, whatever the model wraps them in", async () => {
   const { parseSummary } = await import("../dashboard/server/summarizer.ts");
   assert.deepEqual(parseSummary("Doing: Fix the login test\nNeeds you: Approve the PR"),
-    { doing: "Fix the login test", needs_you: "Approve the PR" });
+    { doing: "Fix the login test", needs_you: "Approve the PR", asks: null });
   assert.deepEqual(parseSummary("Sure!\n\n**Doing:** \"Fix the login test.\"\n- Needs You: Choose a branch name.\n"),
-    { doing: "Fix the login test", needs_you: "Choose a branch name" });
-  assert.deepEqual(parseSummary("no format here"), { doing: null, needs_you: null });
+    { doing: "Fix the login test", needs_you: "Choose a branch name", asks: null });
+  assert.deepEqual(parseSummary("no format here"), { doing: null, needs_you: null, asks: null });
+});
+
+test("parseSummary reads the Asks line", async () => {
+  const { parseSummary } = await import("../dashboard/server/summarizer.ts");
+  assert.equal(parseSummary("Doing: x\nNeeds you: Answer y\nAsks: yes").asks, true);
+  assert.equal(parseSummary("Doing: x\nNeeds you: Review z\nAsks: No").asks, false);
+  assert.equal(parseSummary("Doing: x\nNeeds you: Review z").asks, null);
+  assert.equal(parseSummary("- Asks : YES\nDoing: x").asks, true);
 });
 
 test("resolveCommand: a setting wins, enabled false turns summaries off", async () => {

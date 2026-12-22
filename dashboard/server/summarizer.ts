@@ -4,7 +4,7 @@
 // The agent adapter writes the session's recent messages as plain text to
 // .state/session-context/<id>.txt. When such a session waits, the server runs
 // the configured summarizer command with summary-prompt.md and that text on
-// stdin, and saves the two lines it prints to
+// stdin, and saves the lines it prints to
 // .state/session-summaries/<id>.json. The command can be any CLI that reads a
 // prompt on stdin and prints the answer, so no agent or model is required.
 // With no command, or when it fails, the page shows the agent's last message.
@@ -35,8 +35,8 @@ export const KNOWN: { name: string; bin: string; command: string; auto: boolean 
   { name: "Ollama", bin: "ollama", command: "ollama run <model>", auto: false },
 ];
 
-export interface Summary { doing: string | null; needs_you: string | null; at: string; source: number; error?: string }
-export interface RunResult { ok: boolean; ms: number; doing: string | null; needs_you: string | null; output: string; error: string | null }
+export interface Summary { doing: string | null; needs_you: string | null; asks?: boolean | null; at: string; source: number; error?: string }
+export interface RunResult { ok: boolean; ms: number; doing: string | null; needs_you: string | null; asks: boolean | null; output: string; error: string | null }
 
 const settingsFile = (root: string) => path.join(root, ".state", "settings.json");
 const contextFile = (root: string, id: string) => path.join(root, ".state", "session-context", `${id}.txt`);
@@ -89,8 +89,8 @@ export function resolveCommand(root: string): { command: string | null; source: 
   return auto ? { command: auto.command, source: "default" } : { command: null, source: "none" };
 }
 
-/** Pull "Doing:" and "Needs you:" out of whatever the command printed. */
-export function parseSummary(out: string): { doing: string | null; needs_you: string | null } {
+/** Pull "Doing:", "Needs you:" and "Asks:" out of whatever the command printed. */
+export function parseSummary(out: string): { doing: string | null; needs_you: string | null; asks: boolean | null } {
   const pick = (re: RegExp) => {
     for (const line of out.split(/\r?\n/)) {
       const m = re.exec(line.replace(/[*_`]/g, ""));
@@ -101,7 +101,12 @@ export function parseSummary(out: string): { doing: string | null; needs_you: st
     }
     return null;
   };
-  return { doing: pick(/^\s*(?:[-•]\s*)?doing\s*:\s*(.+)$/i), needs_you: pick(/^\s*(?:[-•]\s*)?needs\s+you\s*:\s*(.+)$/i) };
+  const asks = pick(/^\s*(?:[-•]\s*)?asks\s*:\s*(.+)$/i)?.toLowerCase();
+  return {
+    doing: pick(/^\s*(?:[-•]\s*)?doing\s*:\s*(.+)$/i),
+    needs_you: pick(/^\s*(?:[-•]\s*)?needs\s+you\s*:\s*(.+)$/i),
+    asks: asks === "yes" ? true : asks === "no" ? false : null,
+  };
 }
 
 /** A prompt file in this folder. */
@@ -141,7 +146,7 @@ export async function runPrompt(command: string, prompt: string, context: string
 /** Run a command on some session text. Never throws. */
 export async function runSummarizer(command: string, context: string): Promise<RunResult> {
   const r = await runPrompt(command, PROMPT, context);
-  if (r.error !== null) return { ok: false, ms: r.ms, doing: null, needs_you: null, output: r.output, error: r.error };
+  if (r.error !== null) return { ok: false, ms: r.ms, doing: null, needs_you: null, asks: null, output: r.output, error: r.error };
   const p = parseSummary(r.output);
   if (!p.doing && !p.needs_you) {
     return { ok: false, ms: r.ms, ...p, output: r.output, error: 'The output has no "Doing:" or "Needs you:" line.' };
@@ -213,8 +218,8 @@ export class Summarizer {
     // not retried on every page load. New messages try again.
     const prev = readSummary(this.root, id);
     const sum: Summary = r.ok
-      ? { doing: r.doing, needs_you: r.needs_you, at: iso(now())!, source }
-      : { doing: prev?.doing ?? null, needs_you: prev?.needs_you ?? null, at: prev?.at ?? iso(now())!, source, error: r.error ?? "failed" };
+      ? { doing: r.doing, needs_you: r.needs_you, asks: r.asks, at: iso(now())!, source }
+      : { doing: prev?.doing ?? null, needs_you: prev?.needs_you ?? null, asks: prev?.asks ?? null, at: prev?.at ?? iso(now())!, source, error: r.error ?? "failed" };
     const f = summaryFile(this.root, id);
     try {
       fs.mkdirSync(path.dirname(f), { recursive: true });
