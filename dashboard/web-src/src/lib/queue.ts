@@ -1,0 +1,66 @@
+// The queue's page logic: which sessions wait for you and in what order, when a
+// snooze ends, and the double press. Pure, with type imports only, so the unit
+// tests run it in node without the Vue toolchain.
+
+import type { Session } from "./types.ts"
+
+export type SnoozeRule = "1h" | "3h" | "1d" | "mon10" | { at: string }
+
+export const SNOOZE_RULES: { rule: SnoozeRule; label: string }[] = [
+  { rule: "1h", label: "1 hour" },
+  { rule: "3h", label: "3 hours" },
+  { rule: "1d", label: "1 day" },
+  { rule: "mon10", label: "Monday 10:00" },
+]
+
+/** How long a sent reply is held before it goes out. */
+export const HOLD_MS = 5000
+export const UNDO_MS = 60000
+
+const HOUR = 3600e3
+const DAY = 24 * HOUR
+
+/** When the snooze ends. Null for a chosen time that is not ahead of now, or more than 366 days ahead. */
+export function snoozeTime(rule: SnoozeRule, now: Date): Date | null {
+  if (rule === "1h") return new Date(now.getTime() + HOUR)
+  if (rule === "3h") return new Date(now.getTime() + 3 * HOUR)
+  if (rule === "1d") return new Date(now.getTime() + DAY)
+  if (rule === "mon10") {
+    // The next Monday at 10:00 local time; today counts until 10:00.
+    const at = new Date(now)
+    at.setDate(at.getDate() + ((8 - at.getDay()) % 7))
+    at.setHours(10, 0, 0, 0)
+    if (at <= now) at.setDate(at.getDate() + 7)
+    return at
+  }
+  const at = new Date(rule.at)
+  const ahead = at.getTime() - now.getTime()
+  // An unreadable date gives NaN, which fails both comparisons.
+  return ahead > 0 && ahead <= 366 * DAY ? at : null
+}
+
+/** The sessions that wait for your reply: questions first, then the longest wait. */
+export function pileOf(sessions: Session[], asks: (s: Session) => boolean, nowMs: number): Session[] {
+  return sessions
+    .filter((s) => s.origin === "app" && !s.archived && (s.state === "waiting" || s.state === "needs-you")
+      && (s.snoozed_until === null || Date.parse(s.snoozed_until) <= nowMs))
+    .sort((a, b) => Number(asks(b)) - Number(asks(a))
+      || Date.parse(a.last_at) - Date.parse(b.last_at)
+      || a.id.localeCompare(b.id))
+}
+
+/** Where the current session is in the pile: the first one when it left, -1 for an empty pile. */
+export function keepCurrent(pile: Session[], currentId: string | null): number {
+  if (!pile.length) return -1
+  return Math.max(0, pile.findIndex((s) => s.id === currentId))
+}
+
+/** Says whether a key press is the second of the same key within the window. A third press starts over. */
+export function doublePress(windowMs = 400): (key: string, atMs: number) => 1 | 2 {
+  let last: { key: string; at: number } | null = null
+  return (key, atMs) => {
+    const second = last !== null && last.key === key && atMs - last.at <= windowMs
+    last = second ? null : { key, at: atMs }
+    return second ? 2 : 1
+  }
+}

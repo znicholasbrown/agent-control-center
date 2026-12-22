@@ -1,0 +1,50 @@
+// Unit tests for the status page's queue logic (dashboard/web-src/src/lib/queue.ts).
+// Run: tests/web-queue.test.sh (node --test tests/web-queue.test.ts)
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { doublePress, keepCurrent, pileOf, snoozeTime } from "../dashboard/web-src/src/lib/queue.ts";
+import type { Session } from "../dashboard/web-src/src/lib/types.ts";
+
+const s = (o: Partial<Session>): Session => ({ id: "x", project: "p", title: "t", created_at: "2026-12-20T00:00:00Z",
+  last_at: "2026-12-20T00:00:00Z", state: "waiting", goals: [], agents: ["claude"], auto_title: null, title_source: "auto",
+  turns: 1, auto_title_turns: null, archived: false, resume: null, terminal: null, snoozed_until: null, origin: "app", ...o });
+const NOW = Date.parse("2026-12-22T12:00:00Z");
+
+test("pileOf keeps waiting app sessions, questions first, oldest first", () => {
+  const list = [
+    s({ id: "a", last_at: "2026-12-21T00:00:00Z" }),
+    s({ id: "b", last_at: "2026-12-20T00:00:00Z" }),
+    s({ id: "q", last_at: "2026-12-21T05:00:00Z" }),
+    s({ id: "w", state: "working" }), s({ id: "t", origin: "terminal" }), s({ id: "r", archived: true }),
+    s({ id: "z", snoozed_until: "2026-12-22T13:00:00Z" }), s({ id: "y", snoozed_until: "2026-12-22T11:00:00Z" }),
+    s({ id: "n", state: "needs-you", last_at: "2026-12-19T00:00:00Z" }),
+  ];
+  assert.deepEqual(pileOf(list, (x) => x.id === "q", NOW).map((x) => x.id), ["q", "n", "b", "y", "a"]);
+});
+
+test("snoozeTime", () => {
+  const mon9 = new Date(2026, 11, 21, 9, 0); // a Monday, local time
+  assert.equal(snoozeTime("1h", mon9)!.getTime(), mon9.getTime() + 3600e3);
+  assert.equal(snoozeTime("3h", mon9)!.getTime(), mon9.getTime() + 3 * 3600e3);
+  assert.equal(snoozeTime("1d", mon9)!.getTime(), mon9.getTime() + 86400e3);
+  assert.deepEqual(snoozeTime("mon10", mon9), new Date(2026, 11, 21, 10, 0));
+  assert.deepEqual(snoozeTime("mon10", new Date(2026, 11, 21, 11, 0)), new Date(2026, 11, 28, 10, 0));
+  assert.deepEqual(snoozeTime("mon10", new Date(2026, 11, 23, 8, 0)), new Date(2026, 11, 28, 10, 0));
+  assert.equal(snoozeTime({ at: new Date(2026, 11, 21, 8, 0).toISOString() }, mon9), null);
+  assert.equal(snoozeTime({ at: new Date(2028, 0, 1).toISOString() }, mon9), null);
+});
+test("doublePress counts a second press of the same key within the window", () => {
+  const p = doublePress(400);
+  assert.equal(p("ArrowDown", 1000), 1);
+  assert.equal(p("ArrowDown", 1300), 2);
+  assert.equal(p("ArrowDown", 1400), 1); // a third press starts over
+  assert.equal(p("ArrowUp", 1500), 1);
+  assert.equal(p("ArrowDown", 1600), 1); // another key in between
+  assert.equal(p("ArrowDown", 2100), 1); // too late
+});
+test("keepCurrent follows the session id", () => {
+  const pile = [s({ id: "a" }), s({ id: "b" })];
+  assert.equal(keepCurrent(pile, "b"), 1);
+  assert.equal(keepCurrent(pile, "gone"), 0);
+  assert.equal(keepCurrent([], "a"), -1);
+});
