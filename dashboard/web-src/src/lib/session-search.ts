@@ -2,7 +2,7 @@
 // what each can be asked with is: and has:, and the excerpt a result shows.
 // Pure, with type-only imports, so the unit tests run it in Node
 // (tests/web-chat.test.ts). The store-backed part is in lib/session-find.ts;
-// the server finds words in messages (GET /api/chat/find).
+// the server finds words in messages (GET /api/session/find).
 import type { Glyph } from "./session-state"
 import type { Facts, Kind, Page, Token } from "./query"
 import type { HarnessSession, Session } from "./types"

@@ -106,7 +106,7 @@ export function logLoader<L>(fetchLog: (id: string) => Promise<L>, set: (log: L 
   }
 }
 
-/** One dispatch's log, as GET /api/chat?id= lists it. */
+/** One dispatch's log, as GET /api/session?id= lists it. */
 export interface SessionLog {
   meta: { dispatch_id: string; agent: string; model: string | null; created_at: string; isolated?: boolean; cwd?: string; turn_model?: { at: string; model: string } }
   items: ChatItem[]

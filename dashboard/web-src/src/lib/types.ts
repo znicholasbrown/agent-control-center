@@ -167,10 +167,10 @@ export interface DispatchLog {
   stale: boolean
 }
 
-/** GET /api/chat/dir: one entry of a worktree folder. */
+/** GET /api/session/dir: one entry of a worktree folder. */
 export interface DirEntry { name: string; dir: boolean }
 
-/** GET /api/chat/files?id=: what a session can open. Every path is relative to the center root. */
+/** GET /api/session/files?id=: what a session can open. Every path is relative to the center root. */
 export interface SessionFiles {
   /** Files the session's agents read or edited, newest first. */
   recent: { path: string; action: "read" | "edit"; agent: string; at: string }[]
@@ -216,7 +216,7 @@ export interface Session {
 /** An attach or detach, as stored in the session (server chat.ts). */
 export interface ChatEvent { type: "attach" | "detach"; goal: string; by: string; at: string }
 
-/** GET /api/chat?id=: one session, its attached goals, and the log of each session, oldest first. */
+/** GET /api/session?id=: one session, its attached goals, and the log of each session, oldest first. */
 export interface SessionLogs {
   chat: {
     chat_id: string; project: string | null; title: string; created_at: string; events: ChatEvent[]
@@ -269,8 +269,8 @@ export interface Snapshot {
   repos: Repo[]
   worktrees: Worktree[]
   goals: Goal[]
-  sessions: HarnessSession[]
-  chats: Session[]
+  harness_sessions: HarnessSession[]
+  sessions: Session[]
   counts: Record<string, number>
 }
 

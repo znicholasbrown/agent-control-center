@@ -110,15 +110,15 @@ printf -- '---\nstatus: active\nworktree: code/repo/orphan\n---\n' >"$C/projects
 
 # ---- sessions: one live (this shell's claude ancestor is not needed: the
 # hook finds no claude process, so we write pid records directly) -------------
-mkdir -p "$C/.state/sessions"
+mkdir -p "$C/.state/harness-sessions"
 now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-cat >"$C/.state/sessions/live-1.json" <<EOF
+cat >"$C/.state/harness-sessions/live-1.json" <<EOF
 {"session_id":"live-1","cwd":"$C/projects/demo/code/repo/pushed-goal","last_event":"Stop","last_activity":"$now","started_at":"$now","pid":$$,"pid_started":"$(ps -o lstart= -p $$)","turns":3,"first_prompt":"build it"}
 EOF
-cat >"$C/.state/sessions/dead-1.json" <<EOF
+cat >"$C/.state/harness-sessions/dead-1.json" <<EOF
 {"session_id":"dead-1","cwd":"$C/projects/demo/code/repo/local-goal","last_event":"UserPromptSubmit","last_activity":"$now","started_at":"$now","pid":999999,"pid_started":"Mon Jan  1 00:00:00 2024"}
 EOF
-cat >"$C/.state/sessions/codex-1.json" <<EOF
+cat >"$C/.state/harness-sessions/codex-1.json" <<EOF
 {"version":1,"session_id":"codex-1","agent":"codex","mode":"interactive","goal":null,"state":"needs-you","cwd":"$C/projects/demo/code/repo/pushed-goal","last_activity":"$now","started_at":"$now","pid":$$,"pid_started":"$(ps -o lstart= -p $$)","resume_command":"codex resume x1"}
 EOF
 # dispatched sessions: a folder per dispatch in .state/dispatch/
@@ -131,7 +131,7 @@ dispatch() {  # id session_id
   printf '{"type":"user","text":"go","at":"%s"}\n' "$now" >"$C/.state/dispatch/$1/turns.jsonl"
 }
 drecord() {  # session_id
-  cat >"$C/.state/sessions/$1.json" <<EOF
+  cat >"$C/.state/harness-sessions/$1.json" <<EOF
 {"version":1,"session_id":"$1","agent":"claude","mode":"dispatched","goal":"demo/pushed-goal","state":"idle","cwd":"$WT","last_activity":"$now","started_at":"$now","pid":999999,"pid_started":"Mon Jan  1 00:00:00 2024","ended_at":"$now","end_reason":"exited"}
 EOF
 }
@@ -155,7 +155,7 @@ hook() {  # event, extra jq object merged into the event
   jq -n --arg c "$HCWD" --arg e "$1" --argjson x "$x" \
     '{session_id:"hook-2",cwd:$c,hook_event_name:$e} + $x' | "$C/bin/adapters/claude-session.sh"
 }
-rec() { jq -r "$1" "$C/.state/sessions/hook-2.json"; }
+rec() { jq -r "$1" "$C/.state/harness-sessions/hook-2.json"; }
 ACC_GOAL=demo/pushed-goal ACC_MODE=dispatched hook SessionStart '{"source":"startup"}'
 hook UserPromptSubmit '{"prompt":"build it"}'
 HK_START="$(rec '[.version, .agent, .state, .turns, .first_prompt, .resume_command, .goal, .mode] | map(tostring) | join("|")')"
@@ -169,36 +169,36 @@ hook SessionEnd '{"reason":"prompt_input_exit"}'
 hook PostToolUse
 HK_END="$(rec '[.ended_at != null, .end_reason, .state] | map(tostring) | join("|")')"
 # an old-format record (no version) for the same session is upgraded in place
-cat >"$C/.state/sessions/hook-3.json" <<EOF
+cat >"$C/.state/harness-sessions/hook-3.json" <<EOF
 {"session_id":"hook-3","cwd":"$HCWD","last_event":"Stop","started_at":"$now","turns":4,"compactions":2,"first_prompt":"old start"}
 EOF
 jq -n --arg c "$HCWD" '{session_id:"hook-3",cwd:$c,hook_event_name:"PostToolUse"}' | "$C/bin/adapters/claude-session.sh"
-HK_OLD="$(jq -r '[.version, .state, .turns, .compactions, .first_prompt, has("last_event")] | map(tostring) | join("|")' "$C/.state/sessions/hook-3.json")"
+HK_OLD="$(jq -r '[.version, .state, .turns, .compactions, .first_prompt, has("last_event")] | map(tostring) | join("|")' "$C/.state/harness-sessions/hook-3.json")"
 # a late non-start event on an old-format ended record writes nothing
-cat >"$C/.state/sessions/hook-4.json" <<EOF
+cat >"$C/.state/harness-sessions/hook-4.json" <<EOF
 {"session_id":"hook-4","cwd":"$HCWD","last_event":"SessionEnd","started_at":"$now","ended_at":"$now","end_reason":"other"}
 EOF
-cp "$C/.state/sessions/hook-4.json" "$TMP/hook-4.before"
+cp "$C/.state/harness-sessions/hook-4.json" "$TMP/hook-4.before"
 jq -n --arg c "$HCWD" '{session_id:"hook-4",cwd:$c,hook_event_name:"PostToolUse"}' | "$C/bin/adapters/claude-session.sh"
-HK_LATE="$(cmp -s "$C/.state/sessions/hook-4.json" "$TMP/hook-4.before" && echo same || echo changed)"
+HK_LATE="$(cmp -s "$C/.state/harness-sessions/hook-4.json" "$TMP/hook-4.before" && echo same || echo changed)"
 # an old record upgraded by an event that keeps the state shows its old state
-cat >"$C/.state/sessions/hook-5.json" <<EOF
+cat >"$C/.state/harness-sessions/hook-5.json" <<EOF
 {"session_id":"hook-5","cwd":"$HCWD","last_event":"Stop","started_at":"$now"}
 EOF
 jq -n --arg c "$HCWD" '{session_id:"hook-5",cwd:$c,hook_event_name:"Notification",notification_type:"idle_prompt",message:"waiting"}' \
   | "$C/bin/adapters/claude-session.sh"
-HK_OLDSTATE="$(jq -r '[.version, .state] | map(tostring) | join("|")' "$C/.state/sessions/hook-5.json")"
+HK_OLDSTATE="$(jq -r '[.version, .state] | map(tostring) | join("|")' "$C/.state/harness-sessions/hook-5.json")"
 # a resume without ACC_GOAL keeps the goal; the mode follows the new start
 hook SessionStart '{"source":"resume"}'
 HK_RESUME="$(rec '[.goal, .mode, .ended_at] | map(tostring) | join("|")')"
 # the agent process start time has no trailing padding
 jq -n --arg c "$HCWD" '{agent:"claude",session_id:"hook-6",cwd:$c,event:"start"}' \
   | "$C/bin/adapters/session-record.sh" --procs 'bash' --from $$
-HK_PID="$(jq -r --argjson p $$ '(.pid_started | test("^\\S.*\\S$")) and (.pid == $p)' "$C/.state/sessions/hook-6.json")"
+HK_PID="$(jq -r --argjson p $$ '(.pid_started | test("^\\S.*\\S$")) and (.pid == $p)' "$C/.state/harness-sessions/hook-6.json")"
 # a folder with a space is quoted in the resume command
 jq -n --arg c "$HCWD/my dir" '{session_id:"hook-7",cwd:$c,hook_event_name:"SessionStart",source:"startup"}' \
   | "$C/bin/adapters/claude-session.sh"
-HK_QUOTE="$(jq -r .resume_command "$C/.state/sessions/hook-7.json")"
+HK_QUOTE="$(jq -r .resume_command "$C/.state/harness-sessions/hook-7.json")"
 
 # ---- two more projects for archive and clone removal ------------------------
 for p in old spare; do
@@ -267,22 +267,22 @@ check "spare clone looks unused"         ".projects[] | select(.slug == \"spare\
 check "demo clone is in use"             ".projects[] | select(.slug == \"demo\") | .clones[0].flags | length" 0
 
 echo "sessions"
-check "live session waits on you"        ".sessions[] | select(.id == \"live-1\") | .state" waiting
-check "live session maps to worktree"    ".sessions[] | select(.id == \"live-1\") | .worktree_id" demo/repo/pushed-goal
-check "v1 record keeps its state"        ".sessions[] | select(.id == \"codex-1\") | .state" needs-you
-check "v1 record keeps its agent"        ".sessions[] | select(.id == \"codex-1\") | .agent" codex
-check "v1 record keeps its resume"       ".sessions[] | select(.id == \"codex-1\") | .resume" "codex resume x1"
-check "dead session is lost"             ".sessions[] | select(.id == \"dead-1\") | .state" lost
-check "dispatch with a live lock works"   ".sessions[] | select(.id == \"disp-a\") | [.state, .mode, .dispatch.running, .dispatch.failed] | join(\"|\")" "working|dispatched|true|false"
-check "dispatch row keeps its worktree"  ".sessions[] | select(.id == \"disp-a\") | .worktree_id" demo/repo/pushed-goal
-check "finished dispatch waits"           ".sessions[] | select(.id == \"disp-b\") | [.state, .dispatch.running, .dispatch.failed, .dispatch.tokens.output] | join(\"|\")" "waiting|false|false|7"
+check "live session waits on you"        ".harness_sessions[] | select(.id == \"live-1\") | .state" waiting
+check "live session maps to worktree"    ".harness_sessions[] | select(.id == \"live-1\") | .worktree_id" demo/repo/pushed-goal
+check "v1 record keeps its state"        ".harness_sessions[] | select(.id == \"codex-1\") | .state" needs-you
+check "v1 record keeps its agent"        ".harness_sessions[] | select(.id == \"codex-1\") | .agent" codex
+check "v1 record keeps its resume"       ".harness_sessions[] | select(.id == \"codex-1\") | .resume" "codex resume x1"
+check "dead session is lost"             ".harness_sessions[] | select(.id == \"dead-1\") | .state" lost
+check "dispatch with a live lock works"   ".harness_sessions[] | select(.id == \"disp-a\") | [.state, .mode, .dispatch.running, .dispatch.failed] | join(\"|\")" "working|dispatched|true|false"
+check "dispatch row keeps its worktree"  ".harness_sessions[] | select(.id == \"disp-a\") | .worktree_id" demo/repo/pushed-goal
+check "finished dispatch waits"           ".harness_sessions[] | select(.id == \"disp-b\") | [.state, .dispatch.running, .dispatch.failed, .dispatch.tokens.output] | join(\"|\")" "waiting|false|false|7"
 check "finished dispatch is not lost"     "[.goals[].reasons[]? | select(.code == \"session-lost\") | .text | select(contains(\"disp-b\"))] | length" 0
-check "dead lock needs you"               ".sessions[] | select(.id == \"disp-c\") | [.state, .dispatch.failed] | join(\"|\")" "needs-you|true"
-check "dispatch without a record is a row" "[.sessions[] | select(.id == \"$DD\")] | length" 1
-check "that row is dispatched"            ".sessions[] | select(.id == \"$DD\") | [.mode, .goal, .project, .resume, .state, .dispatch.id] | map(tostring) | join(\"|\")" "dispatched|demo/pushed-goal|demo|null|waiting|$DD"
-check "ordinary session has no dispatch"  ".sessions[] | select(.id == \"live-1\") | .dispatch" null
-check "hook wrote a record"              ".sessions[] | select(.id == \"hook-1\") | .project" demo
-check "hook ignores outside sessions"    "[.sessions[] | select(.id == \"out-1\")] | length" 0
+check "dead lock needs you"               ".harness_sessions[] | select(.id == \"disp-c\") | [.state, .dispatch.failed] | join(\"|\")" "needs-you|true"
+check "dispatch without a record is a row" "[.harness_sessions[] | select(.id == \"$DD\")] | length" 1
+check "that row is dispatched"            ".harness_sessions[] | select(.id == \"$DD\") | [.mode, .goal, .project, .resume, .state, .dispatch.id] | map(tostring) | join(\"|\")" "dispatched|demo/pushed-goal|demo|null|waiting|$DD"
+check "ordinary session has no dispatch"  ".harness_sessions[] | select(.id == \"live-1\") | .dispatch" null
+check "hook wrote a record"              ".harness_sessions[] | select(.id == \"hook-1\") | .project" demo
+check "hook ignores outside sessions"    "[.harness_sessions[] | select(.id == \"out-1\")] | length" 0
 hcheck() {  # name got expected
   if [ "$2" = "$3" ]; then echo "  ok      $1"
   else echo "  FAIL    $1 (expected '$3', got '$2')"; fail=1; fi

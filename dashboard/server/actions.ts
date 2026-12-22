@@ -217,7 +217,7 @@ export async function cloneBlockers(main: string): Promise<string[]> {
 }
 
 export function openSessions(snap: Obj, worktreeId: string | null = null, project: string | null = null): Obj[] {
-  return snap.sessions.filter((s: Obj) => s.state !== "ended" && s.state !== "lost"
+  return snap.harness_sessions.filter((s: Obj) => s.state !== "ended" && s.state !== "lost"
     && ((truthy(worktreeId) && get(s, "worktree_id") === worktreeId) || (truthy(project) && get(s, "project") === project)));
 }
 

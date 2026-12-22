@@ -1,7 +1,7 @@
 // One snapshot of everything in a control center.
 //
 // Reads the durable record (PROJECT.md, goal files), the machine state (git
-// worktrees under code/), the session registry (.state/sessions/, written
+// worktrees under code/), the session registry (.state/harness-sessions/, written
 // by bin/adapters/claude-session.sh), and optionally the network (git
 // fetch, GitHub PRs and releases through `gh`). It classifies every goal
 // as active, paused, needing cleanup, or finished, and every worktree by how
@@ -10,6 +10,7 @@
 // Rule: a failed read is not an observation. When a source cannot be read,
 // the field is null and the error is listed; nothing is reported as "no
 // change" or "not merged" because a command failed.
+import { harnessSessionsDir } from "./state-dirs.ts";
 import fs from "node:fs";
 import path from "node:path";
 import type { Obj } from "./util.ts";
@@ -665,8 +666,8 @@ export class Center {
       repos: g.repos,
       worktrees: worktrees.sort((a, b) => cmpTuple(wkey(a), wkey(b))),
       goals,
-      sessions,
-      chats,
+      harness_sessions: sessions,
+      sessions: chats,
       counts,
     };
   }
@@ -691,7 +692,7 @@ export class Center {
       if (n) out.push(`projects/${pr.slug}/goals/: ${n} goal ${n === 1 ? "file uses" : "files use"} the old key worktree:, from before a goal had a list of worktrees; run bin/migrate-goals`);
     }
     const hasTask = (o: unknown) => typeof o === "object" && o !== null && "task" in o;
-    const sdir = path.join(this.root, ".state", "sessions");
+    const sdir = harnessSessionsDir(this.root);
     let sessions = 0;
     for (const n of isDir(sdir) ? fs.readdirSync(sdir) : []) {
       if (!n.endsWith(".json")) continue;
@@ -703,7 +704,7 @@ export class Center {
     }
     const dispatches = dispatchIds(this.root).filter((id) => hasTask(readMeta(this.root, id))).length;
     const chats = listChats(this.root).filter((m) => Array.isArray(m.events) && m.events.some(hasTask)).length;
-    for (const [where, n] of [[".state/sessions/", sessions], [".state/dispatch/", dispatches], [".state/chat/", chats]] as const) {
+    for (const [where, n] of [[".state/harness-sessions/", sessions], [".state/dispatch/", dispatches], [".state/sessions/", chats]] as const) {
       if (n) out.push(`${where}: ${n} ${n === 1 ? "record" : "records"} ${old}`);
     }
     return out;
@@ -894,7 +895,7 @@ export class Center {
 
   // ---- sessions --------------------------------------------------------------
   async sessions(worktrees: Obj[], _projects: Obj[]): Promise<Obj[]> {
-    const sdir = path.join(this.root, ".state", "sessions");
+    const sdir = harnessSessionsDir(this.root);
     const wtPaths: [string, Obj][] = worktrees.filter((w) => !w.missing).map((w) => [realpath(w.path), w]);
     wtPaths.sort((a, b) => b[0].length - a[0].length);
     const cutoff = now() - SESSION_KEEP_DAYS * DAY;

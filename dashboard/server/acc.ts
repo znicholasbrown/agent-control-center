@@ -8,9 +8,10 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  attachedGoals, type ChatEvent, type ChatMeta, createChat, deleteChat, displayTitle, listChats, migrateDispatches, pruneChats, readChat,
+  attachedGoals, type ChatEvent, type ChatMeta, createChat, deleteChat, migrateDispatches, pruneChats, readChat,
   recordProject, storeChat, updateChat,
 } from "./chat.ts";
+import { migrateStateDirs } from "./state-dirs.ts";
 import { setGoalStatus } from "./actions.ts";
 import { statusMain } from "./cli.ts";
 import {
@@ -46,29 +47,6 @@ export function runScript(root: string, rel: string, args: string[]): Promise<nu
 const script = (rel: string) => (args: string[], root: string) => runScript(root, rel, args);
 
 const WT_SCRIPTS: Record<string, string> = { new: "bin/wt-new", ls: "bin/wt-ls", prune: "bin/wt-prune" };
-
-async function sessionsMain(args: string[], root: string): Promise<number> {
-  const usage = "usage: acc sessions [--json] [--all]";
-  const bad = args.filter((a) => a !== "--json" && a !== "--all");
-  if (bad.length) {
-    process.stderr.write(`${usage}\n`);
-    return 2;
-  }
-  const all = args.includes("--all");
-  const rows = (await new Center(root).sessions([], [])).filter((s) => all || s.state !== "ended");
-  let text: string;
-  if (args.includes("--json")) {
-    text = JSON.stringify(rows, null, 1) + "\n";
-  } else {
-    text = rows.map((s) => {
-      const where = s.goal || (path.relative(root, s.cwd) || ".");
-      return [s.state.padEnd(9), String(s.agent).padEnd(7), String(s.id).slice(0, 8), where, s.resume ?? ""]
-        .join("  ").trimEnd() + "\n";
-    }).join("");
-  }
-  await new Promise<void>((resolve) => process.stdout.write(text, () => resolve()));
-  return 0;
-}
 
 function onPath(bin: string): boolean {
   for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
@@ -510,12 +488,12 @@ function firstPrompt(root: string, meta: DispatchMeta, chat: ChatMeta | null): s
  */
 function turnEnv(root: string, meta: DispatchMeta, chat: ChatMeta | null): NodeJS.ProcessEnv {
   // The runner inherits the caller's environment, which may be another agent's turn.
-  const { ACC_GOAL: _t, ACC_CHAT: _c, ACC_AGENT: _a, ...env } = process.env;
+  const { ACC_GOAL: _t, ACC_SESSION: _s, ACC_CHAT: _c, ACC_AGENT: _a, ...env } = process.env;
   const goals = chat ? attachedGoals(chat).map((t) => t.goal) : meta.goal ? [meta.goal] : [];
   return {
     ...env, PATH: [path.join(root, "bin"), env.PATH].filter(Boolean).join(path.delimiter),
     ACC_MODE: "dispatched", ACC_AGENT: meta.agent,
-    ...(chat ? { ACC_CHAT: chat.chat_id } : {}),
+    ...(chat ? { ACC_SESSION: chat.chat_id, ACC_CHAT: chat.chat_id } : {}),
     ...(goals.length === 1 ? { ACC_GOAL: goals[0] } : {}),
   };
 }
@@ -562,7 +540,7 @@ async function turnMain(root: string, id: string): Promise<number> {
       pruneDispatches(root, DISPATCH_KEEP_DAYS);
       pruneChats(root, DISPATCH_KEEP_DAYS);
     } catch (e: any) {
-      process.stderr.write(`acc: cannot remove old dispatches and chats: ${e.message}\n`);
+      process.stderr.write(`acc: cannot remove old dispatches and sessions: ${e.message}\n`);
     }
     // One turn: the message and model given, its items appended to the log.
     const runTurn = async (message: string, model: string | null): Promise<void> => {
@@ -601,7 +579,7 @@ async function turnMain(root: string, id: string): Promise<number> {
         let argv: string[];
         if (first) {
           const prompt = firstPrompt(root, meta, chat);
-          if (prompt === null) throw new Error(`acc: dispatch ${id} has no chat and no goal`);
+          if (prompt === null) throw new Error(`acc: dispatch ${id} has no session and no goal`);
           argv = harness.firstTurn(joinParts(prompt, note, message), model, id);
         } else {
           argv = harness.nextTurn(meta.session_id as string, joinParts(note, message), model);
@@ -745,16 +723,16 @@ async function turnMain(root: string, id: string): Promise<number> {
   return 0;
 }
 
-// --- acc chat ----------------------------------------------------------------
+// --- acc session ----------------------------------------------------------------
 // A chat belongs to one project and has at most one dispatch per harness. Its
 // dispatches run in the project folder. Goals attach to it and detach from it.
 
-const CHAT_USAGE = "usage: acc chat new <project> [--goal <goal>] [--title <title>]"
-  + " | send <chat> --agent claude|codex [--model <model>] [--wait] -- <message>"
-  + " | adopt <session> | attach [<chat>] <goal> | detach [<chat>] <goal> | rename <chat> <title> | rename <chat> --auto"
-  + " | archive <chat>... | unarchive <chat>... | rm <chat> | ls [<project>] [--json]"
+const CHAT_USAGE = "usage: acc session new <project> [--goal <goal>] [--title <title>]"
+  + " | send <session> --agent claude|codex [--model <model>] [--wait] -- <message>"
+  + " | adopt <session> | attach [<session>] <goal> | detach [<session>] <goal> | rename <session> <title> | rename <session> --auto"
+  + " | archive <session>... | unarchive <session>... | rm <session> | ls [<project>] [--all] [--json]"
   + " (a <message> or <title> of - is read from stdin)";
-const NEW_CHAT_TITLE = "New chat";
+const NEW_CHAT_TITLE = "New session";
 const IN_TERMINAL = "acc: the session runs in a terminal; stop it there, or take it over on the status page";
 const TITLE_MAX = 80;
 const SLUG_RE = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/;
@@ -782,7 +760,7 @@ function migrate(root: string): string | null {
     migrateDispatches(root);
     return null;
   } catch (e: any) {
-    return `acc: cannot move old dispatches into chats: ${e?.message ?? e}`;
+    return `acc: cannot move old dispatches into sessions: ${e?.message ?? e}`;
   }
 }
 
@@ -800,9 +778,9 @@ function chatGoal(root: string, project: string, arg: string): string {
 function findChat(root: string, id: string): ChatMeta | string {
   try {
     // A terminal session gets its stored chat on its first command.
-    return storeChat(root, id) ?? `acc: no chat ${id}`;
+    return storeChat(root, id) ?? `acc: no session ${id}`;
   } catch {
-    return `acc: no chat ${id}`;
+    return `acc: no session ${id}`;
   }
 }
 
@@ -917,7 +895,7 @@ async function chatMain(args: string[], root: string): Promise<number> {
     const a = rest[i];
     if (tail || !a.startsWith("-")) positional.push(a);
     else if (a === "--") tail = true;
-    else if (a === "--wait" || a === "--json" || a === "--auto") flags.add(a.slice(2));
+    else if (a === "--wait" || a === "--json" || a === "--all" || a === "--auto") flags.add(a.slice(2));
     else if (["--goal", "--title", "--agent", "--model"].includes(a) && rest[i + 1] !== undefined) {
       (opts[a.slice(2)] ??= []).push(rest[++i]);
     } else return errorLine(CHAT_USAGE);
@@ -976,8 +954,8 @@ async function chatMain(args: string[], root: string): Promise<number> {
 
   if (sub === "attach" || sub === "detach") {
     if (extra([]) || positional.length < 1 || positional.length > 2) return errorLine(CHAT_USAGE);
-    const chatId = positional.length === 2 ? positional[0] : process.env.ACC_CHAT;
-    if (!chatId) return errorLine("acc: name the chat, or run this in a chat turn (ACC_CHAT is not set)");
+    const chatId = positional.length === 2 ? positional[0] : process.env.ACC_SESSION ?? process.env.ACC_CHAT;
+    if (!chatId) return errorLine("acc: name the session, or run this in a session turn (ACC_SESSION is not set)");
     const chat = findChat(root, chatId);
     if (typeof chat === "string") return errorLine(chat);
     const arg = positional[positional.length - 1];
@@ -1010,8 +988,8 @@ async function chatMain(args: string[], root: string): Promise<number> {
   }
 
   if (sub === "rename") {
-    // rename <chat> <title>: the user's title; automatic titles stop.
-    // rename <chat> --auto: back to the automatic title; the user's title stays as the fallback.
+    // rename <session> <title>: the user's title; automatic titles stop.
+    // rename <session> --auto: back to the automatic title; the user's title stays as the fallback.
     const auto = flags.has("auto");
     if (extra(["auto"]) || positional.length !== (auto ? 1 : 2)) return errorLine(CHAT_USAGE);
     const title = auto ? "" : argText(positional[1]).trim();
@@ -1051,22 +1029,24 @@ async function chatMain(args: string[], root: string): Promise<number> {
     if (extra([]) || positional.length !== 1) return errorLine(CHAT_USAGE);
     const chat = findChat(root, positional[0]);
     if (typeof chat === "string") return errorLine(chat);
-    if (!deleteChat(root, chat.chat_id)) return errorLine("acc: a turn is running in this chat; stop it first");
+    if (!deleteChat(root, chat.chat_id)) return errorLine("acc: a turn is running in this session; stop it first");
     return 0;
   }
 
   if (sub === "ls") {
-    if (extra(["json"]) || positional.length > 1) return errorLine(CHAT_USAGE);
+    if (extra(["json", "all"]) || positional.length > 1) return errorLine(CHAT_USAGE);
     const project = positional[0];
-    const chats = listChats(root)
+    const center = new Center(root);
+    const rows = center.chats(await center.sessions([], []))
       .filter((c) => !project || c.project === project)
-      .map((c) => ({ ...c, goals: attachedGoals(c).map((t) => t.goal) }));
+      .filter((c) => flags.has("all") || (c.state !== "ended" && !c.archived));
     if (flags.has("json")) {
-      await writeOut(JSON.stringify(chats, null, 1) + "\n");
+      await writeOut(JSON.stringify(rows, null, 1) + "\n");
       return 0;
     }
-    await writeOut(chats.map((c) =>
-      [c.chat_id, c.project, displayTitle(c), c.goals.join(",")].join("  ").trimEnd() + "\n").join(""));
+    await writeOut(rows.map((c) =>
+      [(c.archived ? "archived" : c.state).padEnd(9), c.agents.join(",").padEnd(7), c.id,
+        c.goals.join(",") || c.project || "-", c.title, c.resume ?? ""].join("  ").trimEnd() + "\n").join(""));
     return 0;
   }
 
@@ -1084,12 +1064,13 @@ export const COMMANDS: AccCommand[] = [
     run: dispatchMain,
   },
   {
-    name: "chat",
-    summary: "Work with chats: chat new <project> [--goal g], send <chat> --agent a -- <message>,"
-      + " adopt <session>, attach|detach [<chat>] <goal>, rename <chat> <title>|--auto, archive|unarchive <chat>..., rm <chat>, ls [<project>] [--json]",
+    name: "session",
+    summary: "Work with sessions: session new <project> [--goal g], send <session> --agent a -- <message>,"
+      + " attach|detach [<session>] <goal>, rename <session> <title>|--auto, archive|unarchive <session>..., rm <session>, ls [<project>] [--all] [--json]",
     run: chatMain,
   },
-  { name: "sessions", summary: "List agent sessions that have not ended (--all, --json)", run: sessionsMain },
+  { name: "chat", summary: "The old name of session; it still works", run: chatMain },
+  { name: "sessions", summary: "The same as session ls: list the open sessions; --all adds the ended and archived ones", run: (a, r) => chatMain(["ls", ...a], r) },
   { name: "dashboard", summary: "Start, stop, or inspect the status page", run: script("bin/dashboard") },
   {
     name: "wt",
@@ -1137,6 +1118,7 @@ export async function main(argv: string[], root: string): Promise<number> {
     process.stderr.write(`acc: unknown command '${argv[0]}'\n${helpText()}`);
     return 2;
   }
+  migrateStateDirs(root);
   return cmd.run(argv.slice(1), root);
 }
 

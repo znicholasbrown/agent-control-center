@@ -17,7 +17,7 @@ export interface DispatchMeta {
   // The `isolated` file holds this switch; only old folders have it in meta.json.
   // Views and the status page report the result of isIsolated here.
   isolated?: boolean;
-  // Set when the chat adopted a session that started in a terminal (acc chat adopt):
+  // Set when the chat adopted a session that started in a terminal (acc session adopt):
   // the session exists already, so the first turn of the chat resumes it.
   adopted_at?: string;
   // When the page took the session over from its terminal (Take over here). A

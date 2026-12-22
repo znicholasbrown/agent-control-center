@@ -140,7 +140,7 @@ watch(panelOpen, (v) => { if (!v && panelGoalId.value) void router.replace(withQ
 // The session's session runs in a terminal (T10c): the banner with the resume
 // command and Take over here stands in for the message box, so the session does
 // not send while the terminal holds the session. Take over stops the terminal's
-// process (POST /api/chat/takeover waits up to 10 s for it to exit); the button
+// process (POST /api/session/takeover waits up to 10 s for it to exit); the button
 // spins meanwhile (T10d). Once it exits, the banner stays hidden for that
 // process even before the next snapshot says so.
 const takenPid = ref<number | null>(null)

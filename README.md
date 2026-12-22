@@ -182,8 +182,9 @@ old key until then, and `wt-new` refuses to bind such a goal file.
 | `acc status` | Shows every goal, worktree, session, and release (same as `bin/status`). |
 | `acc run <project>/<goal> [--agent claude\|codex] [--model <model>] [--dry-run]` | Pulls the docs, starts the agent in the goal's worktree with a prompt that points at the goal file, then pushes the docs when the agent exits. `--dry-run` prints the command and starts nothing. |
 | `acc dispatch <project>/<goal> [--agent claude\|codex] [--model <model>] [--wait] [-- <message>]` | Starts a session without a terminal and prints its dispatch id. `acc dispatch --id <id> [--model <model>] [--wait] [--] <message>` continues it; `--model` applies to that turn only. `acc dispatch --stop <id>` stops the running turn. `acc dispatch --isolate <id> on\|off` turns the notes about other sessions off or on. `acc dispatch --wait-idle <id> [--timeout <seconds>]` waits until no turn runs (default 300 s); it exits 1 on timeout. |
-| `acc chat new <project> [--goal <goal>] [--title <title>]` | Starts a chat in the project and prints its id. `acc chat send <chat> --agent claude\|codex [--model <model>] [--wait] -- <message>` sends a message to that harness's session in the chat; while that session runs a turn, the message is queued (the command prints `queued <id>`) and runs as its next turn. `acc chat attach [<chat>] <goal>` and `acc chat detach [<chat>] <goal>` attach or detach a goal; in a chat turn, the chat id is optional. `acc chat rename <chat> <title>` renames it, which stops automatic titles for the chat; `acc chat rename <chat> --auto` goes back to the automatic title. `acc chat archive <chat>` archives it (the chat and its sessions stay) and `acc chat unarchive <chat>` brings it back, as does a new message. `acc chat adopt <session>` gives a session that started in a terminal a chat (or prints the chat that already continues it). `acc chat ls [<project>] [--json]` lists chats. |
-| `acc sessions [--json] [--all]` | Lists agent sessions that have not ended, with the command that resumes each one. `--all` includes ended sessions. |
+| `acc session new <project> [--goal <goal>] [--title <title>]` | Starts a session in the project and prints its id. `acc session send <session> --agent claude\|codex [--model <model>] [--wait] -- <message>` sends a message to that agent in the session; while the agent runs a turn, the message is queued (the command prints `queued <id>`) and runs as its next turn. `acc session attach [<session>] <goal>` and `acc session detach [<session>] <goal>` attach or detach a goal; in a session turn, the session id is optional. `acc session rename <session> <title>` renames it, which stops automatic titles for the session; `acc session rename <session> --auto` goes back to the automatic title. `acc session archive <session>...` archives sessions and deletes nothing. `acc session unarchive <session>...` brings them back, as does a new message. `acc chat` is the old name of this command and still works. |
+| `acc session ls [<project>] [--all] [--json]` | Lists the open sessions, with the command that continues each one in a terminal. `--all` adds the ended and archived sessions. |
+| `acc sessions [--all] [--json]` | The same as `acc session ls`. |
 | `acc dashboard` | Starts, stops, or inspects the status page. |
 | `acc goal new <goal> [--project <slug>] [--title <text>] [--description <text>] [--ticket <ref>]` | Creates a goal file without a worktree (same as `bin/goal-new`). |
 | `acc wt new\|ls\|prune` | Creates, lists, or prunes worktrees. |
@@ -206,67 +207,89 @@ refuses an action, the agent ends its turn and asks you a question. Your
 reply continues the session. Codex dispatch needs the Codex hooks
 trusted once: run `/hooks` in Codex.
 
-A chat belongs to one project and has one goal or none. Its sessions run
-in the project folder, at most one session per harness. You and its
-agents can attach a goal of the project to the chat and detach it
-(`acc chat attach` and `acc chat detach`). When you attach a goal, the
-chat's current goal is detached in the same step. The chat stores its
-title, its goal, and each attach or detach in `.state/chat/<id>/meta.json`.
-`acc dispatch <project>/<goal>` creates a new chat with that goal
+A session is one conversation with an agent. It starts on the status
+page, with `acc session new` or `acc dispatch`, or in a terminal when
+you run `claude` or `codex` inside the center. All of them are in one
+list. A session belongs to one project, or to none when it runs outside
+every project, and has one goal or none. It has at most one agent per
+harness. You and its agents can attach a goal of the project to the
+session and detach it (`acc session attach` and `acc session detach`).
+When you attach a goal, the current goal is detached in the same step.
+`acc dispatch <project>/<goal>` creates a new session with that goal
 attached.
 
-A chat gets an automatic title. After the chat's first turn, and again
-after every fifth turn, the status page server runs the summarizer
-command (the Settings command for session summaries) with
-`dashboard/server/title-prompt.md` and the chat's messages. It saves the
-reply as `auto_title` in the chat's meta. A rename (`acc chat rename`,
-or the page) sets `title_source` to `user`, and automatic titles stop
-for that chat. `acc chat rename <chat> --auto`, or `Use automatic
-title` on the page, sets it back to `auto`. The page shows the renamed
-title when `title_source` is `user`, else the automatic title, else the
-first line of the first message. A failed run leaves the title as it is.
-Titles run only while the status page server runs.
+**Harness session** is the name in the code and the records for the
+agent CLI's own session, which `claude --resume` continues. The hooks
+write one record for each in `.state/harness-sessions/<id>.json`. A
+session's title, goal changes, and archive time are in
+`.state/sessions/<id>/meta.json`. A session that started in a terminal
+gets that file when you first act on it: send a message, rename it,
+archive it, or attach a goal. Older centers kept these in
+`.state/sessions/` and `.state/chat/`. The first `acc` command or status
+page start after the update moves them, and leaves `.state/chat` as a
+link for programs that still run. Restart the status page after the
+update.
 
-A chat and a terminal can take turns with one session. Only one of them
-writes to the session at a time:
+**Archive** marks a session as finished with, and deletes nothing. An
+archived session asks for no attention and has no tab. To archive:
 
-- While a chat's session runs in a terminal (its session record is
+- Click the archive button on a session, wherever it shows.
+- Press `E` on a session row, on a selection, or on an open session.
+- Click `Archive all` on a group of the Sessions page.
+
+`Undo` in the message brings the sessions back. So does a new message,
+or a new prompt in the session's terminal.
+
+A session gets an automatic title. After its first turn on the status
+page, and again after every fifth turn, the status page server runs the
+summarizer command (the Settings command for session summaries) with
+`dashboard/server/title-prompt.md` and the session's messages. It saves
+the reply as `auto_title` in the session's meta. A rename
+(`acc session rename`, or the page) sets `title_source` to `user`, and
+automatic titles stop for that session. `acc session rename <session>
+--auto`, or `Use automatic title` on the page, sets it back to `auto`.
+The page shows the renamed title when `title_source` is `user`, else the
+automatic title, else the first line of the first message. A failed run
+leaves the title as it is. Titles run only while the status page server
+runs.
+
+The status page and a terminal can take turns with one session. Only one
+of them writes to it at a time:
+
+- While a session runs in a terminal (its harness session record is
   interactive, has not ended, and its process has the recorded start
-  time), the chat shows the resume command, Copy resume command, and
-  Take over here in place of the message box, and `acc chat send`
-  refuses. Take over here (`POST /api/chat/takeover`) checks the
+  time), the page shows the resume command, Copy resume command, and
+  Take over here in place of the message box, and `acc session send`
+  refuses. Take over here (`POST /api/session/takeover`) checks the
   process's start time, sends it SIGTERM, and waits up to 10 seconds
-  for it to exit. If it does not exit, the page says so and the chat
-  stays as it was.
-- Continue in chat, on a terminal session's details or row menu
-  (`acc chat adopt <session>`, `POST /api/chat/adopt`), makes a chat
-  that resumes the session in its own folder.
-- A chat reads the harness transcript (`transcript_path`: a Claude Code
-  JSONL file or a Codex session file) and shows the turns that ran in
-  the terminal, marked with a terminal icon, with its own turns in time
-  order. They are read each time, not stored in the chat.
-- The chat header copies the command that continues the session in a
-  terminal: the session record's `resume_command`, else
+  for it to exit. If it does not exit, the page says so and the session
+  stays in the terminal.
+- When the terminal process has ended, the message box continues the
+  session in its own folder.
+- The page reads the harness transcript (`transcript_path`: a Claude
+  Code JSONL file or a Codex session file) and shows the turns that ran
+  in the terminal, marked with a terminal icon, with the other turns in
+  time order. They are read each time, not stored.
+- The session header copies the command that continues the session in a
+  terminal: the record's `resume_command`, else
   `cd <folder> && <harness> --resume <id>`.
 
-The sessions of one chat can run turns at the same time. Each session
-has its own lock. Before each message, the control center adds a note
-to the prompt. The note lists the other sessions in the chat that ran
-or ended turns since this session's last message, or that run a turn
-now, with the path to each session log. The user item in `turns.jsonl`
-stores the note and the model of the turn. A session with
-`--isolate <id> on` gets no note.
+The agents of one session can run turns at the same time. Each has its
+own lock. Before each message, the control center adds a note to the
+prompt. The note lists the other agents in the session that ran or ended
+turns since this agent's last message, or that run a turn now, with the
+path to each log. The user item in `turns.jsonl` stores the note and the
+model of the turn. An agent with `--isolate <id> on` gets no note.
 
-On the status page, the sidebar lists the recent chats, and `New chat`
-starts one. A goal row and the goal panel also have `New chat`, which
-starts a chat with that goal attached. The session panel of a
-dispatched session links to its chat (`Open chat`). A chat page shows
-the conversation, a `Stop` button while a turn runs, a `Show` filter
-for one harness, and the message box with a harness and model picker.
-The model picker lists the models each harness keeps in its local
-catalog (`~/.claude/cache/model-catalog/` for Claude Code,
+On the status page, the sidebar lists the recent sessions, and
+`New session` starts one. A goal row and the goal panel also have
+`New session`, which starts a session with that goal attached. A session
+page shows the conversation, a `Stop` button while a turn runs, a `Show`
+filter for one harness, and the message box with a harness and model
+picker. The model picker lists the models each harness keeps in its
+local catalog (`~/.claude/cache/model-catalog/` for Claude Code,
 `~/.codex/models_cache.json` for Codex) and the models used in the
-chat. To use a model that is not listed, type its name and pick
+session. To use a model that is not listed, type its name and pick
 `Use <name>`; the picker then keeps that name for the harness.
 
 To add an image to a message, paste it into the message box. The
@@ -281,11 +304,11 @@ with its file path, and the agent opens each file with its file tools.
 Next to the conversation is a panel with these tabs. The tab row does
 not scroll: the file tabs share its width.
 
-- `Context`: the attached goal, the chat's sessions, related sessions,
-  and the goal's worktrees. Each session shows its token totals and a
+- `Context`: the attached goal, the session's agents, related sessions,
+  and the goal's worktrees. Each agent shows its token totals and a
   `Notes about other sessions` switch that turns its notes on or off.
 - `Files`: a search over the attached goal's worktrees and the project
-  docs, the files the chat's agents read or edited, the goal files and
+  docs, the files the session's agents read or edited, the goal files and
   notes, and the worktrees with their files.
 - One tab for each open file, at most 5. A file shows as rendered
   Markdown in `Preview`. `Edit` opens an editor, and `Save` (or Cmd+S)
@@ -298,16 +321,16 @@ the reply (its progress notes and tool calls, in order) folds into one
 line, such as `43 steps and 24 updates`; click it to read the work.
 While a turn runs, the newest tool call shows under that line.
 
-While a session runs a turn, `Send` reads `Queue`. A queued message
+While an agent runs a turn, `Send` reads `Queue`. A queued message
 shows above the message box, where you can remove it. When the turn
-ends, the queued messages run together as the session's next turn.
+ends, the queued messages run together as the agent's next turn.
 `Stop` drops the queued messages and puts their text back in the
 message box. Claude Code and the Codex app server can also take a
 message in the middle of a turn; the control center does not use that
 yet, because its runner starts one harness process per turn.
 
-The message box keeps your draft in the browser for each chat, so a
-reload or a visit to another chat does not lose it. A send clears it.
+The message box keeps your draft in the browser for each session, so a
+reload or a visit to another session does not lose it. A send clears it.
 
 Under each agent turn, a chip names each file that the turn edited. A
 click opens the file in the panel.
@@ -355,7 +378,7 @@ session, or repo, and `?` for the keyboard shortcuts.
 | Active, Paused, Needs cleanup, Finished | Goals by goal file `status:` and project status. |
 | Worktrees | Each worktree's progress from local commit to release. Removes worktrees that hold finished work. |
 | Releases | Each repository's latest release, and which of your merged changes it does not include yet. |
-| Sessions | Agent sessions that are working, waiting on you, or lost (ended without saving). |
+| Sessions | Every session, grouped by state: waiting on you, working, idle, lost (ended without saving), ended, and archived. |
 | Projects | A card per project: status, disk use, and clones that no worktree or open goal uses. Finished projects have their own tab. |
 | A project | One project's page, from the sidebar: its Goal section, what needs attention, goals, worktrees, sessions, and clones. |
 
@@ -376,17 +399,16 @@ A leading `-` excludes (`-is:merged`). Repeat `project:`, `repo:`, or
 copied link keeps it. A qualifier that a page cannot use shows as a
 dashed chip and does not filter.
 
-To search chats, click `Search chats` in the goal list header, or pick
-it in the command palette (`Cmd+K`). The search lists chats, archived
-chats, and the sessions that no chat stands for (terminal sessions),
-newest activity first. Plain words match a chat's title and the text of
-its messages; each result shows the text around the first word. The
-same qualifiers work. A chat also knows `is:working`, `is:needs-you`,
-`is:waiting` (with `is:unread` and `is:idle`), `is:lost`, `is:open` (it
-has a tab on this browser), `is:archived`, and `has:goal`; a session
-also knows `is:terminal`. Press Enter to open the first result. The
-server finds the words in messages with `GET /api/chat/find?w=<word>`
-(repeat `w`).
+To search sessions, click `Search sessions` in the goal list header, or
+pick it in the command palette (`Cmd+K`). The search lists every
+session, also the archived ones, newest activity first. Plain words
+match a session's title and the text of its messages; each result shows
+the text around the first word. The same qualifiers work. A session also
+knows `is:working`, `is:needs-you`, `is:waiting` (with `is:unread` and
+`is:idle`), `is:lost`, `is:open` (it has a tab on this browser),
+`is:archived`, `is:terminal`, and `has:goal`. Press Enter to open the
+first result. The server finds the words in messages with
+`GET /api/session/find?w=<word>` (repeat `w`).
 
 A goal **needs cleanup** when its record and the repository disagree, or
 when nobody touched it for 14 days. Examples: the PR merged but the
@@ -420,9 +442,9 @@ Before each deletion, the server checks the state again. It refuses if
 a session is open in the folder. If git-ignored files such as `.env`
 would be deleted, the page lists them and asks again.
 
-Sessions come from a hook that `bin/link.sh` installs. It writes one
-file per session to `.state/sessions/` (not committed). It records
-where the session works and its last event; it does not record the
+The page learns about terminal sessions from a hook that `bin/link.sh`
+installs. It writes one file per harness session to
+`.state/harness-sessions/` (not committed). It records where the session works and its last event; it does not record the
 conversation, except the first and last prompt, cut to 200 characters.
 
 #### Project icons
@@ -529,7 +551,7 @@ repeat.
 goal file a "handoff". `bin/link.sh`, which `bootstrap.sh` and the
 template update run on each machine, also runs `bin/migrate-goals`. That
 script moves each `projects/<slug>/handoffs/` folder to `goals/` and
-updates the session and chat records on this machine. It is safe to run
+updates the session records on this machine. It is safe to run
 again. Run it when no agent sessions run (check with `acc sessions`),
 because a running session still uses the old names.
 

@@ -3,6 +3,7 @@
 // while a live terminal session record names the session, the chat does not
 // send. "Take over here" stops the terminal's agent process so that the chat
 // can continue the session.
+import { harnessSessionsDir } from "./state-dirs.ts";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -15,7 +16,7 @@ const SESSION_ID_RE = /^[A-Za-z0-9._-]+$/;
 export function readRecord(root: string, sessionId: string): SessionRecord | null {
   if (!SESSION_ID_RE.test(sessionId)) return null;
   try {
-    const raw = JSON.parse(fs.readFileSync(path.join(root, ".state", "sessions", `${sessionId}.json`), "utf8"));
+    const raw = JSON.parse(fs.readFileSync(path.join(harnessSessionsDir(root), `${sessionId}.json`), "utf8"));
     return readSessionRecord(raw, sessionId);
   } catch {
     return null;
@@ -112,6 +113,6 @@ export async function takeOver(root: string, chatId: string, waitMs = 10_000, po
   }
   return {
     ok: false, code: 409,
-    error: `${name} in the terminal (pid ${pid}) did not stop within ${Math.round(waitMs / 1000)} seconds. The chat did not take over.`,
+    error: `${name} in the terminal (pid ${pid}) did not stop within ${Math.round(waitMs / 1000)} seconds. The session stays in the terminal.`,
   };
 }

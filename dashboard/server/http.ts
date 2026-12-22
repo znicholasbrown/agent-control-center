@@ -210,8 +210,8 @@ export class State {
     snap.git_passes = this.gitPasses;
     snap.actions = this.log.slice(0, 20);
     this.assembled = { at: now(), snap };
-    this.summarizer.consider((snap.sessions ?? []).filter((s: Obj) => !s.archived));
-    this.titler.consider(snap.chats ?? []);
+    this.summarizer.consider((snap.harness_sessions ?? []).filter((s: Obj) => !s.archived));
+    this.titler.consider(snap.sessions ?? []);
     return snap;
   }
 
@@ -448,14 +448,6 @@ export function makeServer(state: State, token: string,
     }
     if (p === "/api/settings") return send(res, 200, settingsView(state));
     if (p === "/api/project/new") return send(res, 200, newProject.formInfo(state.center));
-    if (p === "/api/session/context") {
-      // The recent messages the session hook saved (for summaries), for the session panel.
-      const id = new URLSearchParams(query).get("id") ?? "";
-      if (!/^[A-Za-z0-9-]+$/.test(id)) return send(res, 400, { error: "bad session id" });
-      const f = summarizer.contextFile(state.center.root, id);
-      if (!isFile(f)) return send(res, 404, { error: "no messages saved for this session" });
-      return send(res, 200, { messages: summarizer.parseContext(fs.readFileSync(f, "utf8")), at: iso(fs.statSync(f).mtimeMs / 1000) });
-    }
     if (p === "/api/dispatch/log") {
       // The log of one dispatch. Read only: a stale lock is
       // reported, never repaired here.
@@ -479,7 +471,7 @@ export function makeServer(state: State, token: string,
       // The models each harness offers, from the catalogs the harnesses keep on disk. Read only.
       return send(res, 200, harnessModels(os.homedir()));
     }
-    if (p === "/api/chat/image") {
+    if (p === "/api/session/image") {
       // A pasted image, for the previews and the conversation. The name is its hash: it never changes.
       const f = imageFile(imageDir(), new URLSearchParams(query).get("name") ?? "");
       if (!f) return send(res, 404, { error: "not found" });
@@ -489,7 +481,7 @@ export function makeServer(state: State, token: string,
       res.setHeader("Cache-Control", "private, max-age=31536000, immutable");
       return res.end(fs.readFileSync(f.file));
     }
-    if (p === "/api/chat/upload") {
+    if (p === "/api/session/upload") {
       // An attached file that is not an image: always a download, never shown as a page.
       const name = new URLSearchParams(query).get("name") ?? "";
       const f = uploadFile(imageDir(), name);
@@ -501,53 +493,53 @@ export function makeServer(state: State, token: string,
       res.setHeader("Cache-Control", "private, max-age=31536000, immutable");
       return res.end(fs.readFileSync(f));
     }
-    if (p === "/api/chat") {
+    if (p === "/api/session") {
       // One chat: its attached goals and the log of each of its sessions, oldest first. Read only.
       const id = new URLSearchParams(query).get("id") ?? "";
-      if (!CHAT_ID.test(id)) return send(res, 400, { error: "bad chat id" });
+      if (!CHAT_ID.test(id)) return send(res, 400, { error: "bad session id" });
       const root = state.center.root;
       const found = loadChat(root, id);
-      if (!found) return send(res, 404, { error: "no such chat" });
+      if (!found) return send(res, 404, { error: "no such session" });
       const { chat, views } = found;
       const sessions = views
         .sort((a, b) => (a.meta.created_at < b.meta.created_at ? -1 : a.meta.created_at > b.meta.created_at ? 1 : 0))
         .map((v) => ({ meta: v.meta, items: chatItems(root, v.meta), running: v.running, stale: v.stale, queue: readQueue(root, v.id) }));
       return send(res, 200, { chat, goals: attachedGoals(chat), sessions });
     }
-    if (p === "/api/chat/find") {
+    if (p === "/api/session/find") {
       // Chat search: for each chat whose messages contain some of the words (w, repeated), which ones and an excerpt. Read only.
       const words = new URLSearchParams(query).getAll("w");
       return send(res, 200, { hits: findInChats(state.center.root, words) });
     }
-    if (p === "/api/chat/files" || p === "/api/chat/search" || p === "/api/chat/resolve" || p === "/api/chat/diff" || p === "/api/chat/dir") {
+    if (p === "/api/session/files" || p === "/api/session/search" || p === "/api/session/resolve" || p === "/api/session/diff" || p === "/api/session/dir") {
       // What a chat can open: files its agents touched, its project docs, its worktrees. Read only.
       const params = new URLSearchParams(query);
       const id = params.get("id") ?? "";
-      if (!CHAT_ID.test(id)) return send(res, 400, { error: "bad chat id" });
+      if (!CHAT_ID.test(id)) return send(res, 400, { error: "bad session id" });
       const root = state.center.root;
       const chat = loadChat(root, id)?.chat;
-      if (!chat) return send(res, 404, { error: "no such chat" });
-      if (p === "/api/chat/resolve") {
+      if (!chat) return send(res, 404, { error: "no such session" });
+      if (p === "/api/session/resolve") {
         // A path an agent wrote in the chat: the file it names, or null (resolveChatPath).
         return send(res, 200, { path: resolveChatPath(root, chat, params.get("path") ?? "") });
       }
-      if (p === "/api/chat/diff") {
+      if (p === "/api/session/diff") {
         // One file's changes against its repo's last commit: "" for none, null outside git.
         const rel = params.get("path") ?? "";
         if (!resolveProjectPath(root, chat.project, rel, false)) return send(res, 400, { error: "not a file in this project" });
         return send(res, 200, { diff: fileDiff(root, chat.project, rel) });
       }
-      if (p === "/api/chat/dir") {
+      if (p === "/api/session/dir") {
         // One folder of one worktree of the chat, for the file tree (listDir).
         const entries = listDir(root, chat, params.get("in") ?? "", params.get("dir") ?? "");
-        if (!entries) return send(res, 400, { error: "not a folder of a worktree of this chat" });
+        if (!entries) return send(res, 400, { error: "not a folder of a worktree of this session" });
         return send(res, 200, { entries });
       }
-      if (p === "/api/chat/search") {
+      if (p === "/api/session/search") {
         // in: list one worktree of the chat (its center-relative path).
         const within = params.get("in") ?? undefined;
         if (within !== undefined && !chatWorktrees(root, chat).some((w) => w.path === within)) {
-          return send(res, 400, { error: "not a worktree of this chat" });
+          return send(res, 400, { error: "not a worktree of this session" });
         }
         return send(res, 200, { paths: searchFiles(root, chat, params.get("q") ?? "", within) });
       }
@@ -556,10 +548,10 @@ export function makeServer(state: State, token: string,
     if (p === "/api/file") {
       // One text file of the chat's project, with the mtime that a later save must send back.
       const params = new URLSearchParams(query);
-      const id = params.get("chat") ?? "";
-      if (!CHAT_ID.test(id)) return send(res, 400, { error: "bad chat id" });
+      const id = params.get("session") ?? "";
+      if (!CHAT_ID.test(id)) return send(res, 400, { error: "bad session id" });
       const chat = loadChat(state.center.root, id)?.chat;
-      if (!chat) return send(res, 404, { error: "no such chat" });
+      if (!chat) return send(res, 404, { error: "no such session" });
       const rel = params.get("path") ?? "";
       const real = resolveProjectPath(state.center.root, chat.project, rel, false);
       if (!real) return send(res, 400, { error: "not a file in this project" });
@@ -586,10 +578,10 @@ export function makeServer(state: State, token: string,
     if (p === "/api/file/raw") {
       // One file of the chat's project as its bytes: an image shows in the page; any other file downloads.
       const params = new URLSearchParams(query);
-      const id = params.get("chat") ?? "";
-      if (!CHAT_ID.test(id)) return send(res, 400, { error: "bad chat id" });
+      const id = params.get("session") ?? "";
+      if (!CHAT_ID.test(id)) return send(res, 400, { error: "bad session id" });
       const chat = loadChat(state.center.root, id)?.chat;
-      if (!chat) return send(res, 404, { error: "no such chat" });
+      if (!chat) return send(res, 404, { error: "no such session" });
       const rel = params.get("path") ?? "";
       const real = resolveProjectPath(state.center.root, chat.project, rel, false);
       if (!real) return send(res, 400, { error: "not a file in this project" });
@@ -638,7 +630,7 @@ export function makeServer(state: State, token: string,
     const cl = req.headers["content-length"];
     if (cl !== undefined && !/^\s*[+-]?\d+\s*$/.test(cl)) return send(res, 400, { error: "body is not JSON" });
     const n = cl === undefined ? 0 : parseInt(cl, 10);
-    const limit = req.url === "/api/file/save" ? SAVE_BODY_MAX : req.url === "/api/chat/image" || req.url === "/api/chat/upload" ? IMAGE_BODY_MAX : 65536;
+    const limit = req.url === "/api/file/save" ? SAVE_BODY_MAX : req.url === "/api/session/image" || req.url === "/api/session/upload" ? IMAGE_BODY_MAX : 65536;
     if (!(n >= 0 && n < limit)) return send(res, 400, { error: "bad Content-Length" });
     try {
       const raw = n ? await readBody(req, n) : Buffer.alloc(0);
@@ -726,14 +718,14 @@ export function makeServer(state: State, token: string,
 
     // The dispatch POSTs run `bin/acc dispatch` (no shell). A message goes after `--`, so
     // that one starting with "-" is still a message.
-    // `prefix` is the acc command: "dispatch" or "chat". `badCode` is the HTTP status of exit 2
+    // `prefix` is the acc command: "dispatch" or "session". `badCode` is the HTTP status of exit 2
     // (the CLI refused the request): 409 for a busy dispatch, 400 for a bad chat argument.
     // `onError` adds fields to an error answer (the chat id of a chat whose first send failed).
     // Page actions are the user's. The server may have started inside an agent's turn,
     // so drop the variables that make acc record that agent as the actor.
     // Run the acc of this server's own checkout against the served center. The center's
     // bin/acc can run other code (another branch), and the two must agree on arguments.
-    const { ACC_AGENT: _a, ACC_CHAT: _c, ACC_GOAL: _t, ...rest } = process.env;
+    const { ACC_AGENT: _a, ACC_SESSION: _s, ACC_CHAT: _c, ACC_GOAL: _t, ...rest } = process.env;
     const pageEnv = { ...rest, ACC_CENTER_ROOT: state.center.root };
     // input goes to the command's stdin. Text the user wrote goes that way, with "-" in
     // its place in args, never on the command line: some endpoint security tools
@@ -793,7 +785,7 @@ export function makeServer(state: State, token: string,
       const id = str("id");
       return CHAT_ID.test(id) ? id : null;
     };
-    if (p === "/api/chat/image") {
+    if (p === "/api/session/image") {
       // A pasted image: store it and return its name. Only the page's own token gets here.
       const data = str("data");
       if (!data || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) return send(res, 400, { error: "the image is not base64" });
@@ -804,7 +796,7 @@ export function makeServer(state: State, token: string,
         throw e;
       }
     }
-    if (p === "/api/chat/upload") {
+    if (p === "/api/session/upload") {
       // An attached file of any type: an image goes in with the pasted images. Returns its kind and name.
       const data = str("data");
       if (!data || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) return send(res, 400, { error: "the file is not base64" });
@@ -815,7 +807,7 @@ export function makeServer(state: State, token: string,
         throw e;
       }
     }
-    if (p === "/api/chat/new") {
+    if (p === "/api/session/new") {
       const project = str("project");
       const agent = str("agent");
       const model = str("model");
@@ -831,7 +823,7 @@ export function makeServer(state: State, token: string,
       if ("error" in full) return send(res, 400, { error: full.error });
       const created = await new Promise<{ id: string } | { code: number; error: string }>((resolve) => {
         const bin = ACC_BIN;
-        execFile(bin, ["chat", "new", project, ...goals.flatMap((t: string) => ["--goal", t])],
+        execFile(bin, ["session", "new", project, ...goals.flatMap((t: string) => ["--goal", t])],
           { timeout: 15000, encoding: "utf8", env: pageEnv }, (err, stdout, stderr) => {
             if (!err) return resolve({ id: String(stdout).trim() });
             const line = String(stderr).trim().split("\n").filter(Boolean).pop() ?? "";
@@ -839,91 +831,85 @@ export function makeServer(state: State, token: string,
           });
       });
       if ("error" in created) {
-        state.record("chat-new", project, false, created.error);
+        state.record("session-new", project, false, created.error);
         return send(res, created.code, { error: created.error });
       }
       // The chat now exists. When the send fails the chat stays: the error names it, so the
       // page can open it and the user can send again.
       const id = created.id;
-      return accCmd("chat", 409, "chat-new", id,
+      return accCmd("session", 409, "session-new", id,
         ["send", id, "--agent", agent, ...(model ? ["--model", model] : []), "--", "-"], () => ({ id }), undefined, { id }, full.message);
     }
-    if (p === "/api/chat/send") {
+    if (p === "/api/session/send") {
       const id = chatId();
-      if (!id) return send(res, 400, { error: "bad chat id" });
+      if (!id) return send(res, 400, { error: "bad session id" });
       const agent = str("agent");
       const model = str("model");
       const message = str("message");
       if (!agent || agent.startsWith("-") || model.startsWith("-")) return send(res, 400, { error: "bad agent or model" });
       if (!message.trim()) return send(res, 400, { error: "message is required" });
       const chat = loadChat(state.center.root, id)?.chat;
-      if (!chat) return send(res, 404, { error: "no such chat" });
+      if (!chat) return send(res, 404, { error: "no such session" });
       const full = messageWithImages(chat.project);
       if ("error" in full) return send(res, 400, { error: full.error });
-      return accCmd("chat", 409, "chat-send", id,
+      return accCmd("session", 409, "session-send", id,
         ["send", id, "--agent", agent, ...(model ? ["--model", model] : []), "--", "-"], () => ({ id }), undefined, {}, full.message);
     }
-    if (p === "/api/chat/takeover") {
+    if (p === "/api/session/takeover") {
       // Take over here: stop the terminal process of the chat's session (terminal.ts), so the chat can send.
       const id = chatId();
-      if (!id) return send(res, 400, { error: "bad chat id" });
+      if (!id) return send(res, 400, { error: "bad session id" });
       const chat = storeChat(state.center.root, id);
-      if (!chat) return send(res, 404, { error: "no such chat" });
+      if (!chat) return send(res, 404, { error: "no such session" });
       const held = chatTerminal(state.center.root, chat.chat_id);
       const r = await takeOver(state.center.root, chat.chat_id);
       // From now on the chat has the session's state, not the terminal's last record.
       if (r.ok && held) updateMeta(state.center.root, held.meta.dispatch_id, (m) => ({ ...m, taken_at: iso(now())! }));
-      state.record("chat-takeover", id, r.ok, r.ok ? `chat-takeover ${id}: stopped pid ${r.pid}` : r.error);
+      state.record("session-takeover", id, r.ok, r.ok ? `session-takeover ${id}: stopped pid ${r.pid}` : r.error);
       state.assembled = null;
       state.wake();
       void state.checkChanged();
       return r.ok ? send(res, 200, { ok: true }) : send(res, r.code, { error: r.error });
     }
-    if (p === "/api/chat/adopt") {
-      // Continue in chat: a chat for a session that started in a terminal. Returns the chat id.
-      const session = str("session");
-      if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(session)) return send(res, 400, { error: "bad session id" });
-      return accCmd("chat", 400, "chat-adopt", session, ["adopt", session], (out) => ({ id: out.split("\n")[0] }));
-    }
-    if (p === "/api/chat/attach" || p === "/api/chat/detach") {
+    if (p === "/api/session/attach" || p === "/api/session/detach") {
       const id = chatId();
-      if (!id) return send(res, 400, { error: "bad chat id" });
+      if (!id) return send(res, 400, { error: "bad session id" });
       const goal = str("goal");
       if (!goal || goal.startsWith("-")) return send(res, 400, { error: "goal is required" });
-      const verb = p === "/api/chat/attach" ? "attach" : "detach";
-      return accCmd("chat", 400, `chat-${verb}`, id, [verb, id, goal], () => ({ ok: true }));
+      const verb = p === "/api/session/attach" ? "attach" : "detach";
+      return accCmd("session", 400, `session-${verb}`, id, [verb, id, goal], () => ({ ok: true }));
     }
-    if (p === "/api/chat/rename") {
+    if (p === "/api/session/rename") {
       const id = chatId();
-      if (!id) return send(res, 400, { error: "bad chat id" });
+      if (!id) return send(res, 400, { error: "bad session id" });
       // auto: true goes back to the automatic title ("Use automatic title"); else title is the new title.
-      if (body.auto === true) return accCmd("chat", 400, "chat-rename", id, ["rename", id, "--auto"], () => ({ ok: true }));
+      if (body.auto === true) return accCmd("session", 400, "session-rename", id, ["rename", id, "--auto"], () => ({ ok: true }));
       const title = str("title").trim();
       if (!title) return send(res, 400, { error: "title is required" });
-      return accCmd("chat", 400, "chat-rename", id, ["rename", id, "--", "-"], () => ({ ok: true }), undefined, {}, title);
+      return accCmd("session", 400, "session-rename", id, ["rename", id, "--", "-"], () => ({ ok: true }), undefined, {}, title);
     }
-    if (p === "/api/chat/archive") {
+    if (p === "/api/session/archive") {
       // ids: the chats, one or many. archived: true archives them, false brings them back.
       const ids: unknown = body.ids;
       if (!Array.isArray(ids) || !ids.length || ids.length > 500 || ids.some((x) => typeof x !== "string" || !CHAT_ID.test(x))) {
-        return send(res, 400, { error: "bad chat ids" });
+        return send(res, 400, { error: "bad session ids" });
       }
       if (typeof body.archived !== "boolean") return send(res, 400, { error: "archived must be true or false" });
-      return accCmd("chat", 404, "chat-archive", ids.length === 1 ? ids[0] : `${ids.length} chats`,
+      return accCmd("session", 404, "session-archive", ids.length === 1 ? ids[0] : `${ids.length} sessions`,
         [body.archived ? "archive" : "unarchive", ...ids], () => ({ ok: true }));
     }
-    if (p === "/api/chat/delete") {
+    if (p === "/api/session/delete") {
       const id = chatId();
-      if (!id) return send(res, 400, { error: "bad chat id" });
+      if (!id) return send(res, 400, { error: "bad session id" });
       // Exit 2: a turn runs in the chat, or the chat is gone.
-      return accCmd("chat", 409, "chat-delete", id, ["rm", id], () => ({ ok: true }));
+      return accCmd("session", 409, "session-delete", id, ["rm", id], () => ({ ok: true }));
     }
     if (p === "/api/file/save") {
-      const id = str("chat");
-      if (!CHAT_ID.test(id)) return send(res, 400, { error: "bad chat id" });
+      const id = str("session");
+      if (!CHAT_ID.test(id)) return send(res, 400, { error: "bad session id" });
       const root = state.center.root;
       const chat = loadChat(root, id)?.chat;
-      if (!chat) return send(res, 404, { error: "no such chat" });
+      if (!chat) return send(res, 404, { error: "no such session" });
       if (typeof body.path !== "string" || typeof body.text !== "string" || typeof body.mtime !== "number") {
         return send(res, 400, { error: "path, text, and mtime are required" });
       }

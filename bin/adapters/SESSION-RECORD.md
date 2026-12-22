@@ -1,7 +1,7 @@
 # Session record, version 1
 
 Every agent adapter reports its sessions in one format. An adapter writes
-one JSON file per session at `.state/sessions/<session_id>.json`. The
+one JSON file per session at `.state/harness-sessions/<session_id>.json`. The
 status server reads only this format. It also reads old records that have
 no `version` field and maps them (see "Old records").
 

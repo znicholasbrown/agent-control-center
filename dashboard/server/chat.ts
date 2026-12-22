@@ -1,4 +1,4 @@
-// The on-disk store for chats: .state/chat/<id>/meta.json. A chat belongs to
+// The on-disk store for chats: .state/sessions/<id>/meta.json. A chat belongs to
 // one project, or to none when its session runs outside every project.
 // A terminal session needs no stored chat to show: loadChat derives one from its
 // record, with the session's id as the chat id. storeChat writes it, under the
@@ -11,6 +11,7 @@ import path from "node:path";
 import { chatDispatches, createDispatch, dispatchDir, dispatchIds, type DispatchView, lockState, readMeta, updateMeta, withGuard } from "./dispatch.ts";
 import type { SessionRecord } from "./session-record.ts";
 import { readRecord } from "./terminal.ts";
+import { sessionsDir } from "./state-dirs.ts";
 import { isDir, isFile, now, parseTime, realpath, ValueError } from "./util.ts";
 
 export interface ChatEvent {
@@ -30,7 +31,7 @@ export interface ChatMeta {
   title_source?: "auto" | "user";
   /** The chat's number of finished turns at the last automatic title run (chat-title.ts). */
   auto_title_turns?: number;
-  /** When the chat was archived (acc chat archive): it has no tab, and the Chats page lists it apart. Missing: not archived. */
+  /** When the chat was archived (acc session archive): it has no tab, and the Sessions page lists it apart. Missing: not archived. */
   archived_at?: string;
 }
 
@@ -43,8 +44,8 @@ export function displayTitle(m: Pick<ChatMeta, "title" | "auto_title" | "title_s
 export const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 export function chatDir(root: string, id: string): string {
-  if (!ID_RE.test(id)) throw new ValueError(`bad chat id: ${id}`);
-  return path.join(root, ".state", "chat", id);
+  if (!ID_RE.test(id)) throw new ValueError(`bad session id: ${id}`);
+  return path.join(sessionsDir(root), id);
 }
 
 const metaPath = (root: string, id: string) => path.join(chatDir(root, id), "meta.json");
@@ -66,7 +67,7 @@ function newChat(
   return m;
 }
 
-/** source "user": the title came from the user (acc chat new --title), so no automatic titles. */
+/** source "user": the title came from the user (acc session new --title), so no automatic titles. */
 export function createChat(root: string, project: string, title: string, source: "auto" | "user" = "auto"): ChatMeta {
   return newChat(root, project, title, new Date().toISOString().replace(/\.\d+Z$/, "Z"), [], source);
 }
@@ -152,10 +153,10 @@ export function storeChat(root: string, id: string): ChatMeta | null {
   if (found) return found;
   const r = readRecord(root, id);
   if (!r) return null;
-  const base = path.join(root, ".state", "chat");
+  const base = sessionsDir(root);
   fs.mkdirSync(base, { recursive: true });
   // Under a guard and checked again inside it, so that two commands never store it twice.
-  return withGuard(base, "the chat store", () => {
+  return withGuard(base, "the session store", () => {
     const again = have();
     if (again) return again;
     // The record's own times: storing a session is not activity in it.
@@ -173,9 +174,9 @@ export function storeChat(root: string, id: string): ChatMeta | null {
 
 /** Read, change, and write the chat as one step across processes. */
 export function updateChat(root: string, id: string, fn: (m: ChatMeta) => void): ChatMeta {
-  return withGuard(chatDir(root, id), `chat ${id}`, () => {
+  return withGuard(chatDir(root, id), `session ${id}`, () => {
     const m = readChat(root, id);
-    if (!m) throw new ValueError(`no chat ${id}`);
+    if (!m) throw new ValueError(`no session ${id}`);
     fn(m);
     writeChat(root, m);
     return m;
@@ -202,13 +203,13 @@ const SESSION_ID_RE = /^[A-Za-z0-9._-]+$/;
  */
 export function deleteChat(root: string, id: string): boolean {
   const dir = chatDir(root, id);
-  return withGuard(dir, `chat ${id}`, () => {
+  return withGuard(dir, `session ${id}`, () => {
     const ids = chatDispatches(root, id).map((v) => v.id);
     const holdAll = (rest: string[], fn: () => boolean): boolean => rest.length === 0 ? fn()
       : withGuard(dispatchDir(root, rest[0]), `dispatch ${rest[0]}`, () => holdAll(rest.slice(1), fn));
     return holdAll(ids, () => {
       if (ids.some((d) => lockState(root, d) === "running")) return false;
-      // The hook's records of the dispatches' sessions (.state/sessions/<session_id>.json):
+      // The hook's records of the dispatches' sessions (.state/harness-sessions/<session_id>.json):
       // left alone, the status page lists them as ended sessions. A Claude
       // session's id is its dispatch id; a Codex thread's id is in the meta.
       const sessionIds = new Set<string>();
@@ -219,7 +220,7 @@ export function deleteChat(root: string, id: string): boolean {
       }
       // The harness's own transcript stays: the session can still be resumed.
       for (const sid of sessionIds) {
-        for (const f of [["sessions", `${sid}.json`], ["session-context", `${sid}.txt`], ["session-summaries", `${sid}.json`]]) {
+        for (const f of [["harness-sessions", `${sid}.json`], ["session-context", `${sid}.txt`], ["session-summaries", `${sid}.json`]]) {
           fs.rmSync(path.join(root, ".state", ...f), { force: true });
         }
       }
@@ -252,7 +253,7 @@ export function pruneChats(root: string, days: number): void {
   for (const m of listChats(root)) {
     if (inUse.has(m.chat_id) || !old(m)) continue;
     const dir = chatDir(root, m.chat_id);
-    withGuard(dir, `chat ${m.chat_id}`, () => {
+    withGuard(dir, `session ${m.chat_id}`, () => {
       // Check again under the guard: a send may have created a dispatch meanwhile.
       if (chatDispatches(root, m.chat_id).length || !old(readChat(root, m.chat_id))) return;
       fs.rmSync(dir, { recursive: true, force: true });
@@ -261,7 +262,7 @@ export function pruneChats(root: string, days: number): void {
 }
 
 export function listChats(root: string): ChatMeta[] {
-  const base = path.join(root, ".state", "chat");
+  const base = sessionsDir(root);
   if (!isDir(base)) return [];
   return fs.readdirSync(base)
     .filter((n) => ID_RE.test(n))
@@ -277,7 +278,7 @@ export function listChats(root: string): ChatMeta[] {
  * inside it: a second process then finds nothing left to do.
  */
 export function migrateDispatches(root: string): number {
-  const base = path.join(root, ".state", "chat");
+  const base = sessionsDir(root);
   fs.mkdirSync(base, { recursive: true });
   return withGuard(base, "the dispatch migration", () => {
     const groups = new Map<string, { id: string; created_at: string }[]>();

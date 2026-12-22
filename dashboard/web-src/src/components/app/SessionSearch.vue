@@ -53,7 +53,7 @@ function onOpen(e: Event) {
   <Dialog v-model:open="sessionSearchOpen">
     <DialogContent class="top-[10vh] max-h-[80vh] translate-y-0 grid-rows-[auto_1fr] gap-0 p-0 sm:max-w-2xl" :show-close-button="false" @open-auto-focus="onOpen">
       <DialogTitle class="sr-only">Search sessions</DialogTitle>
-      <DialogDescription class="sr-only">Chats, archived chats, and sessions. Type words, or a filter such as project:, is:, or has:goal.</DialogDescription>
+      <DialogDescription class="sr-only">Sessions, with the archived ones. Type words, or a filter such as project:, is:, or has:goal.</DialogDescription>
       <div class="border-b p-3">
         <QueryInput id="session-search" :filter="sessionSearchFilter" fill in-dialog placeholder="Search sessions, or type project: or is:" @submit="openFirst" />
       </div>

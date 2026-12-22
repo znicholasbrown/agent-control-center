@@ -141,7 +141,7 @@ if command -v jq >/dev/null 2>&1; then
     .hooks.SessionEnd = ((.hooks.SessionEnd // []) | map(select(ours | not))) + [$roots[] | session_hook] + [$roots[] | {
       hooks: [{type: "command", command: (. + "/bin/sync.sh push")}]
     }] |
-    # Session registry: the hook records each session in .state/sessions/
+    # Session registry: the hook records each session in .state/harness-sessions/
     # of the center that contains it; bin/status and bin/dashboard read it.
     reduce ("UserPromptSubmit", "PostToolUse", "Stop", "Notification", "PreCompact") as $ev (.;
       .hooks[$ev] = ((.hooks[$ev] // []) | map(select(ours | not))) + [$roots[] | session_hook]) |

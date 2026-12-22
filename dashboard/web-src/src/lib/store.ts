@@ -13,8 +13,8 @@ import type { Session, CheckResult, Project, Repo, HarnessSession, Snapshot, Goa
 // Change the key's version when the state's shape changes: the page draws the
 // cached copy before the fresh state arrives, so a copy in the old shape can
 // crash it. The old copies are removed so they do not use up the quota.
-const CACHE_KEY = "acc.snapshot.v3"
-const OLD_CACHE_KEYS = ["acc.snapshot.v1"]   // v1: sessions had tasks, not goals
+const CACHE_KEY = "acc.snapshot.v4"
+const OLD_CACHE_KEYS = ["acc.snapshot.v1", "acc.snapshot.v2", "acc.snapshot.v3"]   // older key names
 let lastKey = ""
 function readCache(): Snapshot | null {
   try {
@@ -124,7 +124,7 @@ export class ApiError extends Error {
   status?: number
   ignored?: string[]
   blockers?: string[]
-  /** A session that was created although the request failed (POST /api/chat/new). */
+  /** A session that was created although the request failed (POST /api/session/new). */
   id?: string
 }
 
@@ -229,11 +229,11 @@ const empty: Snapshot["goals"] = []
 export const goals = computed<Goal[]>(() => snapshot.value?.goals ?? empty)
 export const worktrees = computed<Worktree[]>(() => snapshot.value?.worktrees ?? [])
 /** The records the agent CLIs keep (types.ts HarnessSession). */
-export const harnessSessions = computed<HarnessSession[]>(() => snapshot.value?.sessions ?? [])
+export const harnessSessions = computed<HarnessSession[]>(() => snapshot.value?.harness_sessions ?? [])
 export const repos = computed<Repo[]>(() => snapshot.value?.repos ?? [])
 export const projects = computed<Project[]>(() => snapshot.value?.projects ?? [])
 /** Every session, newest activity first. */
-export const sessions = computed<Session[]>(() => snapshot.value?.chats ?? [])
+export const sessions = computed<Session[]>(() => snapshot.value?.sessions ?? [])
 export const worktreeById = computed(() => new Map(worktrees.value.map((w) => [w.id, w])))
 export const goalById = computed(() => new Map(goals.value.map((t) => [t.id, t])))
 /** A goal's worktrees on this machine, in the order its goal file lists them. */

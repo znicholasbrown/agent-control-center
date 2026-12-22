@@ -118,9 +118,9 @@ export function useSessionTabs() {
   // The cached snapshot can be old, so this waits for the server's.
   if (!tabsState.value.open.some((id) => id !== pageSessionId.value)) {
     const stop = watch([snapshot, lastGood], ([s, good]) => {
-      if (!good || !s || s.loading || !s.chats) return
+      if (!good || !s || s.loading || !s.sessions) return
       stop()
-      const seeds = startingTabs(s.chats).filter((id) => !tabsState.value.open.includes(id))
+      const seeds = startingTabs(s.sessions).filter((id) => !tabsState.value.open.includes(id))
       if (seeds.length) save({ open: [...tabsState.value.open, ...seeds], active: tabsState.value.active })
     })
   }

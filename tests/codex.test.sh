@@ -29,7 +29,7 @@ SESS="$C/bin/adapters/codex-session.sh"
 ev() {  # json
   jq -nc --arg c "$DEMO" '{session_id:"cx-1",cwd:$c,model:"m",transcript_path:"/t"} + '"$1" | "$SESS"
 }
-state() { jq -r .state "$C/.state/sessions/cx-1.json"; }
+state() { jq -r .state "$C/.state/harness-sessions/cx-1.json"; }
 
 ev '{hook_event_name:"SessionStart",source:"startup"}'
 check "SessionStart is idle" '[ "$(state)" = idle ]'
@@ -37,29 +37,29 @@ ev '{hook_event_name:"UserPromptSubmit",prompt:"fix it"}'
 check "UserPromptSubmit is working" '[ "$(state)" = working ]'
 out="$(ev '{hook_event_name:"PermissionRequest",tool_name:"Bash",tool_input:{description:"Run npm test"}}')"
 check "PermissionRequest is needs-you" '[ "$(state)" = needs-you ]'
-check "PermissionRequest notification" '[ "$(jq -r .notification "$C/.state/sessions/cx-1.json")" = "Run npm test" ]'
+check "PermissionRequest notification" '[ "$(jq -r .notification "$C/.state/harness-sessions/cx-1.json")" = "Run npm test" ]'
 check "PermissionRequest prints nothing" '[ -z "$out" ]'
 ev '{hook_event_name:"PostToolUse",tool_name:"Bash"}'
 check "PostToolUse is working" '[ "$(state)" = working ]'
 ev '{hook_event_name:"PreCompact"}'
-check "PreCompact counts a compaction" '[ "$(jq -r .compactions "$C/.state/sessions/cx-1.json")" = 1 ]'
+check "PreCompact counts a compaction" '[ "$(jq -r .compactions "$C/.state/harness-sessions/cx-1.json")" = 1 ]'
 ev '{hook_event_name:"PermissionRequest",tool_name:"apply_patch",tool_input:{}}'
-check "notification falls back to tool name" '[ "$(jq -r .notification "$C/.state/sessions/cx-1.json")" = apply_patch ]'
+check "notification falls back to tool name" '[ "$(jq -r .notification "$C/.state/harness-sessions/cx-1.json")" = apply_patch ]'
 ev '{hook_event_name:"Stop",last_assistant_message:"Done."}'
 check "Stop is waiting" '[ "$(state)" = waiting ]'
-R="$C/.state/sessions/cx-1.json"
+R="$C/.state/harness-sessions/cx-1.json"
 check "record has agent codex" '[ "$(jq -r .agent "$R")" = codex ]'
 check "record has last_message" '[ "$(jq -r .last_message "$R")" = "Done." ]'
 check "record has resume command" '[ "$(jq -r .resume_command "$R")" = "cd $DEMO && codex resume cx-1" ]'
 jq -nc --arg c "$DEMO/my dir" '{session_id:"cx-3",cwd:$c,hook_event_name:"SessionStart",source:"startup"}' | "$SESS"
 check "resume command quotes a folder with a space" \
-  '[ "$(jq -r .resume_command "$C/.state/sessions/cx-3.json")" = "cd '"'"'$DEMO/my dir'"'"' && codex resume cx-3" ]'
+  '[ "$(jq -r .resume_command "$C/.state/harness-sessions/cx-3.json")" = "cd '"'"'$DEMO/my dir'"'"' && codex resume cx-3" ]'
 check "context file" '[ "$(cat "$C/.state/session-context/cx-1.txt")" = "$(printf "User: fix it\n\nAgent: Done.")" ]'
 ev '{hook_event_name:"SessionEnd",reason:"other"}'
 check "SessionEnd records end reason other" '[ "$(jq -r .end_reason "$R")" = other ] && [ "$(jq -r .ended_at "$R")" != null ]'
 check "bad input exits 0 silently" '[ -z "$(echo "not json" | "$SESS" 2>&1)" ] && echo "not json" | "$SESS"'
 check "outside-center session writes nothing" '
-  jq -nc "{session_id:\"cx-2\",cwd:\"/\",hook_event_name:\"SessionStart\"}" | "$SESS"; [ ! -e "$C/.state/sessions/cx-2.json" ]'
+  jq -nc "{session_id:\"cx-2\",cwd:\"/\",hook_event_name:\"SessionStart\"}" | "$SESS"; [ ! -e "$C/.state/harness-sessions/cx-2.json" ]'
 
 # --- guard adapter ---------------------------------------------------------
 PRE="$C/bin/adapters/codex-pretooluse.sh"

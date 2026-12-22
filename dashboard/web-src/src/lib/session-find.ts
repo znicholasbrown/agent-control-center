@@ -48,7 +48,7 @@ watchDebounced([sessionSearchOpen, lookup, sessionsAt], async ([open, words]) =>
   if (!words.length) { found.value = new Map(); return }
   const q = words.map((w) => `w=${encodeURIComponent(w)}`).join("&")
   try {
-    const r = await getJSON<{ hits: ({ id: string } & Found)[] }>(`/api/chat/find?${q}`)
+    const r = await getJSON<{ hits: ({ id: string } & Found)[] }>(`/api/session/find?${q}`)
     // A slower, older answer must not replace a newer one.
     if (lookup.value.join() === words.join()) found.value = new Map(r.hits.map((h) => [h.id, h]))
   } catch {

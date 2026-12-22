@@ -140,7 +140,7 @@ test("logLoader keeps the log of the same dispatch while it refetches", async ()
   assert.equal(log, "log A2");
 });
 
-// A chat: one log per dispatch, oldest first, as GET /api/chat?id= returns them.
+// A chat: one log per dispatch, oldest first, as GET /api/session?id= returns them.
 const u = (text: string, t: string, extra: { model?: string | null; note?: string } = {}): ChatItem => ({ type: "user", text, at: t, ...extra });
 const a = (text: string, t: string): ChatItem => ({ type: "agent", text, at: t });
 const e = (t: string, ok = true): ChatItem => ({ type: "turn_end", at: t, ok, exit_code: ok ? 0 : 1, tokens: ok ? tokens : null });
@@ -148,7 +148,7 @@ const meta = (id: string, agent: string, created: string, model: string | null =
   ({ dispatch_id: id, agent, model, goal: "p/t", cwd: "/x", session_id: null, created_at: created });
 const claude = { meta: meta("c1", "claude", "2026-12-15T09:00:00Z"), running: false, stale: false, items: [
   u("first", "2026-12-15T09:00:01Z", { model: null }), a("one", "2026-12-15T09:00:02Z"), e("2026-12-15T09:00:03Z"),
-  u("third", "2026-12-15T09:02:00Z", { model: "opus", note: "Other sessions in this chat:\n- Codex session x1: 1 new turn" }), a("three", "2026-12-15T09:02:01Z"), e("2026-12-15T09:02:02Z"),
+  u("third", "2026-12-15T09:02:00Z", { model: "opus", note: "Other agents in this session:\n- Codex x1: 1 new turn" }), a("three", "2026-12-15T09:02:01Z"), e("2026-12-15T09:02:02Z"),
 ] };
 const codex = { meta: meta("x1", "codex", "2026-12-15T09:01:00Z", "gpt-5"), running: false, stale: false, items: [
   u("second", "2026-12-15T09:01:01Z", { model: "gpt-5" }), a("two", "2026-12-15T09:01:02Z"), e("2026-12-15T09:01:03Z"),
@@ -167,7 +167,7 @@ test("goalChat carries each turn's harness, model, and note", () => {
   const third = turns[2];
   assert.equal(third.harness, "claude");
   assert.equal(third.model, "opus");
-  assert.equal(third.note, "Other sessions in this chat:\n- Codex session x1: 1 new turn");
+  assert.equal(third.note, "Other agents in this session:\n- Codex x1: 1 new turn");
   assert.equal(turns[0].note, null);
   assert.equal(turns[0].model, null);
   assert.equal(turns[1].harness, "codex");
