@@ -1,6 +1,6 @@
 // The turns of a chat's session that ran in a terminal, read from the
 // harness transcript (the session record's `transcript_path`): a Claude Code
-// JSONL file or a Codex session file. The chat log (/api/chat) shows them with
+// JSONL file or a Codex session file. The chat log (/api/session) shows them with
 // the chat's own turns, in time order. A chat's own turns are in the same
 // transcript, because the chat resumes the same session; the reader drops
 // every transcript entry that falls inside one of the chat's own turns.

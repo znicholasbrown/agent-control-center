@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // The sidebar: a narrow icon rail at the far left with the pages (Home,
-// Goals, Worktrees, Releases, Sessions, Chats, Projects, Settings), and the
+// Goals, Worktrees, Releases, Sessions, Projects, Settings), and the
 // goal list beside it. Each rail icon has its page's name, and its count, in a
 // tooltip. Collapsing the sidebar leaves only the rail.
 import { computed, type Component } from "vue"
@@ -13,18 +13,18 @@ import ProjectIcon from "./ProjectIcon.vue"
 import IconPicker from "./IconPicker.vue"
 import GoalList from "./GoalList.vue"
 import { setCenterAppearance } from "@/lib/actions"
-import { chats, projects, repos, sessions, snapshot, goals, worktrees } from "@/lib/store"
+import { sessions, projects, repos, snapshot, goals, worktrees } from "@/lib/store"
+import { isOpen, isWaiting } from "@/lib/sessions"
 import { goalsTo, inProject, ui, viewTo, type View } from "@/lib/ui"
 
 const counts = computed(() => {
   const ts = goals.value.filter((t) => inProject(t.project))
   return {
-    home: sessions.value.filter((s) => (s.state === "waiting" || s.state === "needs-you") && inProject(s.project)).length,
+    home: sessions.value.filter((s) => !s.archived && isWaiting(s) && inProject(s.project)).length,
     goals: ts.filter((t) => t.bucket === "inflight").length,
     worktrees: worktrees.value.filter((w) => !w.is_main && inProject(w.project)).length,
     releases: repos.value.filter((r) => r.projects.some((p) => inProject(p))).length,
-    sessions: sessions.value.filter((s) => s.state !== "ended" && inProject(s.project)).length,
-    chats: chats.value.filter((c) => !c.archived && inProject(c.project)).length,
+    sessions: sessions.value.filter((s) => isOpen(s) && inProject(s.project)).length,
     projects: projects.value.filter((p) => p.status !== "done" && inProject(p.slug)).length,
   } as Partial<Record<View, number>>
 })
@@ -37,7 +37,6 @@ const pages = computed<Page[]>(() => {
     { view: "worktrees", label: "Worktrees", tip: `Worktrees, ${n.worktrees}` },
     { view: "releases", label: "Releases", tip: `Releases, ${n.releases} repos` },
     { view: "sessions", label: "Sessions", tip: `Sessions, ${n.sessions} open` },
-    { view: "chats", label: "Chats", tip: `Chats, ${n.chats} not archived` },
     { view: "projects", label: "Projects", tip: `Projects, ${n.projects} open` },
   ].map((p) => ({ ...p, view: p.view as View, icon: VIEW_ICON[p.view] }))
 })

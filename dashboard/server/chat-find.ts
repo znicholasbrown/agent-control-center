@@ -1,4 +1,4 @@
-// Chat search (GET /api/chat/find): which of some words each chat's messages
+// Chat search (GET /api/session/find): which of some words each chat's messages
 // contain, and a short excerpt around the first word found. The page's filter
 // does the rest (dashboard/web-src/src/lib/chat-search.ts): a chat matches a
 // free-text word when its title or its messages contain it.

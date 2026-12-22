@@ -6,9 +6,9 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { attachedGoals, readChat } from "./chat.ts";
+import { attachedGoals, loadChat } from "./chat.ts";
 import type { ChatMeta } from "./chat.ts";
-import { chatDispatches, readItems } from "./dispatch.ts";
+import { readItems } from "./dispatch.ts";
 import { goalWorktrees, isDir, isFile, parseFrontmatter, realpath } from "./util.ts";
 
 const SLUG = /^[a-z0-9][a-z0-9._-]*$/i;
@@ -17,8 +17,8 @@ const GIT_TIMEOUT_MS = 10_000;
 
 const inside = (dir: string, f: string) => f === dir || f.startsWith(dir + path.sep);
 
-function projectDir(root: string, project: string): string | null {
-  if (!SLUG.test(project)) return null;
+function projectDir(root: string, project: string | null): string | null {
+  if (project === null || !SLUG.test(project)) return null;
   try {
     return fs.realpathSync.native(path.join(root, "projects", project));
   } catch {
@@ -31,7 +31,7 @@ function projectDir(root: string, project: string): string | null {
  * center root. A write also needs an existing regular file that is not in a
  * code/<repo>/main reference checkout and not in a .git folder.
  */
-export function resolveProjectPath(root: string, project: string, rel: string, forWrite: boolean): string | null {
+export function resolveProjectPath(root: string, project: string | null, rel: string, forWrite: boolean): string | null {
   if (typeof rel !== "string" || !rel || rel.includes("\0") || path.isAbsolute(rel)) return null;
   const parts = rel.split(/[\\/]+/);
   if (parts.includes("..")) return null;
@@ -59,7 +59,7 @@ export function resolveProjectPath(root: string, project: string, rel: string, f
 const toRel = (root: string, f: string): string => path.relative(root, f).split(path.sep).join("/");
 
 /** The path as a center-relative path inside projects/<project>/, or null. */
-function projectRel(root: string, project: string, f: string): string | null {
+function projectRel(root: string, project: string | null, f: string): string | null {
   const prefix = `projects/${project}/`;
   const lexical = toRel(root, f);
   if (lexical.startsWith(prefix)) return lexical;
@@ -71,14 +71,14 @@ export interface RecentFile { path: string; action: "read" | "edit"; agent: stri
 
 /** Files the chat's agents read or edited: newest first, the newest action per path, at most 50. */
 export function recentFiles(root: string, chatId: string): RecentFile[] {
-  const chat = readChat(root, chatId);
-  if (!chat) return [];
+  const found = loadChat(root, chatId);
+  if (!found) return [];
   const rows: RecentFile[] = [];
-  for (const view of chatDispatches(root, chatId)) {
+  for (const view of found.views) {
     for (const item of readItems(root, view.id)) {
       if (item.type !== "tool" || !item.paths || !item.action) continue;
       for (const p of item.paths) {
-        const rel = projectRel(root, chat.project, path.resolve(view.meta.cwd || root, p));
+        const rel = projectRel(root, found.chat.project, path.resolve(view.meta.cwd || root, p));
         if (rel) rows.push({ path: rel, action: item.action, agent: view.meta.agent, at: item.at });
       }
     }
@@ -253,7 +253,7 @@ export function resolveChatPath(root: string, chat: ChatMeta, p: string): string
  * untracked file shows as all added. "" when the file has no changes, null
  * when it is not in a git checkout.
  */
-export function fileDiff(root: string, project: string, rel: string): string | null {
+export function fileDiff(root: string, project: string | null, rel: string): string | null {
   const real = resolveProjectPath(root, project, rel, false);
   if (!real) return null;
   const dir = path.dirname(real);

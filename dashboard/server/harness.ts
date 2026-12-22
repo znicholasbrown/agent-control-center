@@ -246,8 +246,8 @@ export function chatPrompt(c: { project: string; projectDir: string; goals: { go
     ...(c.goals.length
       ? ["Goal:", ...c.goals.map((t) => `- ${t.goal}: read ${t.goalFile} first.`)]
       : ["No goal is attached yet."]),
-    "When this chat starts work on a goal, attach it with `acc chat attach <goal>`."
-      + " A chat has one goal: attaching a goal detaches the current one. Detach a finished one with `acc chat detach <goal>`. For new work, create the goal with `goal-new <goal>`,"
+    "When this session starts work on a goal, attach it with `acc session attach <goal>`."
+      + " A session has one goal: attaching a goal detaches the current one. Detach a finished one with `acc session detach <goal>`. For new work, create the goal with `goal-new <goal>`,"
       + " and its worktree with `wt-new <repo> <goal>` when you start to edit code, then attach the goal.",
   ].join("\n");
 }

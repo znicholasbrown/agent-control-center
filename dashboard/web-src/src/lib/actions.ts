@@ -5,11 +5,9 @@
 import { toast } from "vue-sonner"
 import { flash, pending } from "./feedback"
 import { ApiError, fetchState, patchSnapshot, post, projectName, projects, streamCheck, goalById } from "./store"
-import { chatTo, confirm, router, ui, type StepControl } from "./ui"
-import { adoptSession } from "./chats"
+import { confirm, ui, type StepControl } from "./ui"
 import { plain, plural } from "./format"
-import type { CheckResult, Session, Worktree } from "./types"
-import { sessionTitle } from "./sessions"
+import type { CheckResult, Worktree } from "./types"
 
 const done = () => fetchState()
 /** Resolves true when the user confirmed and at least one worktree was removed. */
@@ -49,31 +47,6 @@ export async function removeWorktrees(wts: Worktree[]): Promise<boolean> {
   if (!r.ok && !ok) return false
   if (ui.selected?.kind === "worktree" && r.checked.includes(ui.selected.id)) ui.selected = null
   if (ok) toast.success(`Removed ${plural(ok, "worktree")}.`)
-  return ok > 0
-}
-
-/** Remove sessions from the status page. The agent's transcript stays, so each can still be resumed. */
-export async function removeSessions(ss: Session[]): Promise<boolean> {
-  let ok = 0
-  const r = await confirm({
-    title: ss.length === 1 ? "Remove this session?" : `Remove ${ss.length} sessions?`,
-    paragraphs: ["Removes it from the status page. You can still resume it, and it shows again if it runs."],
-    groups: [{ title: "Sessions", items: ss.map((s) => ({ id: s.id, label: sessionTitle(s), detail: s.id.slice(0, 8) })) }],
-    ok: ss.length === 1 ? "Remove session" : `Remove ${ss.length} sessions`,
-    danger: true,
-    run: (ids, ctl) => pending(ids.map((id) => `session:${id}`), async () => {
-      for (const id of ids) {
-        if (ctl.signal.aborted) break
-        ctl.set(id, "running")
-        try { await post("/api/session/remove", { id }); ok++; ctl.set(id, "done") }
-        catch (e) { ctl.set(id, "failed", [(e as Error).message]) }
-      }
-      await done()
-    }),
-  })
-  if (!r.ok && !ok) return false
-  if (ui.selected?.kind === "session" && r.checked.includes(ui.selected.id)) ui.selected = null
-  if (ok) toast.success(`Removed ${plural(ok, "session")}.`)
   return ok > 0
 }
 
@@ -257,21 +230,6 @@ export async function setCenterAppearance(icon: string, color: string) {
   try { await post("/api/center/appearance", { icon, color }) }
   catch (e) { toast.error((e as Error).message) }
   done()
-}
-
-/**
- * Continue in chat: open the chat for a session that started in a terminal.
- * The server makes the chat the first time (POST /api/chat/adopt); the chat
- * shows the session's earlier turns from its transcript.
- */
-export async function continueInChat(session: Pick<Session, "id">) {
-  try {
-    const id = await adoptSession(session.id)
-    await fetchState()
-    await router.push(chatTo(id))
-  } catch (e) {
-    toast.error((e as Error).message)
-  }
 }
 
 export async function copy(text: string) {

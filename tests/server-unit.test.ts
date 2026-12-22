@@ -9,13 +9,13 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   appendItems, closeStale, createDispatch, dispatchDir, listDispatches, lockState, processStart, pruneDispatches,
-  readItems, readLock, readMeta, releaseLock, setIsolated, takeLock, goalDispatches, viewDispatch, writeLock, writeMeta,
+  readItems, readLock, readMeta, releaseLock, setIsolated, takeLock, goalDispatches, updateMeta, viewDispatch, writeLock, writeMeta,
 } from "../dashboard/server/dispatch.ts";
 import type { DispatchMeta, DispatchView } from "../dashboard/server/dispatch.ts";
 import type { ChatEvent } from "../dashboard/server/chat.ts";
 import type { ChatItem } from "../dashboard/server/dispatch-types.ts";
 import {
-  attachedGoals, chatDir, createChat, listChats, migrateDispatches, readChat, updateChat,
+  attachedGoals, chatDir, createChat, deleteChat, listChats, loadChat, migrateDispatches, readChat, storeChat, updateChat,
 } from "../dashboard/server/chat.ts";
 import {
   chatWorktrees, decodeText, fileDiff, imageType, listDir, projectDocs, recentFiles, resolveChatPath, resolveProjectPath, searchFiles,
@@ -23,6 +23,7 @@ import {
 import { chatPrompt, HARNESSES } from "../dashboard/server/harness.ts";
 import { Center } from "../dashboard/server/scan.ts";
 import { readSessionRecord } from "../dashboard/server/session-record.ts";
+import { migrateStateDirs } from "../dashboard/server/state-dirs.ts";
 import { sessionNote } from "../dashboard/server/session-note.ts";
 import { parseTranscript, withTerminalTurns } from "../dashboard/server/chat-transcript.ts";
 import { chatTerminal, takeOver } from "../dashboard/server/terminal.ts";
@@ -331,29 +332,6 @@ test("runSummarizer feeds the prompt on stdin and parses the reply", async () =>
   assert.match(bad.error ?? "", /^exit 3/);
 });
 
-test("removeSession deletes the record and its summary files only", async () => {
-  const fs = await import("node:fs");
-  const os = await import("node:os");
-  const { removeSession } = await import("../dashboard/server/actions.ts");
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "acc-rm-"));
-  try {
-    const st = path.join(root, ".state");
-    for (const [d, f] of [["sessions", "abc-1.json"], ["session-context", "abc-1.txt"], ["session-summaries", "abc-1.json"], ["sessions", "other.json"]]) {
-      fs.mkdirSync(path.join(st, d), { recursive: true });
-      fs.writeFileSync(path.join(st, d, f), "{}");
-    }
-    const center = { root } as any;
-    assert.throws(() => removeSession(center, "../x"), /bad session id/);
-    assert.throws(() => removeSession(center, "nope"), /no such session/);
-    removeSession(center, "abc-1");
-    assert.deepEqual(fs.readdirSync(path.join(st, "sessions")), ["other.json"]);
-    assert.deepEqual(fs.readdirSync(path.join(st, "session-context")), []);
-    assert.deepEqual(fs.readdirSync(path.join(st, "session-summaries")), []);
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
-
 test("createProject writes the docs, clones each repo, and pushes", async () => {
   const fs = await import("node:fs");
   const os = await import("node:os");
@@ -624,8 +602,8 @@ test("codex parser records paths and action on a file change", () => {
   ]);
 });
 
-const CHAT_TAIL = "When this chat starts work on a goal, attach it with `acc chat attach <goal>`."
-  + " A chat has one goal: attaching a goal detaches the current one. Detach a finished one with `acc chat detach <goal>`. For new work, create the goal with `goal-new <goal>`,"
+const CHAT_TAIL = "When this session starts work on a goal, attach it with `acc session attach <goal>`."
+  + " A session has one goal: attaching a goal detaches the current one. Detach a finished one with `acc session detach <goal>`. For new work, create the goal with `goal-new <goal>`,"
   + " and its worktree with `wt-new <repo> <goal>` when you start to edit code, then attach the goal.";
 
 test("chatPrompt with no goals", () => {
@@ -1021,7 +999,7 @@ test("an old meta.json with isolated true counts as on, and setIsolated off clea
 
 // notes about other sessions
 
-const NOTE_HEAD = "Other sessions in this chat:";
+const NOTE_HEAD = "Other agents in this session:";
 const NOTE_TAIL = "Read a log when you need the detail. Before you edit files that a running session may also edit,"
   + " wait for it with `acc dispatch --wait-idle <dispatch_id>`, or propose your changes in a stacked worktree"
   + " (`wt-new`).";
@@ -1057,12 +1035,12 @@ test("sessionNote counts the other session's turns after this session's last mes
   };
   assert.equal(noteFor(items, self, [other]), [
     NOTE_HEAD,
-    `- Codex session ${ID_B}: 2 new turns since your last message. Chat log: ${logOf(ID_B)}`,
+    `- Codex ${ID_B}: 2 new turns since your last message. Log: ${logOf(ID_B)}`,
     NOTE_TAIL,
   ].join("\n"));
   items[ID_B].pop();
   assert.equal(noteFor(items, self, [other])?.split("\n")[1],
-    `- Codex session ${ID_B}: 1 new turn since your last message. Chat log: ${logOf(ID_B)}`);
+    `- Codex ${ID_B}: 1 new turn since your last message. Log: ${logOf(ID_B)}`);
 });
 
 test("sessionNote: an other session with no new turns qualifies only while it runs a turn", () => {
@@ -1071,10 +1049,10 @@ test("sessionNote: an other session with no new turns qualifies only while it ru
   assert.equal(noteFor(items, self, [viewFor(ID_B, "claude", "2026-12-15T10:01:00+00:00")]), null);
   const running = viewFor(ID_B, "claude", "2026-12-15T10:01:00+00:00", { running: true });
   assert.equal(noteFor(items, self, [running])?.split("\n")[1],
-    `- Claude session ${ID_B}: running a turn now. Chat log: ${logOf(ID_B)}`);
+    `- Claude ${ID_B}: running a turn now. Log: ${logOf(ID_B)}`);
   items[ID_B].push(userAt("2026-12-15T10:03:00+00:00"));
   assert.equal(noteFor(items, self, [running])?.split("\n")[1],
-    `- Claude session ${ID_B}: 1 new turn since your last message, running a turn now. Chat log: ${logOf(ID_B)}`);
+    `- Claude ${ID_B}: 1 new turn since your last message, running a turn now. Log: ${logOf(ID_B)}`);
 });
 
 test("sessionNote: for this session's first turn, every turn of the other session counts", () => {
@@ -1082,7 +1060,7 @@ test("sessionNote: for this session's first turn, every turn of the other sessio
   const many = Array.from({ length: 7 }, (_, i) => userAt(`2026-12-14T10:0${i}:00+00:00`));
   const note = noteFor({ [ID_B]: many }, self, [viewFor(ID_B, "codex", "2026-12-14T10:07:00+00:00")]);
   assert.equal(note?.split("\n").length, 3);
-  assert.equal(note?.split("\n")[1], `- Codex session ${ID_B}: 7 new turns since your last message. Chat log: ${logOf(ID_B)}`);
+  assert.equal(note?.split("\n")[1], `- Codex ${ID_B}: 7 new turns since your last message. Log: ${logOf(ID_B)}`);
 });
 
 test("sessionNote lists two other sessions, newest activity first", () => {
@@ -1092,8 +1070,8 @@ test("sessionNote lists two other sessions, newest activity first", () => {
   const newer = viewFor(ID_C, "claude", "2026-12-15T10:09:00+00:00");
   const lines = noteFor(items, self, [older, newer])?.split("\n");
   assert.deepEqual(lines?.slice(1, 3), [
-    `- Claude session ${ID_C}: 1 new turn since your last message. Chat log: ${logOf(ID_C)}`,
-    `- Codex session ${ID_B}: 1 new turn since your last message. Chat log: ${logOf(ID_B)}`,
+    `- Claude ${ID_C}: 1 new turn since your last message. Log: ${logOf(ID_C)}`,
+    `- Codex ${ID_B}: 1 new turn since your last message. Log: ${logOf(ID_B)}`,
   ]);
   assert.equal(lines?.[0], NOTE_HEAD);
   assert.equal(lines?.[3], NOTE_TAIL);
@@ -1120,7 +1098,7 @@ test("sessionNote: an other session whose turn ended after this session's last m
   };
   const other = viewFor(ID_B, "codex", "2026-12-15T10:03:00+00:00");
   assert.equal(noteFor(items, self, [other])?.split("\n")[1],
-    `- Codex session ${ID_B}: 1 turn ended since your last message. Chat log: ${logOf(ID_B)}`);
+    `- Codex ${ID_B}: 1 turn ended since your last message. Log: ${logOf(ID_B)}`);
   // a stopped turn counts as ended; a turn that ended before this session's last message does not
   items[ID_B] = [
     userAt("2026-12-15T10:00:00+00:00"),
@@ -1130,7 +1108,7 @@ test("sessionNote: an other session whose turn ended after this session's last m
     { type: "stopped", at: "2026-12-15T10:04:00+00:00" },
   ];
   assert.equal(noteFor(items, self, [other])?.split("\n")[1],
-    `- Codex session ${ID_B}: 2 turns ended since your last message. Chat log: ${logOf(ID_B)}`);
+    `- Codex ${ID_B}: 2 turns ended since your last message. Log: ${logOf(ID_B)}`);
 });
 
 test("sessionNote: new turns imply the ended turns, and the parts keep their order", () => {
@@ -1142,7 +1120,7 @@ test("sessionNote: new turns imply the ended turns, and the parts keep their ord
   };
   const running = viewFor(ID_B, "codex", "2026-12-15T10:03:00+00:00", { running: true });
   assert.equal(noteFor(items, self, [running])?.split("\n")[1],
-    `- Codex session ${ID_B}: 2 new turns since your last message, running a turn now. Chat log: ${logOf(ID_B)}`);
+    `- Codex ${ID_B}: 2 new turns since your last message, running a turn now. Log: ${logOf(ID_B)}`);
 });
 
 test("sessionNote lists attach and detach events", () => {
@@ -1165,7 +1143,7 @@ test("sessionNote lists attach and detach events", () => {
   const lines = noteFor({ [ID_B]: [] }, self, [other], events.slice(1, 2))?.split("\n");
   assert.deepEqual(lines, [
     NOTE_HEAD,
-    `- Codex session ${ID_B}: running a turn now. Chat log: ${logOf(ID_B)}`,
+    `- Codex ${ID_B}: running a turn now. Log: ${logOf(ID_B)}`,
     "Goal changes since your last message:",
     "- Codex detached demo/b.",
     NOTE_TAIL,
@@ -1233,7 +1211,7 @@ test("migrateDispatches makes one chat per goal and is idempotent", () => {
 });
 
 test("chatDir rejects a bad id", () => {
-  assert.throws(() => chatDir("/x", "../x"), /bad chat id/);
+  assert.throws(() => chatDir("/x", "../x"), /bad session id/);
 });
 
 test("migrateDispatches from two processes makes one chat per goal", async () => {
@@ -1296,7 +1274,7 @@ test("the scan names each kind of old data: from before the rename to goals, and
       m.events.push({ type: "attach", task: "p/t", by: "user", at: "2026-12-15T09:00:00Z" } as unknown as ChatEvent);
     });
     createDispatch(root, { ...metaFor(ID_A), task: "p/t" } as unknown as DispatchMeta);
-    const sdir = path.join(root, ".state", "sessions");
+    const sdir = path.join(root, ".state", "harness-sessions");
     fs.mkdirSync(sdir, { recursive: true });
     for (const n of ["a", "b"]) fs.writeFileSync(path.join(sdir, `${n}.json`), JSON.stringify({ version: 1, task: "p/t" }));
     fs.writeFileSync(path.join(sdir, "c.json"), JSON.stringify({ version: 1, goal: "p/t" }));
@@ -1309,9 +1287,9 @@ test("the scan names each kind of old data: from before the rename to goals, and
     assert.deepEqual(center.oldDataErrors([pr]), [
       `projects/p/handoffs/: a folder ${fix}`,
       "projects/p/goals/: 2 goal files use the old key worktree:, from before a goal had a list of worktrees; run bin/migrate-goals",
-      `.state/sessions/: 2 records ${fix}`,
+      `.state/harness-sessions/: 2 records ${fix}`,
       `.state/dispatch/: 1 record ${fix}`,
-      `.state/chat/: 1 record ${fix}`,
+      `.state/sessions/: 1 record ${fix}`,
     ]);
   });
 });
@@ -1821,8 +1799,8 @@ function orphanSleep(ignoreTerm = false): number {
 }
 
 function terminalRecord(root: string, sid: string, pid: number, over: Record<string, unknown> = {}) {
-  fs.mkdirSync(path.join(root, ".state", "sessions"), { recursive: true });
-  fs.writeFileSync(path.join(root, ".state", "sessions", `${sid}.json`), JSON.stringify({
+  fs.mkdirSync(path.join(root, ".state", "harness-sessions"), { recursive: true });
+  fs.writeFileSync(path.join(root, ".state", "harness-sessions", `${sid}.json`), JSON.stringify({
     version: 1, session_id: sid, agent: "claude", mode: "interactive", state: "waiting", cwd: "/x",
     pid, pid_started: processStart(pid), ended_at: null, resume_command: `cd /x && claude --resume ${sid}`, ...over,
   }));
@@ -1894,7 +1872,7 @@ test("takeOver reports a process that does not exit and signals no pid it cannot
   }
 });
 
-test("a scan shows a chat whose session runs in a terminal as terminal, with the resume command", async () => {
+test("a scan gives a chat whose session runs in a terminal that session's state, a terminal mark, and the resume command", async () => {
   const root = tmpStore();
   const pid = orphanSleep();
   try {
@@ -1911,17 +1889,153 @@ test("a scan shows a chat whose session runs in a terminal as terminal, with the
     const row = rows.find((r) => r.id === ID_A)!;
     assert.deepEqual([row.mode, row.state, row.terminal], ["interactive", "waiting", { pid }]);
     const now = c.chats(rows)[0];
-    assert.equal(now.state, "terminal");
+    assert.equal(now.state, "waiting");
     assert.deepEqual(now.terminal, { session_id: ID_A, agent: "claude", pid, resume: `cd /x && claude --resume ${ID_A}` });
     assert.equal(now.resume, `cd /x && claude --resume ${ID_A}`);
-    // The process is gone: the chat continues the session.
+    // The process is gone without an end event: the session is lost until the chat runs a turn or takes it over.
     process.kill(pid, "SIGKILL");
     await new Promise((r) => setTimeout(r, 200));
     const after = await c.sessions([], []);
-    assert.equal(after.find((r) => r.id === ID_A)!.mode, "dispatched");
-    assert.equal(c.chats(after)[0].state, "waiting");
+    assert.equal(c.chats(after)[0].state, "lost");
+    assert.equal(c.chats(after)[0].terminal, null);
+    updateMeta(root, ID_A, (m) => ({ ...m, taken_at: new Date(Date.now() + 1000).toISOString() }));
+    assert.equal(c.chats(await c.sessions([], []))[0].state, "waiting");
   } finally {
     try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+/** A center with one project "p", its goal "t", and a session record. */
+function terminalCenter(rec: Record<string, unknown> = {}): { root: string; c: Center; list: () => Promise<Record<string, any>[]>; record: (over: Record<string, unknown>, id?: string) => void } {
+  const root = tmpStore();
+  fs.mkdirSync(path.join(root, "projects", "p", "goals"), { recursive: true });
+  fs.writeFileSync(path.join(root, "projects", "p", "PROJECT.md"), "---\nslug: p\n---\n");
+  fs.writeFileSync(path.join(root, "projects", "p", "goals", "t.md"), "---\nstatus: active\n---\n");
+  fs.mkdirSync(path.join(root, ".state", "harness-sessions"), { recursive: true });
+  const at = new Date().toISOString();
+  const record = (over: Record<string, unknown>, id = ID_A) => fs.writeFileSync(path.join(root, ".state", "harness-sessions", `${id}.json`), JSON.stringify({
+    version: 1, session_id: id, agent: "claude", mode: "interactive", goal: "p/t", state: "waiting", cwd: path.join(root, "projects", "p"),
+    started_at: at, last_activity: at, turn_started: at, first_prompt: "Fix the login page", turns: 1, ...rec, ...over,
+  }));
+  record({});
+  const c = new Center(root);
+  return { root, c, record, list: async () => c.chats(await c.sessions([], [])) };
+}
+
+test("a harness session whose id is not a UUID reads as a chat with an empty log", () => {
+  const { root, record } = terminalCenter();
+  try {
+    record({ session_id: "ses_1" }, "ses_1");
+    const found = loadChat(root, "ses_1")!;
+    assert.equal(found.views[0].id, "ses_1");
+    assert.deepEqual(readItems(root, "ses_1"), []);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a terminal session is in the chat list without a stored chat, and keeps its id when it is stored", async () => {
+  const { root, list } = terminalCenter();
+  try {
+    const [d, ...rest] = await list();
+    assert.equal(rest.length, 0);
+    assert.deepEqual([d.id, d.project, d.title, d.state, d.goals, d.agents, d.archived], [ID_A, "p", "Fix the login page", "waiting", ["p/t"], ["claude"], false]);
+    const seen = loadChat(root, ID_A)!;
+    assert.deepEqual([seen.chat.chat_id, seen.views[0].meta.session_id], [ID_A, ID_A]);
+    assert.equal(listChats(root).length, 0, "a read stores nothing");
+    assert.equal(storeChat(root, ID_A)!.chat_id, ID_A);
+    assert.equal(storeChat(root, ID_A)!.chat_id, ID_A);
+    assert.equal(listDispatches(root).length, 1, "stored once");
+    const [s, ...more] = await list();
+    assert.equal(more.length, 0, "one row, not two");
+    assert.deepEqual([s.id, s.title, s.state, s.goals, s.last_at], [d.id, d.title, d.state, d.goals, d.last_at], "storing it is not activity");
+    assert.equal(loadChat(root, "../x"), null);
+    assert.equal(storeChat(root, "nope"), null);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a stored terminal session that ended shows as ended, not as waiting", async () => {
+  const { root, list, record } = terminalCenter();
+  try {
+    storeChat(root, ID_A);
+    record({ ended_at: new Date().toISOString(), end_reason: "exited" });
+    assert.equal((await list())[0].state, "ended");
+    // The record is gone by age.
+    fs.rmSync(path.join(root, ".state", "harness-sessions", `${ID_A}.json`));
+    assert.equal((await list())[0].state, "ended");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("an archived terminal session stays archived until you type in it", async () => {
+  const { root, c, list, record } = terminalCenter();
+  try {
+    storeChat(root, ID_A);
+    const past = (s: number) => new Date(Date.now() + s * 1000).toISOString();
+    updateChat(root, ID_A, (m) => { m.archived_at = past(1); });
+    assert.equal((await list())[0].archived, true);
+    record({ ended_at: past(5), last_activity: past(5) });
+    assert.equal((await list())[0].archived, true, "its end does not bring it back");
+    record({ state: "lost", pid: 999999, pid_started: "x", last_activity: past(5) });
+    assert.equal((await c.assemble({ worktrees: [], repos: [], errors: [], at: null, seconds: 0 } as any)).counts.waiting_sessions, 0);
+    record({ turn_started: past(9), last_activity: past(9) });
+    assert.equal((await list())[0].archived, false, "a new prompt does");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a session outside every project can be archived and deleted", async () => {
+  const { root, list, record } = terminalCenter();
+  try {
+    record({ goal: null, cwd: root });
+    assert.equal((await list())[0].project, null);
+    assert.equal(storeChat(root, ID_A)!.project, null);
+    updateChat(root, ID_A, (m) => { m.archived_at = new Date(Date.now() + 1000).toISOString(); });
+    assert.equal((await list())[0].archived, true);
+    assert.equal(deleteChat(root, ID_A), true);
+    assert.deepEqual(await list(), []);
+    assert.deepEqual(fs.readdirSync(path.join(root, ".state", "harness-sessions")), []);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the state folders move to their current names, and a second run changes nothing", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "acc-state-"));
+  try {
+    const st = (...p: string[]) => path.join(root, ".state", ...p);
+    const put = (f: string, text: string) => {
+      fs.mkdirSync(path.dirname(f), { recursive: true });
+      fs.writeFileSync(f, text);
+    };
+    migrateStateDirs(root);
+    assert.equal(fs.existsSync(st()), false, "nothing to move writes nothing");
+    put(st("sessions", "a.json"), "record a");
+    put(st("sessions", "b.json"), "old b");
+    put(st("harness-sessions", "b.json"), "new b");
+    fs.utimesSync(st("sessions", "b.json"), 1000, 1000);
+    put(st("chat", "a", "meta.json"), "stored a");
+    put(st("chat", "migrate.guard"), "");
+    for (let i = 0; i < 2; i++) {
+      migrateStateDirs(root);
+      assert.deepEqual(fs.readdirSync(st("harness-sessions")).sort(), ["a.json", "b.json"]);
+      assert.equal(fs.readFileSync(st("harness-sessions", "b.json"), "utf8"), "new b");
+      assert.deepEqual(fs.readdirSync(st("sessions")), ["a"]);
+      // A process from before the move still finds the session at the old path.
+      assert.equal(fs.readFileSync(st("chat", "a", "meta.json"), "utf8"), "stored a");
+    }
+    // An old hook writes one more record later: the next run takes it, and the newer one stays.
+    put(st("sessions", "a.json"), "later a");
+    fs.utimesSync(st("harness-sessions", "a.json"), 1000, 1000);
+    migrateStateDirs(root);
+    assert.equal(fs.readFileSync(st("harness-sessions", "a.json"), "utf8"), "later a");
+    assert.deepEqual(fs.readdirSync(st("sessions")), ["a"]);
+  } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

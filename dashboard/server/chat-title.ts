@@ -119,7 +119,7 @@ export class ChatTitler {
     if (!command || !chat || chat.title_source === "user" || !titleDue(turns, chat.auto_title_turns)) return false;
     const context = titleContext(chatMessages(this.root, id));
     let title: string | null = null;
-    let error: string | null = "the chat has no messages";
+    let error: string | null = "the session has no messages";
     let ms = 0;
     if (context) {
       const r = await runPrompt(command, PROMPT, context);
@@ -138,7 +138,7 @@ export class ChatTitler {
       return true;
     } catch (e) {
       // The chat may be gone (deleted meanwhile).
-      console.error(`dashboard: cannot save the title of chat ${id}: ${(e as Error).message}`);
+      console.error(`dashboard: cannot save the title of session ${id}: ${(e as Error).message}`);
       return false;
     }
   }

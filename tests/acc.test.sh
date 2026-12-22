@@ -11,7 +11,7 @@ C="$TMP/center"
 trap 'rm -rf "$TMP"' EXIT
 command -v jq >/dev/null 2>&1 || { echo "  SKIP    jq missing"; exit 0; }
 
-mkdir -p "$C/bin" "$C/projects/demo/goals" "$C/dashboard" "$C/.state/sessions"
+mkdir -p "$C/bin" "$C/projects/demo/goals" "$C/dashboard" "$C/.state/harness-sessions"
 cp -R "$ROOT/bin/." "$C/bin/"
 cp -R "$ROOT/dashboard/server" "$C/dashboard/"
 echo "name=sandbox" >"$C/.control-center"
@@ -24,7 +24,7 @@ jq -n --arg now "$NOW" --arg cwd "$C/projects/demo" '{
   turn_started: null, first_prompt: "hi", last_prompt: "hi", last_message: null,
   title: null, compactions: 0, pid: null, pid_started: null, ended_at: null,
   end_reason: null, start_source: "startup", resume_command: "codex resume x1"}' \
-  >"$C/.state/sessions/abcdef1234567890.json"
+  >"$C/.state/harness-sessions/abcdef1234567890.json"
 jq -n --arg now "$NOW" --arg cwd "$C/projects/demo" '{
   version: 1, session_id: "ended00000000000", agent: "claude", mode: "interactive",
   goal: null, state: "idle", cwd: $cwd, transcript_path: null,
@@ -32,7 +32,7 @@ jq -n --arg now "$NOW" --arg cwd "$C/projects/demo" '{
   turn_started: null, first_prompt: null, last_prompt: null, last_message: null,
   title: null, compactions: 0, pid: null, pid_started: null, ended_at: $now,
   end_reason: "exited", start_source: "startup", resume_command: "claude --resume zz"}' \
-  >"$C/.state/sessions/ended00000000000.json"
+  >"$C/.state/harness-sessions/ended00000000000.json"
 
 ACC="$C/bin/acc"
 fail=0
@@ -42,7 +42,7 @@ check() { if eval "$2"; then echo "  ok      $1"; else echo "  FAIL    $1"; fail
 for form in "help" ""; do
   out="$("$ACC" $form 2>&1)"; rc=$?
   check "acc ${form:-<none>} exits 0" '[ $rc = 0 ]'
-  for c in help status sessions dashboard wt goal sync link bootstrap branch-status icons; do
+  for c in help status session sessions dashboard wt goal sync link bootstrap branch-status icons; do
     check "acc ${form:-<none>} lists $c" 'grep -qw "$c" <<<"$out"'
   done
 done
@@ -85,7 +85,7 @@ check "acc branch-status exits with the script code (2)" '[ $rc = 2 ]'
 out="$("$ACC" sessions)"; rc=$?
 check "acc sessions exits 0" '[ $rc = 0 ]'
 check "acc sessions shows the resume command" 'grep -q "codex resume x1" <<<"$out"'
-check "acc sessions shows 8 id characters and the goal" 'grep -q "abcdef12 .*demo/t1" <<<"$out"'
+check "acc sessions shows the id and the goal" 'grep -q "abcdef1234567890 .*demo/t1" <<<"$out"'
 check "acc sessions hides ended sessions" '! grep -q "ended000" <<<"$out"'
 out="$("$ACC" sessions --all)"
 check "acc sessions --all shows ended sessions" 'grep -q "ended000" <<<"$out"'

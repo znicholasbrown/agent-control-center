@@ -2,8 +2,8 @@
 // The harness and model of the next message, in one menu. The trigger shows
 // the harness logo and name, then the model. The list starts with Recent:
 // the harness and model pairs that turns ran with most recently, across both
-// harnesses and all chats (lib/recent-models.ts), so a chat can go on with
-// the other harness in one click. Then one group per harness: its default model, the models used in this chat, its catalog
+// harnesses and all sessions (lib/recent-models.ts), so a session can go on with
+// the other harness in one click. Then one group per harness: its default model, the models used in this session, its catalog
 // (server models.ts), and the names you typed before; each row shows the
 // model's name and its id. Picking a row sets the harness and the model
 // together, so a model never goes to the wrong harness. When the search
@@ -19,7 +19,7 @@ import { InputGroup, InputGroupAddon } from "@/components/ui/input-group"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import HarnessLogo from "./HarnessLogo.vue"
 import { AGENTS, agentLabel, modelChoices, modelLabel, type ModelChoice } from "@/lib/chat"
-import { fetchModels } from "@/lib/chats"
+import { fetchModels } from "@/lib/session-api"
 
 const props = defineProps<{ used: Record<string, string[]>; recent?: { agent: string; model: string }[]; disabled?: boolean }>()
 const agent = defineModel<string>("agent", { required: true })

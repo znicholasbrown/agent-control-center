@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // The file search: a field, then the open files whose names match, then
-// the server's matches in the chat's worktrees and project docs (200 ms
+// the server's matches in the session's worktrees and project docs (200 ms
 // after the last key). Up and Down move between the field and the rows,
 // Enter opens. The Files tab shows it inline; the narrow panel shows it in
 // a popover. With an empty field it shows nothing, so the host shows its
@@ -8,7 +8,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue"
 import { Search } from "@lucide/vue"
 import FileRow from "./FileRow.vue"
-import { searchChatFiles } from "@/lib/chats"
+import { searchSessionFiles } from "@/lib/session-api"
 import { fileName } from "@/lib/files"
 import { isEdited, type OpenFile } from "@/lib/open-files"
 
@@ -27,7 +27,7 @@ watch(query, (q) => {
   timer = window.setTimeout(async () => {
     const mine = ++seq
     try {
-      const r = await searchChatFiles(props.chat, want)
+      const r = await searchSessionFiles(props.chat, want)
       if (mine === seq) { results.value = r; error.value = null }
     } catch (e) {
       if (mine === seq) error.value = (e as Error).message
@@ -63,7 +63,7 @@ defineExpose({ focus: () => field.value?.focus() })
     <div class="relative">
       <Search class="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
       <input ref="field" v-model="query" type="search" placeholder="Search files"
-        aria-label="Search files in this chat's worktrees and project docs"
+        aria-label="Search files in this session's worktrees and project docs"
         class="h-8 w-full rounded-md border bg-transparent pr-2 pl-8 text-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50"
         @keydown.enter.prevent="rows()[0]?.click()" />
     </div>

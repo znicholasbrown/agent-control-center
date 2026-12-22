@@ -17,9 +17,12 @@ export interface DispatchMeta {
   // The `isolated` file holds this switch; only old folders have it in meta.json.
   // Views and the status page report the result of isIsolated here.
   isolated?: boolean;
-  // Set when the chat adopted a session that started in a terminal (acc chat adopt):
+  // Set when the chat adopted a session that started in a terminal (acc session adopt):
   // the session exists already, so the first turn of the chat resumes it.
   adopted_at?: string;
+  // When the page took the session over from its terminal (Take over here). A
+  // terminal record from before this time no longer says the state.
+  taken_at?: string;
   // The harness transcript of that session, for its earlier turns (chat-transcript.ts).
   transcript_path?: string;
   // The model of the newest turn, as the harness reports it while the turn runs.
@@ -135,12 +138,13 @@ function endsTorn(p: string): boolean {
   }
 }
 
+/** The stored items; none for an id that no dispatch can have (a chat derived from a harness session, whose id can have any form). */
 export function readItems(root: string, id: string): ChatItem[] {
+  if (!ID_RE.test(id)) return [];
   let text: string;
   try {
     text = fs.readFileSync(file(root, id, "turns.jsonl"), "utf8");
-  } catch (e) {
-    if (e instanceof ValueError) throw e;
+  } catch {
     return [];
   }
   const items: ChatItem[] = [];
@@ -369,6 +373,7 @@ export function pruneDispatches(root: string, days: number): void {
 export interface QueuedMessage { qid: string; message: string; model: string | null; at: string }
 
 function readQueueFile(root: string, id: string): QueuedMessage[] {
+  if (!ID_RE.test(id)) return [];
   let text: string;
   try {
     text = fs.readFileSync(file(root, id, "queue.jsonl"), "utf8");

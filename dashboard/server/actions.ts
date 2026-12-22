@@ -108,23 +108,6 @@ export function setProjectAppearance(center: Center, slug: string, icon: string,
   return `Set the icon and color of ${slug}.`;
 }
 
-/**
- * Remove a session from the status page: its record and the files the
- * summaries keep. The agent's own transcript stays, so the session can still
- * be resumed. If it runs again, its hook writes a new record.
- */
-export function removeSession(center: Center, id: string): string {
-  if (!/^[A-Za-z0-9-]+$/.test(id)) throw new ValueError("bad session id");
-  const st = path.join(center.root, ".state");
-  const rec = path.join(st, "sessions", `${id}.json`);
-  if (!isFile(rec)) throw new ValueError("no such session");
-  fs.rmSync(rec);
-  for (const f of [path.join(st, "session-context", `${id}.txt`), path.join(st, "session-summaries", `${id}.json`)]) {
-    fs.rmSync(f, { force: true });
-  }
-  return `removed session ${id}`;
-}
-
 /** The control center's own icon and color: icon= and color= lines in .control-center. */
 export function setCenterAppearance(center: Center, icon: string, color: string): string {
   if (icon.includes("/")) {
@@ -234,7 +217,7 @@ export async function cloneBlockers(main: string): Promise<string[]> {
 }
 
 export function openSessions(snap: Obj, worktreeId: string | null = null, project: string | null = null): Obj[] {
-  return snap.sessions.filter((s: Obj) => s.state !== "ended" && s.state !== "lost"
+  return snap.harness_sessions.filter((s: Obj) => s.state !== "ended" && s.state !== "lost"
     && ((truthy(worktreeId) && get(s, "worktree_id") === worktreeId) || (truthy(project) && get(s, "project") === project)));
 }
 

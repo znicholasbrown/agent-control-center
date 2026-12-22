@@ -3,7 +3,7 @@
 #
 # Every agent adapter (claude-session.sh, the Codex adapter, ...) translates
 # its own hook events into one neutral event and pipes it to this script.
-# This script owns the version 1 record in .state/sessions/<session_id>.json.
+# This script owns the version 1 record in .state/harness-sessions/<session_id>.json.
 # The format is in bin/adapters/SESSION-RECORD.md.
 #
 # Usage: session-record.sh --procs '<name>|<name>' --from <pid>
@@ -52,9 +52,12 @@ case "$event" in start|prompt|tool|ask|stop|note|compact|end) ;; *) exit 0 ;; es
 # hook once per center, so each center keeps its own registry.
 case "${cwd:-}/" in "$CC_ROOT"/*) ;; *) exit 0 ;; esac
 
-dir="$CC_ROOT/.state/sessions"
+dir="$CC_ROOT/.state/harness-sessions"
 mkdir -p "$dir" 2>/dev/null || exit 0
 file="$dir/$sid.json"
+# The record's folder before harness sessions had their own: keep that history.
+old="$CC_ROOT/.state/sessions/$sid.json"
+[ ! -f "$file" ] && [ -f "$old" ] && mv "$old" "$file" 2>/dev/null
 now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 # Find the agent process: walk up from --from to the first process whose

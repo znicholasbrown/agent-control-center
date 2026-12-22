@@ -4,7 +4,7 @@
 # Registered by link.sh for SessionStart, UserPromptSubmit, PostToolUse,
 # PermissionRequest, Stop, PreCompact, and SessionEnd. This script translates
 # each Codex event into a neutral event and pipes it to session-record.sh,
-# which owns the session record (.state/sessions/<session_id>.json; format in
+# which owns the session record (.state/harness-sessions/<session_id>.json; format in
 # bin/adapters/SESSION-RECORD.md).
 #
 # It prints nothing on stdout, so a PermissionRequest hook leaves Codex's
@@ -45,7 +45,7 @@ case "${cwd:-}/" in "$CC_ROOT"/*) ;; *) exit 0 ;; esac
 # that earlier events wrote.
 if [ "$kind" = "stop" ]; then
   reply="$(jq -r '.last_assistant_message // ""' <<<"$input" 2>/dev/null)"
-  prompt="$(jq -r '.last_prompt // ""' "$CC_ROOT/.state/sessions/$sid.json" 2>/dev/null)"
+  prompt="$(jq -r '.last_prompt // ""' "$CC_ROOT/.state/harness-sessions/$sid.json" 2>/dev/null)"
   if [ -n "$reply" ]; then
     cdir="$CC_ROOT/.state/session-context"
     mkdir -p "$cdir" 2>/dev/null

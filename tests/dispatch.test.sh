@@ -12,14 +12,14 @@ C="$TMP/center"
 trap '[ -n "${KEEP-}" ] || rm -rf "$TMP"' EXIT
 command -v jq >/dev/null 2>&1 || { echo "  SKIP    jq missing"; exit 0; }
 
-mkdir -p "$C/bin" "$C/projects/demo/goals" "$C/dashboard" "$C/.state/sessions"
+mkdir -p "$C/bin" "$C/projects/demo/goals" "$C/dashboard" "$C/.state/harness-sessions"
 cp -R "$ROOT/bin/." "$C/bin/"
 cp -R "$ROOT/dashboard/server" "$C/dashboard/"
 echo "name=sandbox" >"$C/.control-center"
 printf -- '---\nname: Demo\nslug: demo\nstatus: active\nrepos: []\n---\n' >"$C/projects/demo/PROJECT.md"
 # Each `acc dispatch <project>/<goal>` starts its own one-goal chat. Notes
 # only list the sessions of one chat, so the groups that test notes add the
-# second session with `acc chat send`.
+# second session with `acc session send`.
 for t in t1 nomsg cx model notes iso idle par stop cstop; do
   printf -- '---\nstatus: active\n---\nBody\n' >"$C/projects/demo/goals/$t.md"
 done
@@ -108,7 +108,7 @@ DEMO="$(cd "$C/projects/demo" && pwd -P)"
 prompt_for() {
   printf 'You work in the control-center project demo, in %s.\nGoal:\n- demo/%s: read %s first.\n' \
     "$C/projects/demo" "$1" "$C/projects/demo/goals/$1.md"
-  printf '%s\n' 'When this chat starts work on a goal, attach it with `acc chat attach <goal>`. A chat has one goal: attaching a goal detaches the current one. Detach a finished one with `acc chat detach <goal>`. For new work, create the goal with `goal-new <goal>`, and its worktree with `wt-new <repo> <goal>` when you start to edit code, then attach the goal.'
+  printf '%s\n' 'When this session starts work on a goal, attach it with `acc session attach <goal>`. A session has one goal: attaching a goal detaches the current one. Detach a finished one with `acc session detach <goal>`. For new work, create the goal with `goal-new <goal>`, and its worktree with `wt-new <repo> <goal>` when you start to edit code, then attach the goal.'
 }
 PROMPT="$(prompt_for t1)"
 DD="$C/.state/dispatch"
@@ -142,7 +142,7 @@ disp demo/t1 --wait hello
 check "claude --wait exits 0" '[ $rc = 0 ]'
 check "prints one id line" '[ "$(wc -l <"$TMP/out" | tr -d " ")" = 1 ] && [[ "$id" =~ ^[0-9a-f-]{36}$ ]]'
 check "meta session_id is the dispatch id" '[ "$(jq -r .session_id "$DD/$id/meta.json")" = "$id" ]'
-check "meta agent, no goal, and a chat with the goal" '[ "$(jq -r "[.agent, has(\"goal\")]|join(\",\")" "$DD/$id/meta.json")" = "claude,false" ] && [ "$(jq -c "[.events[].goal]" "$C/.state/chat/$(jq -r .chat_id "$DD/$id/meta.json")/meta.json")" = "[\"demo/t1\"]" ]'
+check "meta agent, no goal, and a chat with the goal" '[ "$(jq -r "[.agent, has(\"goal\")]|join(\",\")" "$DD/$id/meta.json")" = "claude,false" ] && [ "$(jq -c "[.events[].goal]" "$C/.state/sessions/$(jq -r .chat_id "$DD/$id/meta.json")/meta.json")" = "[\"demo/t1\"]" ]'
 check "items are user, tool, agent, turn_end" '[ "$(types "$id")" = "user,tool,agent,turn_end" ]'
 check "user item text is the message" '[ "$(jq -r "select(.type==\"user\").text" "$DD/$id/turns.jsonl")" = hello ]'
 check "items carry a time" '[ "$(jq -r "select(.at == null) | .type" "$DD/$id/turns.jsonl")" = "" ]'
@@ -400,9 +400,9 @@ disp --id "$cmid" --model m2 --wait more
 check "--id --model m2 runs codex with -m m2 before resume" '[ "$(jq -c ".argv[3:7]" "$STUB_LOG")" = "[\"-m\",\"m2\",\"resume\",\"01a2771f-5993-75b3-ace7-616e0f506fd2\"]" ]'
 
 # --- notes about other sessions -----------------------------------------------------------------
-NOTE_HEAD="Other sessions in this chat:"
+NOTE_HEAD="Other agents in this session:"
 NOTE_TAIL='Read a log when you need the detail. Before you edit files that a running session may also edit, wait for it with `acc dispatch --wait-idle <dispatch_id>`, or propose your changes in a stacked worktree (`wt-new`).'
-note1() { printf '%s\n- %s session %s: %s. Chat log: %s\n%s' "$NOTE_HEAD" "$1" "$2" "$3" "$DD/$2/turns.jsonl" "$NOTE_TAIL"; }
+note1() { printf '%s\n- %s %s: %s. Log: %s\n%s' "$NOTE_HEAD" "$1" "$2" "$3" "$DD/$2/turns.jsonl" "$NOTE_TAIL"; }
 reset
 disp demo/notes --wait one
 na="$id"
@@ -489,7 +489,7 @@ check "a turn on B runs while A runs a turn" '[ $rc = 0 ] && [ -e "$DD/$pa/turn.
 # A's first turn can fall in the same second as B's last message, and then
 # counts as new too, so this checks the end of A's line, not its count.
 got="$(jq -rs "map(select(.type==\"user\"))[-1].note" "$DD/$pb/turns.jsonl")"
-check "B's note says that A runs a turn now" '[ "$(wc -l <<<"$got" | tr -d " ")" = 3 ] && sed -n 2p <<<"$got" | grep -qxE -- "- Claude session $pa: [0-9]+ new turns? since your last message, running a turn now\. Chat log: $DD/$pa/turns\.jsonl"'
+check "B's note says that A runs a turn now" '[ "$(wc -l <<<"$got" | tr -d " ")" = 3 ] && sed -n 2p <<<"$got" | grep -qxE -- "- Claude $pa: [0-9]+ new turns? since your last message, running a turn now\. Log: $DD/$pa/turns\.jsonl"'
 wait_for 10 'unlocked "$pa"'
 
 exit $fail

@@ -1,7 +1,6 @@
 <script setup lang="ts">
 // One project on Home: its sessions waiting on you, its working sessions, and
-// its active goals, together. Asks and working sessions get room (SessionCard
-// in its desk form); goals with no live session are compact rows with the
+// its active goals, together. Asks and working sessions get room (SessionCard); goals with no live session are compact rows with the
 // five-step track. The header counts what waits and what works, with icons.
 // The desk folds (kept per project in this browser), and a long goal list
 // shows its first few with a "Show more" row.
@@ -50,8 +49,8 @@ const selected = (t: Goal) => ui.selected?.kind === "goal" && ui.selected?.id ==
         </div>
       </header>
       <CollapsibleContent>
-        <SessionCard v-for="s in asks" :key="s.id" :session="s" desk />
-        <SessionCard v-for="s in working" :key="s.id" :session="s" desk />
+        <SessionCard v-for="s in asks" :key="s.id" :session="s" />
+        <SessionCard v-for="s in working" :key="s.id" :session="s" />
         <ul v-if="goals.length" :class="{ 'border-t': asks.length + working.length > 0 }">
           <li v-for="t in shownGoals" :key="t.id"
             class="group/row relative grid grid-cols-[5.75rem_minmax(0,1fr)_auto_auto] items-center gap-3 border-t px-4 py-2.5 first:border-t-0 hover:bg-muted/50"

@@ -1,12 +1,12 @@
 <script setup lang="ts">
-// The chat panel's Files tab: a search over the chat's worktrees and project
+// The session panel's Files tab: a search over the session's worktrees and project
 // docs, then the open files (close one with its X), the attached goals'
 // worktrees as folder trees (FileTree), opened to the files the agents
-// touched, the files the chat's agents read or edited (newest first), and the
+// touched, the files the session's agents read or edited (newest first), and the
 // attached goals' goal files and the project's notes. A click opens the file
 // next to this list or in its place. Rows are buttons with a hover
 // background; no underlines.
-// The lists are fetched when the tab opens, when the chat changes, and when
+// The lists are fetched when the tab opens, when the session changes, and when
 // one of its turns ends: each fetch runs git status in every worktree, so
 // not on every refresh of a running turn.
 import { computed, ref, watch } from "vue"
@@ -18,23 +18,24 @@ import FileTree from "./files/FileTree.vue"
 import FileSearch from "./files/FileSearch.vue"
 import { ago } from "@/lib/format"
 import { agentLabel } from "@/lib/chat"
-import { fetchChatFiles } from "@/lib/chats"
+import { fetchSessionFiles } from "@/lib/session-api"
 import { fileName, locate } from "@/lib/files"
 import { isEdited, type OpenFile } from "@/lib/open-files"
-import type { ChatFiles, ChatLog } from "@/lib/types"
+import type { SessionFiles, SessionLogs } from "@/lib/types"
 
-const props = defineProps<{ log: ChatLog; open: OpenFile[]; active: string | null }>()
+const props = defineProps<{ log: SessionLogs; open: OpenFile[]; active: string | null }>()
 const emit = defineEmits<{ open: [path: string]; close: [file: OpenFile] }>()
 const chatId = computed(() => props.log.chat.chat_id)
-const project = computed(() => props.log.chat.project)
+/** Empty for a session outside every project: it has no files to show. */
+const project = computed(() => props.log.chat.project ?? "")
 
-const files = ref<ChatFiles | null>(null)
+const files = ref<SessionFiles | null>(null)
 const loadError = ref<string | null>(null)
 let loadSeq = 0
 async function load() {
   const seq = ++loadSeq
   try {
-    const f = await fetchChatFiles(chatId.value)
+    const f = await fetchSessionFiles(chatId.value)
     if (seq !== loadSeq) return
     files.value = f
     loadError.value = null
@@ -85,7 +86,7 @@ const heading = "flex items-center gap-1.5 px-2 text-xs font-medium text-muted-f
         </section>
 
         <section aria-labelledby="files-recent-h" class="flex flex-col gap-0.5">
-          <h3 id="files-recent-h" :class="heading">Recent in this chat <span class="font-normal tabular-nums">{{ files.recent.length || "" }}</span></h3>
+          <h3 id="files-recent-h" :class="heading">Recent in this session <span class="font-normal tabular-nums">{{ files.recent.length || "" }}</span></h3>
           <p v-if="!files.recent.length" class="px-2 text-muted-foreground">No files read or edited yet</p>
           <FileRow v-for="r in files.recent" :key="r.path" :path="r.path" :project="project" :place="mixed" :active="r.path === active"
             @open="emit('open', $event)">

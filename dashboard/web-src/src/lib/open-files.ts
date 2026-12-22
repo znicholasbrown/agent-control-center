@@ -1,12 +1,12 @@
-// The files open in a chat's panel, per chat, in memory only: a reload or a
+// The files open in a session's panel, per session, in memory only: a reload or a
 // new page starts with none. Each file keeps its read text, your edits
 // (draft), and the mtime that a save sends back. The panel's tab ("goal",
 // "context", or "files") and the file it shows (active, or null) are here too, so a
 // file chip in the conversation can open a file and show it. The panel's
-// width is one value for every chat, kept in localStorage.
+// width is one value for every session, kept in localStorage.
 import { computed, reactive, watch } from "vue"
 import { useLocalStorage } from "@vueuse/core"
-import { fileDiff, readFile, saveFile } from "./chats"
+import { fileDiff, readFile, saveFile } from "./session-api"
 import { fileKind, openTab } from "./files"
 import { ApiError } from "./store"
 
@@ -48,7 +48,7 @@ export function panelFiles(chat: string): PanelFiles {
 
 export const isEdited = (f: OpenFile) => f.base !== null && f.draft !== f.base
 
-/** True while any chat has an open file with unsaved edits. */
+/** True while any session has an open file with unsaved edits. */
 export const hasUnsavedEdits = computed(() => [...byChat.values()].some((p) => p.files.some(isEdited)))
 
 // The open files live only in this page, so closing or reloading the page drops

@@ -8,7 +8,7 @@ import ExtLink from "./ExtLink.vue"
 import RefBadge from "./RefBadge.vue"
 import ProjectLink from "./ProjectLink.vue"
 import { ago, lastEvent, localOnly, plural } from "@/lib/format"
-import { repoOf, sessions, goalById } from "@/lib/store"
+import { repoOf, harnessSessions, goalById } from "@/lib/store"
 import { ACTION_ICON } from "@/lib/icons"
 import { itemTo, open, openProject, releaseTo, ui } from "@/lib/ui"
 import { branchUrl, repoUrl, worktreeRepo } from "@/lib/links"
@@ -28,7 +28,7 @@ const menu = computed<MenuItem[]>(() => [
   ...(w.value.cleanup?.safe || w.value.cleanup?.suggested ? [{ label: "Remove worktree", icon: ACTION_ICON.remove, run: () => removeWorktrees([w.value]), danger: true }] : []),
 ])
 // One time per row: the most recent event, named in its tooltip.
-const last = computed(() => lastEvent({ last_activity: w.value.last_activity }, [w.value], sessions.value.filter((s) => s.worktree_id === w.value.id).map((s) => s.last_activity), repoOf))
+const last = computed(() => lastEvent({ last_activity: w.value.last_activity }, [w.value], harnessSessions.value.filter((s) => s.worktree_id === w.value.id).map((s) => s.last_activity), repoOf))
 </script>
 
 <template>

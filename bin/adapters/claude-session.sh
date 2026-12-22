@@ -4,7 +4,7 @@
 # Registered by link.sh for SessionStart, UserPromptSubmit, PostToolUse,
 # Stop, Notification, PreCompact, and SessionEnd. This script translates each
 # Claude Code event into a neutral event and pipes it to session-record.sh,
-# which owns the session record (.state/sessions/<session_id>.json; format in
+# which owns the session record (.state/harness-sessions/<session_id>.json; format in
 # bin/adapters/SESSION-RECORD.md). bin/status and bin/dashboard read those
 # files to show which sessions are working, waiting on you, or lost
 # (ended without a SessionEnd: a crash, a closed terminal, a reboot).

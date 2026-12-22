@@ -145,26 +145,25 @@ printf '%s\n' "$*" >>"$(dirname "$0")/../acc.args"
 C="$(cd "$(dirname "$0")/.." && pwd)"
 CID=dddddddd-0000-0000-0000-000000000001
 case "$1 $2" in
-  "chat new")
+  "session new")
     shift 3; ev=""
     while [ $# -gt 0 ]; do
       [ "$1" = "--goal" ] && ev="$ev{\"type\":\"attach\",\"goal\":\"$2\",\"by\":\"user\",\"at\":\"2026-12-15T09:00:00Z\"},"
       shift
     done
-    mkdir -p "$C/.state/chat/$CID"
-    printf '{"chat_id":"%s","project":"p","title":"New chat","created_at":"2026-12-15T09:00:00Z","events":[%s]}\n' "$CID" "${ev%,}" >"$C/.state/chat/$CID/meta.json"
+    mkdir -p "$C/.state/sessions/$CID"
+    printf '{"chat_id":"%s","project":"p","title":"New session","created_at":"2026-12-15T09:00:00Z","events":[%s]}\n' "$CID" "${ev%,}" >"$C/.state/sessions/$CID/meta.json"
     echo "$CID"; exit 0 ;;
-  "chat send")
+  "session send")
     [ "${@: -1}" = "fail" ] && { echo "acc: claude is not on PATH" >&2; exit 2; }
     D=eeeeeeee-0000-0000-0000-000000000001
     mkdir -p "$C/.state/dispatch/$D"
     printf '{"dispatch_id":"%s","agent":"claude","model":null,"cwd":"/x","session_id":null,"created_at":"2026-12-15T09:01:00Z","chat_id":"%s"}\n' "$D" "$3" >"$C/.state/dispatch/$D/meta.json"
     printf '{"type":"user","text":"go","at":"2026-12-15T09:01:01Z"}\n' >"$C/.state/dispatch/$D/turns.jsonl"
     echo "$D"; exit 0 ;;
-  "chat attach") [ "$4" = "p/bad" ] && { echo "acc: no such goal: p/bad" >&2; exit 2; }; exit 0 ;;
-  "chat detach"|"chat rename"|"chat archive"|"chat unarchive") exit 0 ;;
-  "chat adopt") [ "$3" = "nope" ] && { echo "acc: no session nope" >&2; exit 2; }; echo "$CID"; exit 0 ;;
-  "chat rm") [ "$3" = "dddddddd-0000-0000-0000-0000000000bb" ] && { echo "acc: a turn is running in this chat; stop it first" >&2; exit 2; }; exit 0 ;;
+  "session attach") [ "$4" = "p/bad" ] && { echo "acc: no such goal: p/bad" >&2; exit 2; }; exit 0 ;;
+  "session detach"|"session rename"|"session archive"|"session unarchive") exit 0 ;;
+  "session rm") [ "$3" = "dddddddd-0000-0000-0000-0000000000bb" ] && { echo "acc: a turn is running in this session; stop it first" >&2; exit 2; }; exit 0 ;;
 esac
 case " $* " in
   *" --stop "*) [ -e "$(dirname "$0")/../no-turn" ] && { echo "acc: no turn is running for this dispatch" >&2; exit 1; }; exit 0 ;;
@@ -214,83 +213,80 @@ code="$(post "$TOKEN" /api/dispatch/isolate "{\"id\":\"$DID\",\"isolated\":\"on\
 check "isolate: non-boolean is 400" "$code" 400
 check "isolate: non-boolean error"  "$(jq -r .error "$TMP/resp")" "isolated must be true or false"
 check "isolate: bad id is 400"     "$(post "$TOKEN" /api/dispatch/isolate '{"id":"nope","isolated":true}')" 400
-check "state rows carry agent and isolated" "$(curl -s "http://127.0.0.1:$PORT/api/state" | jq -c '[.sessions[] | select(.dispatch != null) | [.dispatch.id[-1:], .dispatch.agent, .dispatch.isolated]] | sort')" '[["1","claude",false],["2","codex",true],["3","claude",true]]'
+check "state rows carry agent and isolated" "$(curl -s "http://127.0.0.1:$PORT/api/state" | jq -c '[.harness_sessions[] | select(.dispatch != null) | [.dispatch.id[-1:], .dispatch.agent, .dispatch.isolated]] | sort')" '[["1","claude",false],["2","codex",true],["3","claude",true]]'
 # the server migrates dispatches from before chats at start: one chat per goal
-check "start migrates old dispatches into chats" "$(curl -s "http://127.0.0.1:$PORT/api/state" | jq -c '[.chats[] | [.project, .title, .goals]] | sort')" '[["p","t",["p/t"]],["p","u",["p/u"]]]'
-check "migrated rows carry their chat id" "$(curl -s "http://127.0.0.1:$PORT/api/state" | jq -c '[.sessions[] | select(.dispatch != null) | (.dispatch.chat_id | type)] | unique')" '["string"]'
+check "start migrates old dispatches into chats" "$(curl -s "http://127.0.0.1:$PORT/api/state" | jq -c '[.sessions[] | [.project, .title, .goals]] | sort')" '[["p","t",["p/t"]],["p","u",["p/u"]]]'
+check "migrated rows carry their chat id" "$(curl -s "http://127.0.0.1:$PORT/api/state" | jq -c '[.harness_sessions[] | select(.dispatch != null) | (.dispatch.chat_id | type)] | unique')" '["string"]'
 check "start: no migration error" "$(curl -s "http://127.0.0.1:$PORT/api/state" | jq -c '[.errors[] | select(test("migrat"))]')" '[]'
 # chat API: the stub writes the chat and its dispatch; the server reads them back
 CID=dddddddd-0000-0000-0000-000000000001
 # a send that fails after the create: the error names the chat (the next new rewrites it)
-code="$(post "$TOKEN" /api/chat/new '{"project":"p","agent":"claude","message":"fail"}')"
+code="$(post "$TOKEN" /api/session/new '{"project":"p","agent":"claude","message":"fail"}')"
 check "chat new: a failed send is 409" "$code" 409
 check "chat new: a failed send names the chat" "$(jq -c '[.error, .id]' "$TMP/resp")" "[\"acc: claude is not on PATH\",\"$CID\"]"
-code="$(post "$TOKEN" /api/chat/new '{"project":"p","goals":["p/t","p/u"],"agent":"claude","model":"m1","message":"-go"}')"
+code="$(post "$TOKEN" /api/session/new '{"project":"p","goals":["p/t","p/u"],"agent":"claude","model":"m1","message":"-go"}')"
 check "chat new answers 200"       "$code" 200
 check "chat new returns the chat id" "$(jq -r .id "$TMP/resp")" "$CID"
-check "chat new passes each goal"  "$(grep '^chat new' "$C/acc.args" | tail -1)" "chat new p --goal p/t --goal p/u"
-check "chat new then sends"        "$(tail -1 "$C/acc.args")" "chat send $CID --agent claude --model m1 -- -go"
-check "chat new: no message is 400" "$(post "$TOKEN" /api/chat/new '{"project":"p","agent":"claude","message":""}')" 400
-check "chat new: no agent is 400"  "$(post "$TOKEN" /api/chat/new '{"project":"p","message":"x"}')" 400
-check "chat new: bad goal is 400"  "$(post "$TOKEN" /api/chat/new '{"project":"p","goals":["-x"],"agent":"claude","message":"x"}')" 400
-check "GET chat: one session, two goals" "$(curl -s "http://127.0.0.1:$PORT/api/chat?id=$CID" | jq -c '[(.sessions | length), [.goals[].goal], .chat.chat_id[-1:], .sessions[0].meta.dispatch_id[-1:], (.sessions[0].items | length)]')" '[1,["p/t","p/u"],"1","1",1]'
-check "GET chat: bad id is 400"    "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/chat?id=../x")" 400
-check "GET chat: unknown id is 404" "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/chat?id=dddddddd-0000-0000-0000-0000000000ff")" 404
-check "state lists the chat"       "$(curl -s "http://127.0.0.1:$PORT/api/state" | jq -c --arg c "$CID" '[.chats[] | select(.id == $c) | [.id[-1:], .project, .state, .goals, .agents]]')" '[["1","p","waiting",["p/t","p/u"],["claude"]]]'
-check "state: the session names its chat" "$(curl -s "http://127.0.0.1:$PORT/api/state" | jq -c --arg c "$CID" '[.sessions[] | select(.dispatch.chat_id == $c) | .dispatch.chat_id[-1:]]')" '["1"]'
-code="$(post "$TOKEN" /api/chat/send '{"id":"'"$CID"'","agent":"codex","message":"more"}')"
+check "chat new passes each goal"  "$(grep '^session new' "$C/acc.args" | tail -1)" "session new p --goal p/t --goal p/u"
+check "chat new then sends"        "$(tail -1 "$C/acc.args")" "session send $CID --agent claude --model m1 -- -go"
+check "chat new: no message is 400" "$(post "$TOKEN" /api/session/new '{"project":"p","agent":"claude","message":""}')" 400
+check "chat new: no agent is 400"  "$(post "$TOKEN" /api/session/new '{"project":"p","message":"x"}')" 400
+check "chat new: bad goal is 400"  "$(post "$TOKEN" /api/session/new '{"project":"p","goals":["-x"],"agent":"claude","message":"x"}')" 400
+check "GET chat: one session, two goals" "$(curl -s "http://127.0.0.1:$PORT/api/session?id=$CID" | jq -c '[(.sessions | length), [.goals[].goal], .chat.chat_id[-1:], .sessions[0].meta.dispatch_id[-1:], (.sessions[0].items | length)]')" '[1,["p/t","p/u"],"1","1",1]'
+check "GET chat: bad id is 400"    "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/session?id=../x")" 400
+check "GET chat: unknown id is 404" "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/session?id=dddddddd-0000-0000-0000-0000000000ff")" 404
+check "state lists the chat"       "$(curl -s "http://127.0.0.1:$PORT/api/state" | jq -c --arg c "$CID" '[.sessions[] | select(.id == $c) | [.id[-1:], .project, .state, .goals, .agents]]')" '[["1","p","waiting",["p/t","p/u"],["claude"]]]'
+check "state: the session names its chat" "$(curl -s "http://127.0.0.1:$PORT/api/state" | jq -c --arg c "$CID" '[.harness_sessions[] | select(.dispatch.chat_id == $c) | .dispatch.chat_id[-1:]]')" '["1"]'
+code="$(post "$TOKEN" /api/session/send '{"id":"'"$CID"'","agent":"codex","message":"more"}')"
 check "chat send passes the options" "$code" 200
-check "chat send args"             "$(tail -1 "$C/acc.args")" "chat send $CID --agent codex -- more"
+check "chat send args"             "$(tail -1 "$C/acc.args")" "session send $CID --agent codex -- more"
 # A long text with slashes and quotes goes on stdin whole, never as an argument (acc.ts argText).
 long="$(printf 'show/hide "q" %.0s' $(seq 1 150))"
-code="$(post "$TOKEN" /api/chat/send "$(jq -nc --arg id "$CID" --arg m "$long" '{id: $id, agent: "claude", message: $m}')")"
+code="$(post "$TOKEN" /api/session/send "$(jq -nc --arg id "$CID" --arg m "$long" '{id: $id, agent: "claude", message: $m}')")"
 check "chat send: long text answers 200" "$code" 200
-check "chat send: long text arrives whole" "$(tail -1 "$C/acc.args")" "chat send $CID --agent claude -- $long"
+check "chat send: long text arrives whole" "$(tail -1 "$C/acc.args")" "session send $CID --agent claude -- $long"
 check "chat send: the text is not an argument" "$(tail -1 "$C/acc.raw")" "-"
-check "chat send: bad id is 400"   "$(post "$TOKEN" /api/chat/send '{"id":"nope","agent":"claude","message":"x"}')" 400
-code="$(post "$TOKEN" /api/chat/attach '{"id":"'"$CID"'","goal":"p/t"}')"
+check "chat send: bad id is 400"   "$(post "$TOKEN" /api/session/send '{"id":"--x","agent":"claude","message":"x"}')" 400
+code="$(post "$TOKEN" /api/session/attach '{"id":"'"$CID"'","goal":"p/t"}')"
 check "chat attach answers 200" "$code" 200
-check "chat attach args"           "$(tail -1 "$C/acc.args")" "chat attach $CID p/t"
-code="$(post "$TOKEN" /api/chat/attach '{"id":"'"$CID"'","goal":"p/bad"}')"
+check "chat attach args"           "$(tail -1 "$C/acc.args")" "session attach $CID p/t"
+code="$(post "$TOKEN" /api/session/attach '{"id":"'"$CID"'","goal":"p/bad"}')"
 check "chat attach: bad goal is 400" "$code" 400
 check "chat attach: the CLI line"  "$(jq -r .error "$TMP/resp")" "acc: no such goal: p/bad"
-code="$(post "$TOKEN" /api/chat/attach '{"id":"'"$CID"'","goal":"--x"}')"
+code="$(post "$TOKEN" /api/session/attach '{"id":"'"$CID"'","goal":"--x"}')"
 check "chat attach: option-like goal is 400" "$code" 400
-code="$(post "$TOKEN" /api/chat/detach '{"id":"'"$CID"'","goal":"p/t"}')"
+code="$(post "$TOKEN" /api/session/detach '{"id":"'"$CID"'","goal":"p/t"}')"
 check "chat detach answers 200" "$code" 200
-check "chat detach args"           "$(tail -1 "$C/acc.args")" "chat detach $CID p/t"
-code="$(post "$TOKEN" /api/chat/rename '{"id":"'"$CID"'","title":"-Fix it"}')"
+check "chat detach args"           "$(tail -1 "$C/acc.args")" "session detach $CID p/t"
+code="$(post "$TOKEN" /api/session/rename '{"id":"'"$CID"'","title":"-Fix it"}')"
 check "chat rename answers 200" "$code" 200
-check "chat rename args"           "$(tail -1 "$C/acc.args")" "chat rename $CID -- -Fix it"
-code="$(post "$TOKEN" /api/chat/rename '{"id":"'"$CID"'","title":" "}')"
+check "chat rename args"           "$(tail -1 "$C/acc.args")" "session rename $CID -- -Fix it"
+code="$(post "$TOKEN" /api/session/rename '{"id":"'"$CID"'","title":" "}')"
 check "chat rename: empty title is 400" "$code" 400
-code="$(post "$TOKEN" /api/chat/rename '{"id":"'"$CID"'","auto":true}')"
+code="$(post "$TOKEN" /api/session/rename '{"id":"'"$CID"'","auto":true}')"
 check "chat rename auto answers 200" "$code" 200
-check "chat rename auto args"      "$(tail -1 "$C/acc.args")" "chat rename $CID --auto"
-code="$(post "$TOKEN" /api/chat/archive '{"id":"'"$CID"'","archived":true}')"
+check "chat rename auto args"      "$(tail -1 "$C/acc.args")" "session rename $CID --auto"
+code="$(post "$TOKEN" /api/session/archive '{"ids":["'"$CID"'","s-2"],"archived":true}')"
 check "chat archive answers 200" "$code" 200
-check "chat archive args"          "$(tail -1 "$C/acc.args")" "chat archive $CID"
-code="$(post "$TOKEN" /api/chat/archive '{"id":"'"$CID"'","archived":false}')"
-check "chat unarchive args"        "$(tail -1 "$C/acc.args")" "chat unarchive $CID"
-code="$(post "$TOKEN" /api/chat/archive '{"id":"'"$CID"'"}')"
+check "chat archive args"          "$(tail -1 "$C/acc.args")" "session archive $CID s-2"
+code="$(post "$TOKEN" /api/session/archive '{"ids":["'"$CID"'"],"archived":false}')"
+check "chat unarchive args"        "$(tail -1 "$C/acc.args")" "session unarchive $CID"
+code="$(post "$TOKEN" /api/session/archive '{"ids":["'"$CID"'"]}')"
 check "chat archive: no archived is 400" "$code" 400
-code="$(post "$TOKEN" /api/chat/delete '{"id":"dddddddd-0000-0000-0000-0000000000aa"}')"
+check "chat archive: no ids is 400" "$(post "$TOKEN" /api/session/archive '{"ids":[],"archived":true}')" 400
+check "chat archive: an id that starts with - is 400" "$(post "$TOKEN" /api/session/archive '{"ids":["--x"],"archived":true}')" 400
+code="$(post "$TOKEN" /api/session/delete '{"id":"dddddddd-0000-0000-0000-0000000000aa"}')"
 check "chat delete answers 200" "$code" 200
-check "chat delete args"           "$(tail -1 "$C/acc.args")" "chat rm dddddddd-0000-0000-0000-0000000000aa"
-code="$(post "$TOKEN" /api/chat/delete '{"id":"dddddddd-0000-0000-0000-0000000000bb"}')"
+check "chat delete args"           "$(tail -1 "$C/acc.args")" "session rm dddddddd-0000-0000-0000-0000000000aa"
+code="$(post "$TOKEN" /api/session/delete '{"id":"dddddddd-0000-0000-0000-0000000000bb"}')"
 check "chat delete: a running turn is 409" "$code" 409
-check "chat delete: the CLI line"  "$(jq -r .error "$TMP/resp")" "acc: a turn is running in this chat; stop it first"
-check "chat delete: bad id is 400" "$(post "$TOKEN" /api/chat/delete '{"id":"--x"}')" 400
+check "chat delete: the CLI line"  "$(jq -r .error "$TMP/resp")" "acc: a turn is running in this session; stop it first"
+check "chat delete: bad id is 400" "$(post "$TOKEN" /api/session/delete '{"id":"--x"}')" 400
 # terminal sessions: adopt runs the CLI; take over without a terminal session changes nothing
-code="$(post "$TOKEN" /api/chat/adopt '{"session":"sess-1"}')"
-check "chat adopt answers 200 with the chat id" "$code:$(jq -r .id "$TMP/resp")" "200:$CID"
-check "chat adopt args"            "$(tail -1 "$C/acc.args")" "chat adopt sess-1"
-check "chat adopt: unknown session is 400" "$(post "$TOKEN" /api/chat/adopt '{"session":"nope"}')" 400
-check "chat adopt: bad session id is 400" "$(post "$TOKEN" /api/chat/adopt '{"session":"-x"}')" 400
-code="$(post "$TOKEN" /api/chat/takeover '{"id":"'"$CID"'"}')"
+code="$(post "$TOKEN" /api/session/takeover '{"id":"'"$CID"'"}')"
 check "chat takeover: no terminal session is 409" "$code:$(jq -r .error "$TMP/resp")" "409:The session does not run in a terminal"
-check "chat takeover: bad id is 400" "$(post "$TOKEN" /api/chat/takeover '{"id":"--x"}')" 400
-check "chat takeover: unknown chat is 404" "$(post "$TOKEN" /api/chat/takeover '{"id":"dddddddd-0000-0000-0000-0000000000ff"}')" 404
+check "chat takeover: bad id is 400" "$(post "$TOKEN" /api/session/takeover '{"id":"--x"}')" 400
+check "chat takeover: unknown chat is 404" "$(post "$TOKEN" /api/session/takeover '{"id":"dddddddd-0000-0000-0000-0000000000ff"}')" 404
 # files API: read, search, and save inside the chat's project
 mkdir -p "$C/projects/p/goals" "$C/projects/p/notes" "$C/projects/p/code/r/main" "$C/projects/q"
 printf -- '---\nstatus: active\n---\nBody\n' >"$C/projects/p/goals/t.md"
@@ -302,7 +298,7 @@ ln -s "$C/projects/q/s.md" "$C/projects/p/notes/link.md"
 printf '\000\001' >"$C/projects/p/notes/bin.md"
 head -c 1100000 /dev/zero | tr '\0' a >"$C/projects/p/notes/big.md"
 get() { curl -s -o "$TMP/resp" -w "%{http_code}" "http://127.0.0.1:$PORT$1"; }
-FQ="/api/file?chat=$CID&path="
+FQ="/api/file?session=$CID&path="
 check "GET file: reads a goal file" "$(get "${FQ}projects/p/goals/t.md")" 200
 check "GET file: the text"        "$(jq -r .text "$TMP/resp" | head -1)" "---"
 M1="$(jq .mtime "$TMP/resp")"
@@ -311,7 +307,7 @@ check "GET file: dot-dot is 400"  "$(get "${FQ}projects/p/../q/s.md")" 400
 check "GET file: a symlink out is 400" "$(get "${FQ}projects/p/notes/link.md")" 400
 check "GET file: over 1 MiB is 413" "$(get "${FQ}projects/p/notes/big.md")" 413
 check "GET file: binary is 415"   "$(get "${FQ}projects/p/notes/bin.md")" 415
-check "GET file: bad chat id is 400" "$(get "/api/file?chat=nope&path=projects/p/notes/n.md")" 400
+check "GET file: bad chat id is 400" "$(get "/api/file?session=--x&path=projects/p/notes/n.md")" 400
 # Text in another encoding reads, read only; an image and any other file come raw.
 printf 'caf\351\n' >"$C/projects/p/notes/latin.txt"
 printf '\377\376h\000i\000' >"$C/projects/p/notes/u16.txt"
@@ -323,7 +319,7 @@ get "${FQ}projects/p/notes/u16.txt" >/dev/null
 check "GET file: UTF-16 with a BOM" "$(jq -c '[.text, .encoding]' "$TMP/resp")" '["hi","utf-16le"]'
 get "${FQ}projects/p/notes/n.md" >/dev/null
 check "GET file: UTF-8 says so" "$(jq -r .encoding "$TMP/resp")" "utf-8"
-rawh() { curl -s -D - -o "$TMP/raw" "http://127.0.0.1:$PORT/api/file/raw?chat=$CID&path=$1" | tr -d '\r'; }
+rawh() { curl -s -D - -o "$TMP/raw" "http://127.0.0.1:$PORT/api/file/raw?session=$CID&path=$1" | tr -d '\r'; }
 h="$(rawh projects/p/notes/pic.png)"
 check "GET raw: an image shows inline" "$(grep -i '^content-type:' <<<"$h") | $(grep -ci '^content-disposition: inline' <<<"$h")" "Content-Type: image/png | 1"
 check "GET raw: the bytes" "$(cmp -s "$TMP/raw" "$C/projects/p/notes/pic.png" && echo same)" "same"
@@ -331,36 +327,36 @@ h="$(rawh projects/p/notes/x.svg)"
 check "GET raw: an SVG is sandboxed" "$(grep -i '^content-security-policy:' <<<"$h" | grep -c 'sandbox; default-src')" 1
 h="$(rawh projects/p/notes/bin.md)"
 check "GET raw: other files download" "$(grep -i '^content-type:' <<<"$h") | $(grep -ci '^content-disposition: attachment' <<<"$h")" "Content-Type: application/octet-stream | 1"
-check "GET raw: outside the project is 400" "$(get "/api/file/raw?chat=$CID&path=projects/q/s.md")" 400
-check "GET raw: a symlink out is 400" "$(get "/api/file/raw?chat=$CID&path=projects/p/notes/link.md")" 400
+check "GET raw: outside the project is 400" "$(get "/api/file/raw?session=$CID&path=projects/q/s.md")" 400
+check "GET raw: a symlink out is 400" "$(get "/api/file/raw?session=$CID&path=projects/p/notes/link.md")" 400
 LM="$(node -e 'console.log(require("fs").statSync(process.argv[1]).mtimeMs)' "$C/projects/p/notes/latin.txt")"
-check "save: a file that is not UTF-8 is 415" "$(post "$TOKEN" /api/file/save "{\"chat\":\"$CID\",\"path\":\"projects/p/notes/latin.txt\",\"text\":\"x\",\"mtime\":$LM}")" 415
+check "save: a file that is not UTF-8 is 415" "$(post "$TOKEN" /api/file/save "{\"session\":\"$CID\",\"path\":\"projects/p/notes/latin.txt\",\"text\":\"x\",\"mtime\":$LM}")" 415
 check "save: the file stays as it was" "$(printf 'caf\351\n' | cmp -s - "$C/projects/p/notes/latin.txt" && echo same)" "same"
-check "GET file: unknown chat is 404" "$(get "/api/file?chat=dddddddd-0000-0000-0000-0000000000ff&path=projects/p/notes/n.md")" 404
-check "GET chat files: answers 200" "$(get "/api/chat/files?id=$CID")" 200
+check "GET file: unknown chat is 404" "$(get "/api/file?session=dddddddd-0000-0000-0000-0000000000ff&path=projects/p/notes/n.md")" 404
+check "GET chat files: answers 200" "$(get "/api/session/files?id=$CID")" 200
 check "GET chat files: docs"      "$(jq -c '[.docs[0], .docs[-1], (.recent | length), (.worktrees | length)]' "$TMP/resp")" '["projects/p/goals/t.md","projects/p/PROJECT.md",0,0]'
-check "GET chat search: answers 200" "$(get "/api/chat/search?id=$CID&q=NOTES/N.MD")" 200
+check "GET chat search: answers 200" "$(get "/api/session/search?id=$CID&q=NOTES/N.MD")" 200
 check "GET chat search: finds the note" "$(jq -c .paths "$TMP/resp")" '["projects/p/notes/n.md"]'
-check "GET chat search: in a path that is not one of the chat's worktrees is 400" "$(get "/api/chat/search?id=$CID&q=&in=projects/p/notes")" 400
+check "GET chat search: in a path that is not one of the chat's worktrees is 400" "$(get "/api/session/search?id=$CID&q=&in=projects/p/notes")" 400
 NF=projects/p/notes/n.md
-code="$(post "$TOKEN" /api/file/save "{\"chat\":\"$CID\",\"path\":\"$NF\",\"text\":\"two\\n\",\"mtime\":$(node -e 'console.log(require("fs").statSync(process.argv[1]).mtimeMs)' "$C/$NF")}")"
+code="$(post "$TOKEN" /api/file/save "{\"session\":\"$CID\",\"path\":\"$NF\",\"text\":\"two\\n\",\"mtime\":$(node -e 'console.log(require("fs").statSync(process.argv[1]).mtimeMs)' "$C/$NF")}")"
 check "save: answers 200"         "$code" 200
 check "save: the file has the text" "$(cat "$C/$NF")" "two"
 M2="$(jq .mtime "$TMP/resp")"
-code="$(post "$TOKEN" /api/file/save "{\"chat\":\"$CID\",\"path\":\"$NF\",\"text\":\"three\\n\",\"mtime\":1}")"
+code="$(post "$TOKEN" /api/file/save "{\"session\":\"$CID\",\"path\":\"$NF\",\"text\":\"three\\n\",\"mtime\":1}")"
 check "save: a stale mtime is 409" "$code" 409
 check "save: the 409 text"        "$(jq -r .error "$TMP/resp")" "This file changed since you opened it"
 check "save: the stale save left the file" "$(cat "$C/$NF")" "two"
-code="$(post "$TOKEN" /api/file/save "{\"chat\":\"$CID\",\"path\":\"projects/p/code/r/main/f.md\",\"text\":\"x\",\"mtime\":1}")"
+code="$(post "$TOKEN" /api/file/save "{\"session\":\"$CID\",\"path\":\"projects/p/code/r/main/f.md\",\"text\":\"x\",\"mtime\":1}")"
 check "save: into main is 403"    "$code" 403
 check "save: main is unchanged"   "$(cat "$C/projects/p/code/r/main/f.md")" "main"
-code="$(post "$TOKEN" /api/file/save "{\"chat\":\"$CID\",\"path\":\"projects/p/notes/link.md\",\"text\":\"x\",\"mtime\":1}")"
+code="$(post "$TOKEN" /api/file/save "{\"session\":\"$CID\",\"path\":\"projects/p/notes/link.md\",\"text\":\"x\",\"mtime\":1}")"
 check "save: through a symlink out is 403" "$code" 403
 check "save: the other project is unchanged" "$(cat "$C/projects/q/s.md")" "secret"
-code="$(post "$TOKEN" /api/file/save "{\"chat\":\"$CID\",\"path\":\"projects/p/../q/s.md\",\"text\":\"x\",\"mtime\":1}")"
+code="$(post "$TOKEN" /api/file/save "{\"session\":\"$CID\",\"path\":\"projects/p/../q/s.md\",\"text\":\"x\",\"mtime\":1}")"
 check "save: dot-dot is 403"      "$code" 403
-check "save: no token is 403"     "$(post wrong /api/file/save "{\"chat\":\"$CID\",\"path\":\"$NF\",\"text\":\"x\",\"mtime\":1}")" 403
-check "save: a missing mtime is 400" "$(post "$TOKEN" /api/file/save "{\"chat\":\"$CID\",\"path\":\"$NF\",\"text\":\"x\"}")" 400
+check "save: no token is 403"     "$(post wrong /api/file/save "{\"session\":\"$CID\",\"path\":\"$NF\",\"text\":\"x\",\"mtime\":1}")" 403
+check "save: a missing mtime is 400" "$(post "$TOKEN" /api/file/save "{\"session\":\"$CID\",\"path\":\"$NF\",\"text\":\"x\"}")" 400
 kill "$srv"; wait "$srv" 2>/dev/null
 
 # page actions run as the user, even when the server started inside an agent's
@@ -379,8 +375,8 @@ ACC_AGENT=claude ACC_CHAT="$CID2" ACC_GOAL=p/t \
 srv=$!
 for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$PORT/api/state" && break; sleep 0.2; done
 TOKEN="$(curl -s "http://127.0.0.1:$PORT/" | sed -n 's/.*name="cc-token" content="\([^"]*\)".*/\1/p')"
-check "page attach in an agent's env answers 200" "$(post "$TOKEN" /api/chat/attach '{"id":"'"$CID2"'","goal":"p/t"}')" 200
-check "page attach is by the user" "$(jq -c '[.events[] | [.type, .goal, .by]]' "$C2/.state/chat/$CID2/meta.json")" '[["attach","p/t","user"]]'
+check "page attach in an agent's env answers 200" "$(post "$TOKEN" /api/session/attach '{"id":"'"$CID2"'","goal":"p/t"}')" 200
+check "page attach is by the user" "$(jq -c '[.events[] | [.type, .goal, .by]]' "$C2/.state/sessions/$CID2/meta.json")" '[["attach","p/t","user"]]'
 kill "$srv"; wait "$srv" 2>/dev/null
 
 # the server runs the acc of its own checkout against the center it serves. The
@@ -396,8 +392,8 @@ node "$C2/dashboard/server/main.ts" --root "$C5" --port "$PORT" --no-network >"$
 srv=$!
 for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$PORT/api/state" && break; sleep 0.2; done
 TOKEN="$(curl -s "http://127.0.0.1:$PORT/" | sed -n 's/.*name="cc-token" content="\([^"]*\)".*/\1/p')"
-check "own acc: rename answers 200" "$(post "$TOKEN" /api/chat/rename '{"id":"'"$CID5"'","title":"Fix the slash / bug"}')" 200
-check "own acc: the title arrives, not a dash" "$(jq -r .title "$C5/.state/chat/$CID5/meta.json")" "Fix the slash / bug"
+check "own acc: rename answers 200" "$(post "$TOKEN" /api/session/rename '{"id":"'"$CID5"'","title":"Fix the slash / bug"}')" 200
+check "own acc: the title arrives, not a dash" "$(jq -r .title "$C5/.state/sessions/$CID5/meta.json")" "Fix the slash / bug"
 check "own acc: the center's acc did not run" "$([ -e "$C5/ran-center-acc" ] && echo ran || echo no)" no
 kill "$srv"; wait "$srv" 2>/dev/null
 

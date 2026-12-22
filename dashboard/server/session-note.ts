@@ -4,7 +4,7 @@ import type { DispatchView } from "./dispatch.ts";
 import type { ChatEvent } from "./chat.ts";
 import type { ChatItem } from "./dispatch-types.ts";
 
-const HEAD = "Other sessions in this chat:";
+const HEAD = "Other agents in this session:";
 const TAIL = "Read a log when you need the detail. Before you edit files that a running session may also edit,"
   + " wait for it with `acc dispatch --wait-idle <dispatch_id>`, or propose your changes in a stacked worktree"
   + " (`wt-new`).";
@@ -44,7 +44,7 @@ export function sessionNote(
     if (n > 0) parts.push(`${n} new ${n === 1 ? "turn" : "turns"} since your last message`);
     else if (k > 0) parts.push(`${k} ${k === 1 ? "turn" : "turns"} ended since your last message`);
     if (o.running) parts.push("running a turn now");
-    lines.push(`- ${agentName(o.meta.agent)} session ${o.id}: ${parts.join(", ")}. Chat log: ${logPath(o.id)}`);
+    lines.push(`- ${agentName(o.meta.agent)} ${o.id}: ${parts.join(", ")}. Log: ${logPath(o.id)}`);
   }
   const changes = attachments.map((e) => {
     const by = e.by === "user" ? "You" : agentName(e.by);

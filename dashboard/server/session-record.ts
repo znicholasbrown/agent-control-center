@@ -1,4 +1,4 @@
-// Reads one session record file (.state/sessions/<id>.json) into the neutral
+// Reads one session record file (.state/harness-sessions/<id>.json) into the neutral
 // version 1 shape. The format is specified in bin/adapters/SESSION-RECORD.md.
 // Records without a `version` field come from the old Claude-only hook; they are
 // mapped here so the rest of the server never sees Claude event names.

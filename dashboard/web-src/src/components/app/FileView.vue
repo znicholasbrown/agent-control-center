@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// One open file in the chat panel: a header with where it is (FileCrumbs),
+// One open file in the session panel: a header with where it is (FileCrumbs),
 // the Preview, Diff, and Edit switch, Save in Edit mode, and Close; under it the file. Preview shows a
 // Markdown file rendered (its frontmatter as a row of tags) and any other
 // file in a read-only CodeMirror with syntax colors; it shows your unsaved
@@ -22,7 +22,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import DiffView from "./files/DiffView.vue"
 import FileCrumbs from "./files/FileCrumbs.vue"
 import ImageViewer from "./ImageViewer.vue"
-import { rawFileUrl } from "@/lib/chats"
+import { rawFileUrl } from "@/lib/session-api"
 import { renderDoc } from "@/lib/markdown-view"
 import { isEdited, loadFile, saveOpenFile, type OpenFile } from "@/lib/open-files"
 import { fileName } from "@/lib/files"

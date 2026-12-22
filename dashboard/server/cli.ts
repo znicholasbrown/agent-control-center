@@ -27,7 +27,7 @@ export function renderText(snap: Obj, showArchived = false): string {
       for (const r of t.reasons ?? []) out.push(`      - ${r.text}`);
     }
   }
-  const sess = snap.sessions.filter((s: Obj) => s.state !== "ended");
+  const sess = snap.harness_sessions.filter((s: Obj) => s.state !== "ended" && !s.archived);
   if (sess.length) {
     out.push(`\nSESSIONS (${sess.length})`);
     for (const s of sess) {

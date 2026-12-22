@@ -1,8 +1,9 @@
 <script setup lang="ts">
 // App shell: sidebar, a sticky header, one scrolling page, the details panel,
 // and the dialogs. The page body is the only scroll container, except on the
-// chat pages, which fill the window and scroll their conversation.
+// session pages, which fill the window and scroll their conversation.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
+import { RouterLink } from "vue-router"
 import { ConfigProvider } from "reka-ui"
 import { Plus, Search } from "@lucide/vue"
 import { ACTION_ICON, THEME_ICON } from "@/lib/icons"
@@ -18,7 +19,7 @@ import { Toaster } from "@/components/ui/sonner"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import AppSidebar from "@/components/app/AppSidebar.vue"
 import QueryInput from "@/components/app/QueryInput.vue"
-import ChatSearch from "@/components/app/ChatSearch.vue"
+import SessionSearch from "@/components/app/SessionSearch.vue"
 import CommandPalette from "@/components/app/CommandPalette.vue"
 import ConfirmDialog from "@/components/app/ConfirmDialog.vue"
 import DetailSheet from "@/components/app/DetailSheet.vue"
@@ -34,17 +35,16 @@ import GoalPage from "@/views/GoalPage.vue"
 import WorktreesView from "@/views/WorktreesView.vue"
 import ReleasesView from "@/views/ReleasesView.vue"
 import SessionsView from "@/views/SessionsView.vue"
-import ChatsView from "@/views/ChatsView.vue"
 import ProjectsView from "@/views/ProjectsView.vue"
 import ProjectView from "@/views/ProjectView.vue"
 import SettingsView from "@/views/SettingsView.vue"
-import ChatPage from "@/views/ChatPage.vue"
-import NewChatPage from "@/views/NewChatPage.vue"
+import SessionPage from "@/views/SessionPage.vue"
+import NewSessionPage from "@/views/NewSessionPage.vue"
 import { ago } from "@/lib/format"
 import { connection, lastGood, now, refreshing, requestRefresh, snapshot, startLive } from "@/lib/store"
-import { newProjectOpen, openNewGoal, pageChatId, paletteOpen, ui } from "@/lib/ui"
+import { newProjectOpen, newSessionTo, openNewGoal, pageSessionId, paletteOpen, ui } from "@/lib/ui"
 import { useShortcuts } from "@/lib/keyboard"
-import { useChatTabs } from "@/lib/chat-tabs"
+import { useSessionTabs } from "@/lib/session-tabs"
 import { mode } from "@/lib/theme"
 import { keepAwakeWhileWorking } from "@/lib/wake-lock"
 
@@ -53,17 +53,16 @@ keepAwakeWhileWorking()
 // The header's height, for things that stick below it (the selection bar).
 const header = ref<HTMLElement | null>(null)
 const headerSize = new ResizeObserver(([e]) => document.documentElement.style.setProperty("--header-h", `${e.borderBoxSize[0].blockSize}px`))
-// The chat pages have no such header, so it comes and goes.
+// The session pages have no such header, so it comes and goes.
 watch(header, (el, old) => { if (old) headerSize.unobserve(old); if (el) headerSize.observe(el) })
 onBeforeUnmount(() => headerSize.disconnect())
-useChatTabs()
+useSessionTabs()
 useShortcuts(() => (document.getElementById("view-filter") as HTMLInputElement | null)?.focus())
 
 const PLACEHOLDER: Record<string, string> = {
   worktrees: "Filter worktrees, or type repo: or is:",
   releases: "Filter repos, or type project: or is:",
-  sessions: "Filter sessions, or type is: or repo:",
-  chats: "Filter chats, or type project: or is:",
+  sessions: "Filter sessions, or type project: or is:",
   projects: "Filter projects, or type is: or repo:",
   project: "Filter this project, or type is: or has:",
 }
@@ -101,9 +100,9 @@ const openPalette = () => { paletteOpen.value = true }
     <SidebarProvider style="--sidebar-width: 24rem">
       <AppSidebar />
       <SidebarInset class="min-w-0">
-        <!-- The chat pages fill the window with their own header. -->
-        <ChatPage v-if="ui.view === 'chat'" :key="pageChatId ?? ''" />
-        <NewChatPage v-else-if="ui.view === 'chat-new'" />
+        <!-- The session pages fill the window with their own header. -->
+        <SessionPage v-if="ui.view === 'session'" :key="pageSessionId ?? ''" />
+        <NewSessionPage v-else-if="ui.view === 'session-new'" />
         <template v-else>
         <header ref="header" class="sticky top-0 z-20 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80">
           <div class="flex flex-wrap items-center gap-x-4 gap-y-3 px-5 py-4 sm:flex-nowrap md:px-8">
@@ -116,6 +115,7 @@ const openPalette = () => { paletteOpen.value = true }
               <QueryInput v-if="ui.view !== 'settings'" :placeholder="placeholder" />
               <Button v-if="ui.view === 'projects'" @click="newProjectOpen = true"><Plus />New project</Button>
               <Button v-if="ui.view === 'goals'" @click="openNewGoal({ project: ui.scope })"><Plus />New goal</Button>
+              <Button v-if="ui.view === 'sessions'" as-child><RouterLink :to="newSessionTo()"><Plus /><span class="max-sm:sr-only">New session</span></RouterLink></Button>
               <Button variant="outline" :disabled="refreshing || connection === 'down'" :aria-busy="busy" @click="requestRefresh"
                 :title="updated ? `${updated.detail} Click to check again.` : undefined"
                 :aria-label="busy ? 'Checking' : updated ? `Refresh. ${updated.detail}` : 'Refresh'">
@@ -172,7 +172,6 @@ const openPalette = () => { paletteOpen.value = true }
             <WorktreesView v-else-if="ui.view === 'worktrees'" />
             <ReleasesView v-else-if="ui.view === 'releases'" />
             <SessionsView v-else-if="ui.view === 'sessions'" />
-            <ChatsView v-else-if="ui.view === 'chats'" />
             <ProjectsView v-else-if="ui.view === 'projects'" />
             <ProjectView v-else-if="ui.view === 'project'" :key="ui.page ?? ''" />
             <SettingsView v-else-if="ui.view === 'settings'" />
@@ -184,7 +183,7 @@ const openPalette = () => { paletteOpen.value = true }
     <DetailSheet />
     <ConfirmDialog />
     <CommandPalette />
-    <ChatSearch />
+    <SessionSearch />
     <ShortcutsDialog />
     <NewProjectDialog />
     <NewGoalDialog />

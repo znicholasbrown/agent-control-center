@@ -1,10 +1,10 @@
-// A small Markdown renderer for goal files and chat messages. It escapes
+// A small Markdown renderer for goal files and session messages. It escapes
 // all text first and allows only http(s) links, so its output is safe for
 // v-html. Links open in a new tab; a bare http(s) URL becomes a link too.
 // With fileLinks, a link to a path, and a code span that looks like a path
 // (it has a "/" and a file name with an extension, optionally ":line"),
 // become file links: <a data-file="path" role="button" tabindex="0">. The page
-// that shows the HTML handles their clicks (the chat opens the file).
+// that shows the HTML handles their clicks (the session opens the file).
 // Tables follow GitHub's rules, as the file view's renderer (markdown-view.ts) does.
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!)
 

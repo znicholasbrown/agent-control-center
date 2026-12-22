@@ -1,42 +1,43 @@
 <script setup lang="ts">
-// The chat page's right panel: an icon rail on the right edge that always
+// The session page's right panel: an icon rail on the right edge that always
 // shows, and a content column beside it. The rail has Goal, Context, and
 // Files (which has the file search), then one icon per open file (its path in
 // a tooltip, a dot for unsaved edits; a middle click closes it). The content
 // column shows Goal, Context, Files, or one open file, each under a header row
-// of the same height. Goal (ChatGoal.vue) shows the goal the goal list picked
-// (?goal=), else the chat's goal; leaving the tab drops ?goal=. A click on the
+// of the same height. Goal (SessionGoal.vue) shows the goal the goal list picked
+// (?goal=), else the session's goal; leaving the tab drops ?goal=. A click on the
 // rail item that already shows closes the column; any other rail item opens
 // it (v-model:open). The column's height is the page's: each view scrolls
 // inside it.
 // Drag the column's left edge (or focus it and press Left or Right) to
-// resize; the width is kept for every chat (lib/open-files.ts), and a double
-// click resets it. The chat keeps at least CHAT_MIN px. Below 1024px the chat
+// resize; the width is kept for every session (lib/open-files.ts), and a double
+// click resets it. The session keeps at least CHAT_MIN px. Below 1024px the session
 // page shows the panel in a sheet (overlay): then the column always shows,
 // fills the sheet, never resizes, and leaves room for the sheet's close button.
 import { computed, defineAsyncComponent, watch, type Component } from "vue"
 import { useWindowSize } from "@vueuse/core"
 import { Files, ListChecks, ListTodo } from "@lucide/vue"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import ChatContext from "./ChatContext.vue"
-import ChatFiles from "./ChatFiles.vue"
-import ChatGoal from "./ChatGoal.vue"
+import SessionContext from "./SessionContext.vue"
+import SessionFiles from "./SessionFiles.vue"
+import SessionGoal from "./SessionGoal.vue"
 import FileIcon from "./files/FileIcon.vue"
 import { fileName, locate } from "@/lib/files"
 import { PANEL_DEFAULT, PANEL_MIN, closeFile, isEdited, openFile, panelFiles, panelWidth, type OpenFile, type PanelTab } from "@/lib/open-files"
 import { panelGoalId, router, withQuery } from "@/lib/ui"
 import { confirm } from "@/lib/ui"
-import type { ChatLog } from "@/lib/types"
+import type { SessionLogs } from "@/lib/types"
 
 const FileView = defineAsyncComponent(() => import("./FileView.vue"))
 const CHAT_MIN = 480
 
-const props = defineProps<{ log: ChatLog; overlay?: boolean }>()
+const props = defineProps<{ log: SessionLogs; overlay?: boolean }>()
 const emit = defineEmits<{ changed: []; error: [message: string] }>()
 /** The content column shows. The sheet (overlay) always shows it. */
 const open = defineModel<boolean>("open", { default: true })
 const chatId = computed(() => props.log.chat.chat_id)
-const project = computed(() => props.log.chat.project)
+/** Empty for a session outside every project: it has no files to show. */
+const project = computed(() => props.log.chat.project ?? "")
 const panel = computed(() => panelFiles(chatId.value))
 const shown = computed(() => panel.value.files.find((f) => f.path === panel.value.active) ?? null)
 const showing = computed(() => props.overlay || open.value)
@@ -102,7 +103,7 @@ const railCurrent = "bg-muted text-foreground ring-1 ring-border"
 </script>
 
 <template>
-  <aside aria-label="Chat details" class="relative flex min-h-0 overflow-hidden bg-background"
+  <aside aria-label="Session details" class="relative flex min-h-0 overflow-hidden bg-background"
     :class="overlay ? 'h-full w-full' : 'shrink-0 border-l'">
     <div v-if="showing" class="relative flex min-h-0 min-w-0 flex-col" :class="overlay ? 'flex-1' : 'shrink-0 border-r'"
       :style="overlay ? undefined : { width: `${width}px` }">
@@ -120,14 +121,14 @@ const railCurrent = "bg-muted text-foreground ring-1 ring-border"
           <span v-if="panel.tab === 'files' && panel.files.length" class="text-xs text-muted-foreground tabular-nums">{{ panel.files.length }} open</span>
         </div>
         <div class="min-h-0 flex-1 overflow-y-auto">
-          <ChatGoal v-if="panel.tab === 'goal'" :goal-id="goalId" :log="log" @changed="emit('changed')" @error="(m) => emit('error', m)" />
-          <ChatContext v-else-if="panel.tab === 'context'" :log="log" @changed="emit('changed')" @error="(m) => emit('error', m)" />
-          <ChatFiles v-else :log="log" :open="panel.files" :active="panel.active" @open="(p) => openFile(chatId, p)" @close="close" />
+          <SessionGoal v-if="panel.tab === 'goal'" :goal-id="goalId" :log="log" @changed="emit('changed')" @error="(m) => emit('error', m)" />
+          <SessionContext v-else-if="panel.tab === 'context'" :log="log" @changed="emit('changed')" @error="(m) => emit('error', m)" />
+          <SessionFiles v-else :log="log" :open="panel.files" :active="panel.active" @open="(p) => openFile(chatId, p)" @close="close" />
         </div>
       </template>
     </div>
 
-    <nav aria-label="Chat panel" class="flex w-11 shrink-0 flex-col items-center gap-1 py-2" :class="overlay && 'order-first border-r'">
+    <nav aria-label="Session panel" class="flex w-11 shrink-0 flex-col items-center gap-1 py-2" :class="overlay && 'order-first border-r'">
       <Tooltip v-for="v in VIEWS" :key="v.tab">
         <TooltipTrigger as-child>
           <button type="button" :class="[railButton, showing && current(v.tab) && railCurrent]" :aria-label="v.label"

@@ -7,8 +7,9 @@ const KEYS: [string[], string][] = [
   [["⌘", "K"], "Go to"],
   [["J"], "Next row"],
   [["K"], "Previous row"],
-  [["Enter"], "Open details"],
+  [["Enter"], "Open the row"],
   [["X"], "Select the row (for actions on many rows)"],
+  [["E"], "Archive the session, or the selected ones"],
   [["Esc"], "Close"],
   [["/"], "Filter (type is: or repo: for suggestions)"],
   [["G", "H"], "Home"],
@@ -18,9 +19,9 @@ const KEYS: [string[], string][] = [
   [["G", "S"], "Sessions"],
   [["G", "P"], "Projects"],
   [["R"], "Refresh"],
-  [["⌥", "1–9"], "Chat tab 1 to 9"],
-  [["⌥", "["], "Previous chat tab"],
-  [["⌥", "]"], "Next chat tab"],
+  [["⌥", "1–9"], "Session tab 1 to 9"],
+  [["⌥", "["], "Previous session tab"],
+  [["⌥", "]"], "Next session tab"],
   [["?"], "Keyboard shortcuts"],
 ]
 </script>
@@ -30,7 +31,7 @@ const KEYS: [string[], string][] = [
     <DialogContent class="sm:max-w-md">
       <DialogHeader>
         <DialogTitle>Keyboard shortcuts</DialogTitle>
-        <DialogDescription class="sr-only">Keys that work outside text fields; the chat tab keys work in them too</DialogDescription>
+        <DialogDescription class="sr-only">Keys that work outside text fields; the session tab keys work in them too</DialogDescription>
       </DialogHeader>
       <dl class="grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-2 text-sm">
         <template v-for="[keys, what] in KEYS" :key="what">

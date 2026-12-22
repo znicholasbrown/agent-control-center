@@ -1,17 +1,17 @@
-// The chat tab list (components/app/TabBar.vue): open chat ids in order and the
+// The session tab list (components/app/TabBar.vue): open session ids in order and the
 // active one. Pure, so the unit tests import it without the page
-// (tests/web-chat.test.ts). The page keeps the list per browser (lib/chat-tabs.ts).
-import type { ChatSummary } from "./types"
+// (tests/web-chat.test.ts). The page keeps the list per browser (lib/session-tabs.ts).
+import type { Session } from "./types"
 
 export interface TabList { open: string[]; active: string | null }
 
-/** Show a chat as a tab (at the end when it has none) and make it active. */
+/** Show a session as a tab (at the end when it has none) and make it active. */
 export function withTab(t: TabList, id: string): TabList {
   return { open: t.open.includes(id) ? t.open : [...t.open, id], active: id }
 }
 
 /**
- * Hide a chat's tab. When it was active, the tab to its right becomes active,
+ * Hide a session's tab. When it was active, the tab to its right becomes active,
  * else the one to its left, else none.
  */
 export function withoutTab(t: TabList, id: string): TabList {
@@ -53,11 +53,11 @@ export function tabHotkey(e: Pick<KeyboardEvent, "code" | "altKey" | "metaKey" |
   return null
 }
 
-/** How many chats a browser with no tabs opens. */
+/** How many sessions a browser with no tabs opens. */
 export const STARTING_TABS = 9
 
-/** The chats a browser with no tabs opens: the newest working and needs-you chats that are not archived. */
-export function startingTabs(chats: Pick<ChatSummary, "id" | "state" | "last_at" | "archived">[]): string[] {
+/** The sessions a browser with no tabs opens: the newest working and needs-you sessions that are not archived. */
+export function startingTabs(chats: Pick<Session, "id" | "state" | "last_at" | "archived">[]): string[] {
   return chats
     .filter((c) => (c.state === "working" || c.state === "needs-you") && !c.archived)
     .sort((a, b) => (a.last_at < b.last_at ? 1 : a.last_at > b.last_at ? -1 : 0))

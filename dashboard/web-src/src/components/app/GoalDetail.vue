@@ -11,27 +11,25 @@ import { computed, ref, watch } from "vue"
 import { Copy, Loader2 } from "@lucide/vue"
 import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import StateDot from "./StateDot.vue"
+import SessionRow from "./SessionRow.vue"
 import WorktreeFacts from "./WorktreeFacts.vue"
-import { END_REASON, SESSION, ago, lastEvent, plural, typed } from "@/lib/format"
-import { chats, getJSON, repoOf, sessions, worktreesOf } from "@/lib/store"
+import { ago, lastEvent } from "@/lib/format"
+import { getJSON, repoOf, worktreesOf } from "@/lib/store"
+import { openSessionsByGoal } from "@/lib/goal-state"
 import { copy, setGoalStatus } from "@/lib/actions"
 import { renderMarkdown } from "@/lib/markdown"
 import { ACTION_ICON, BUCKET_ICON, STATUS_ICON } from "@/lib/icons"
-import { chatTo, newChatTo } from "@/lib/ui"
-import { newestGoalChat } from "@/lib/chat"
+import { sessionTo, newSessionTo } from "@/lib/ui"
 import { RouterLink } from "vue-router"
-import type { Session, Goal } from "@/lib/types"
-import { sessionNeeds } from "@/lib/sessions"
+import type { Goal } from "@/lib/types"
 
 const props = defineProps<{ goal: Goal; page?: boolean }>()
 const goal = computed(() => props.goal)
 // Every worktree of the goal; the first carries the goal's own facts and actions.
 const ws = computed(() => worktreesOf(goal.value))
-const goalSessions = computed<Session[]>(() => sessions.value.filter((s) => goal.value.sessions.includes(s.id)))
-// The goal's newest chat: the panel offers to open it before a new one.
-const goalChat = computed(() => (goal.value.goal ? newestGoalChat(chats.value, goal.value.id) : undefined))
-const latestSession = computed(() => [...goalSessions.value].sort((a, b) => (b.last_activity ?? "").localeCompare(a.last_activity ?? ""))[0])
+const goalSessions = computed(() => openSessionsByGoal.value.get(goal.value.id) ?? [])
+// The newest one: the panel offers to open it before a new one.
+const latest = computed(() => goalSessions.value[0])
 
 // The goal file file, loaded on demand and reloaded when the goal's file changes.
 // A reload of the same goal keeps the current text on screen until the new
@@ -59,7 +57,7 @@ const status = computed({
   get: () => goal.value?.status_raw ?? "",
   set: (v: string) => { if (goal.value && v && v !== goal.value.status_raw) setGoalStatus(goal.value.id, v) },
 })
-const last = computed(() => lastEvent(goal.value, ws.value, goalSessions.value.map((s) => s.last_activity), repoOf))
+const last = computed(() => lastEvent(goal.value, ws.value, goalSessions.value.map((s) => s.last_at), repoOf))
 
 // The facts column's share of the panel's width, kept across visits.
 const storedShare = Number(localStorage.getItem("acc.panelRailShare"))
@@ -101,26 +99,11 @@ function startSplit(e: PointerEvent) {
         <h3 class="mb-1 text-xs font-medium text-muted-foreground">Current state</h3>
         <div class="prose-goal text-sm" v-html="renderMarkdown(goal.current_state).html" />
       </section>
-      <!-- Each session's details, the same as its own panel shows, so the
-           goal panel is the one place to read about the goal's sessions. -->
       <section v-if="goalSessions.length" :class="(goal.next_step || goal.current_state) && 'border-t pt-5'">
         <h3 class="mb-2 text-xs font-medium text-muted-foreground">Sessions</h3>
-        <ul class="flex flex-col gap-3">
-          <li v-for="s in goalSessions" :key="s.id" class="rounded-lg border bg-card p-3.5 text-sm">
-            <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-              <StateDot :mark="SESSION[s.state].mark" :label="SESSION[s.state].label" />
-              <span v-if="sessionNeeds(s)" class="min-w-0 font-medium text-foreground [overflow-wrap:anywhere]">{{ sessionNeeds(s) }}</span>
-              <Button v-if="s.resume" variant="ghost" size="xs" class="ml-auto" @click="copy(s.resume)"><Copy />Copy session resume command</Button>
-            </div>
-            <p class="mt-1 text-xs text-muted-foreground">
-              Started {{ ago(s.started_at) }}, last activity {{ ago(s.last_activity) }}<template v-if="s.ended_at">, ended {{ ago(s.ended_at) }}<template v-if="END_REASON[s.end_reason ?? '']"> ({{ END_REASON[s.end_reason ?? ''] }})</template></template>.
-              {{ plural(s.turns || 0, "turn") }}<template v-if="s.compactions">, {{ plural(s.compactions, "compaction") }}</template>.
-            </p>
-            <p v-if="typed(s.last_prompt) ?? typed(s.first_prompt)" class="mt-2 line-clamp-3 [overflow-wrap:anywhere]" :title="(typed(s.last_prompt) ?? typed(s.first_prompt))!">
-              <span class="text-muted-foreground">Last prompt: </span>{{ typed(s.last_prompt) ?? typed(s.first_prompt) }}
-            </p>
-          </li>
-        </ul>
+        <div class="@container overflow-hidden rounded-lg border bg-card">
+          <SessionRow v-for="s in goalSessions" :key="s.id" :session="s" />
+        </div>
       </section>
       <section v-if="goal.goal" :class="(goal.next_step || goal.current_state || goalSessions.length > 0) && 'border-t pt-5'">
         <h3 class="mb-2 flex flex-wrap items-baseline justify-between gap-2 text-xs font-medium text-muted-foreground">
@@ -178,9 +161,9 @@ function startSplit(e: PointerEvent) {
           <template v-if="last"><dt>Updated</dt><dd>{{ ago(last.at) }} <span class="text-muted-foreground">({{ last.what.toLowerCase() }})</span></dd></template>
         </template>
         <template v-if="i === 0" #actions>
-          <Button v-if="latestSession?.resume" variant="outline" size="sm" class="bg-background" :title="`From the session active ${ago(latestSession.last_activity)}`" @click="copy(latestSession.resume)"><Copy />Copy session resume command</Button>
-          <Button v-if="goalChat" as-child variant="outline" size="sm" class="bg-background"><RouterLink :to="chatTo(goalChat.id)"><component :is="ACTION_ICON.chat" />Open chat</RouterLink></Button>
-          <Button v-if="goal.goal" as-child variant="outline" size="sm" class="bg-background"><RouterLink :to="newChatTo(goal.id)"><component :is="ACTION_ICON.newChat" />New chat</RouterLink></Button>
+          <Button v-if="latest?.resume" variant="outline" size="sm" class="bg-background" :title="`From the session active ${ago(latest.last_at)}`" @click="copy(latest.resume)"><Copy />Copy resume command</Button>
+          <Button v-if="latest" as-child variant="outline" size="sm" class="bg-background"><RouterLink :to="sessionTo(latest.id)"><component :is="ACTION_ICON.session" />Open session</RouterLink></Button>
+          <Button v-if="goal.goal" as-child variant="outline" size="sm" class="bg-background"><RouterLink :to="newSessionTo(goal.id)"><component :is="ACTION_ICON.newSession" />New session</RouterLink></Button>
         </template>
       </WorktreeFacts>
       <template v-if="!ws.length">
@@ -193,10 +176,10 @@ function startSplit(e: PointerEvent) {
           </template>
           <template v-if="last"><dt>Updated</dt><dd class="min-w-0">{{ ago(last.at) }} <span class="text-muted-foreground">({{ last.what.toLowerCase() }})</span></dd></template>
         </dl>
-        <div v-if="latestSession?.resume || goal.goal" class="flex flex-col items-start gap-2">
-          <Button v-if="latestSession?.resume" variant="outline" size="sm" class="bg-background" :title="`From the session active ${ago(latestSession.last_activity)}`" @click="copy(latestSession.resume)"><Copy />Copy session resume command</Button>
-          <Button v-if="goalChat" as-child variant="outline" size="sm" class="bg-background"><RouterLink :to="chatTo(goalChat.id)"><component :is="ACTION_ICON.chat" />Open chat</RouterLink></Button>
-          <Button v-if="goal.goal" as-child variant="outline" size="sm" class="bg-background"><RouterLink :to="newChatTo(goal.id)"><component :is="ACTION_ICON.newChat" />New chat</RouterLink></Button>
+        <div v-if="latest?.resume || goal.goal" class="flex flex-col items-start gap-2">
+          <Button v-if="latest?.resume" variant="outline" size="sm" class="bg-background" :title="`From the session active ${ago(latest.last_at)}`" @click="copy(latest.resume)"><Copy />Copy resume command</Button>
+          <Button v-if="latest" as-child variant="outline" size="sm" class="bg-background"><RouterLink :to="sessionTo(latest.id)"><component :is="ACTION_ICON.session" />Open session</RouterLink></Button>
+          <Button v-if="goal.goal" as-child variant="outline" size="sm" class="bg-background"><RouterLink :to="newSessionTo(goal.id)"><component :is="ACTION_ICON.newSession" />New session</RouterLink></Button>
         </div>
       </template>
     </aside>

@@ -150,18 +150,18 @@ if [ -d "$ROOT/.state" ]; then
     else . end;'
 
   n=0
-  for f in "$ROOT"/.state/sessions/*.json "$ROOT"/.state/dispatch/*/meta.json; do
+  for f in "$ROOT"/.state/harness-sessions/*.json "$ROOT"/.state/sessions/*.json "$ROOT"/.state/dispatch/*/meta.json; do
     [ -f "$f" ] || continue
     jq -e 'type == "object" and has("task")' "$f" >/dev/null 2>&1 || continue
     if rewrite "$f" jq "$RENAME rename"; then n=$((n + 1)); fi
   done
-  [ $n -eq 0 ] || { say "renamed task to goal in $n session records and dispatch metas"; changed=1; }
+  [ $n -eq 0 ] || { say "renamed task to goal in $n harness session records and dispatch metas"; changed=1; }
 
   # Chat events: rename the key, then apply the one-goal rule. The goals
   # still attached are replayed as chat.ts attachedGoals does (a re-attach
   # moves a goal to the end). When more than one is attached, the latest
   # attach detaches the others, with its own author and time, as
-  # `acc chat attach` now does in the same write.
+  # `acc session attach` now does in the same write.
   CHAT="$RENAME"'
     .events |= map(rename)
     | (reduce .events[] as $e ([];
@@ -175,12 +175,12 @@ if [ -d "$ROOT/.state" ]; then
       or ((reduce .events[] as $e ([]; map(select(. != ($e.goal // $e.task)))
             + (if $e.type == "attach" then [$e.goal // $e.task] else [] end))) | length > 1))'
   n=0
-  for f in "$ROOT"/.state/chat/*/meta.json; do
+  for f in "$ROOT"/.state/sessions/*/meta.json "$ROOT"/.state/chat/*/meta.json; do
     [ -f "$f" ] || continue
     jq -e "$NEEDS" "$f" >/dev/null 2>&1 || continue
     if rewrite "$f" jq "$CHAT"; then n=$((n + 1)); fi
   done
-  [ $n -eq 0 ] || { say "migrated the events of $n chats to one goal each"; changed=1; }
+  [ $n -eq 0 ] || { say "migrated the events of $n sessions to one goal each"; changed=1; }
 fi
 
 [ $changed -eq 1 ] || [ $fail -eq 1 ] || say "nothing to migrate"

@@ -14,6 +14,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { migrateDispatches } from "./chat.ts";
+import { migrateStateDirs } from "./state-dirs.ts";
 import { defaultRoot, parseArgs } from "./cli.ts";
 import { State, makeServer } from "./http.ts";
 import type { PageServer } from "../web-src/dev-server.ts";
@@ -48,12 +49,13 @@ let port = fixed ? int(given, "--port", DEFAULT_PORT) : DEFAULT_PORT;
 const state = new State(a.root || process.env.CC_ROOT || defaultRoot(),
   int(a.local_every, "--local-every", 60), int(a.network_every, "--network-every", 600), !a.no_network);
 state.idleAfter = int(a.idle_after, "--idle-after", 900);
-// Dispatches from before chats get a chat, so the page lists them. The step is
-// guarded and idempotent; acc dispatch and acc chat run it too.
+// Session folders move to their current names, and dispatches from before chats get a chat, so the page lists them. The step is
+// guarded and idempotent; acc dispatch and acc session run it too.
 try {
+  migrateStateDirs(state.center.root);
   migrateDispatches(state.center.root);
 } catch (e) {
-  state.startErrors.push(`dispatch migration failed: ${e instanceof Error ? e.message : String(e)}`);
+  state.startErrors.push(`session migration failed: ${e instanceof Error ? e.message : String(e)}`);
 }
 const token = crypto.randomBytes(24).toString("base64url");
 const loadPage = async (srv: import("node:http").Server): Promise<PageServer> =>

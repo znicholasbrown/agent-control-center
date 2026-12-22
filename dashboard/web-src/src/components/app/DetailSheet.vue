@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// The details panel for a goal, worktree, or session. Every action for the
+// The details panel for a goal or a worktree. Every action for the
 // item lives here. A goal's body is GoalDetail, shared with the goal page;
 // the button beside Close opens that page (a link, so it can open in a new tab).
 // The header and the close button stay in view. Drag the left edge to resize.
@@ -10,20 +10,16 @@ import { Button } from "@/components/ui/button"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import WorktreeFacts from "./WorktreeFacts.vue"
 import AppLink from "./AppLink.vue"
-import { BUCKET, SESSION, plain } from "@/lib/format"
+import { BUCKET, plain } from "@/lib/format"
 import GoalDetail from "./GoalDetail.vue"
-import SessionDetail from "./SessionDetail.vue"
-import WorkingRing from "./WorkingRing.vue"
 import { Maximize2 } from "@lucide/vue"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { RouterLink } from "vue-router"
-import { sessions, goalById, worktreeById } from "@/lib/store"
-import { findSession } from "@/lib/dispatch"
+import { goalById, worktreeById } from "@/lib/store"
 import { itemTo, releaseTo, goalTo, ui } from "@/lib/ui"
 import { repoUrl, worktreeRepo } from "@/lib/links"
-import { BUCKET_ICON, SESSION_ICON } from "@/lib/icons"
+import { BUCKET_ICON } from "@/lib/icons"
 import type { Worktree } from "@/lib/types"
-import { isWaiting, sessionTitle } from "@/lib/sessions"
 
 const isOpen = computed({
   get: () => !!ui.selected,
@@ -31,14 +27,8 @@ const isOpen = computed({
 })
 const goal = computed(() => (ui.selected?.kind === "goal" ? goalById.value.get(ui.selected.id) : undefined))
 const worktree = computed<Worktree | undefined>(() => (ui.selected?.kind === "worktree" ? worktreeById.value.get(ui.selected.id) : undefined))
-// findSession: a Codex dispatch's row id changes after its first turn; the dispatch id still finds it.
-const session = computed(() => (ui.selected?.kind === "session" ? findSession(sessions.value, ui.selected.id) : undefined))
 const repo = computed(() => (worktree.value ? worktreeRepo(worktree.value) : undefined))
-const linkedGoal = computed(() => {
-  if (worktree.value?.goal_id && ui.selected?.kind === "worktree") return goalById.value.get(worktree.value.goal_id)
-  if (session.value) return [...goalById.value.values()].find((t) => t.sessions.includes(session.value!.id))
-  return undefined
-})
+const linkedGoal = computed(() => (worktree.value?.goal_id ? goalById.value.get(worktree.value.goal_id) : undefined))
 
 // The panel's width: dragged from its left edge, kept across visits.
 const MIN_W = 560
@@ -92,7 +82,7 @@ function startResize(e: PointerEvent) {
         <GoalDetail :goal="goal" />
       </template>
 
-      <!-- Worktree or session: one scrolling column -->
+      <!-- Worktree: one scrolling column -->
       <div v-else class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain">
       <!-- Worktree (alone, or as part of a goal) -->
       <template v-if="ui.selected?.kind === 'worktree' && worktree">
@@ -109,25 +99,6 @@ function startResize(e: PointerEvent) {
         </SheetHeader>
       </template>
       <WorktreeFacts v-if="worktree && ui.selected?.kind === 'worktree'" :worktree="worktree" show-sessions show-blocker class="px-6 pt-5 pb-8" />
-
-      <!-- Session: the state, the project and goal, and the work as the title; the body is SessionDetail. -->
-      <template v-if="session">
-        <SheetHeader class="sticky top-0 z-10 border-b bg-popover px-6 pt-6 pb-4 pr-14">
-          <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-            <span class="inline-flex items-center gap-1.5 font-medium"
-              :class="isWaiting(session) ? 'text-foreground' : session.state === 'working' ? 'text-state-active-foreground' : ''">
-              <WorkingRing v-if="session.state === 'working'" class="size-3.5" />
-              <component :is="SESSION_ICON[session.state]" v-else class="size-3.5" :class="isWaiting(session) && 'text-state-cleanup-foreground'" aria-hidden="true" />
-              {{ SESSION[session.state].label }}
-            </span>
-            <ProjectLink v-if="session.project" :slug="session.project" />
-            <RefBadge v-if="linkedGoal" size="sm" :to="itemTo('goal', linkedGoal.id)">{{ linkedGoal.goal }}</RefBadge>
-          </div>
-          <SheetTitle class="line-clamp-2 text-lg leading-snug">{{ sessionTitle(session) }}</SheetTitle>
-          <SheetDescription class="sr-only">Session details</SheetDescription>
-        </SheetHeader>
-        <SessionDetail :session="session" />
-      </template>
 
       </div>
     </SheetContent>

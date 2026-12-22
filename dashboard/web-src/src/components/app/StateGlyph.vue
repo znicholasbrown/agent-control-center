@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// A chat or session state as one glyph (board S1), with the state's word in
+// A session or session state as one glyph (board S1), with the state's word in
 // a tooltip and as its accessible name. Colors are the state tokens at full
 // strength; the spin and the pulse stop for reduced motion (style.css).
 // In a link or button, pass :focusable="false": the row takes the focus,
@@ -8,7 +8,7 @@ import { computed } from "vue"
 import { Archive, Bell, Terminal, TriangleAlert } from "@lucide/vue"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import WorkingRing from "./WorkingRing.vue"
-import { GLYPH_LABEL, type Glyph } from "@/lib/chat-state"
+import { GLYPH_LABEL, type Glyph } from "@/lib/session-state"
 
 const props = withDefaults(defineProps<{ glyph: Glyph; label?: string; focusable?: boolean }>(), { focusable: true })
 const name = computed(() => props.label ?? GLYPH_LABEL[props.glyph])
