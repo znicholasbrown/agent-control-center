@@ -1,0 +1,5 @@
+{"type": "thread.started", "thread_id": "01a2a39f-e0b3-7fa3-9867-ac2e1bde0d9b"}
+{"type": "turn.started"}
+{"type": "error", "message": "Reconnecting... 5/5 (unexpected status 401 Unauthorized: Incorrect API key provided: invalid., url: https://api.openai.com/v1/responses)"}
+{"type": "error", "message": "unexpected status 401 Unauthorized: Incorrect API key provided: invalid., url: https://api.openai.com/v1/responses"}
+{"type": "turn.failed", "error": {"message": "unexpected status 401 Unauthorized: Incorrect API key provided: invalid., url: https://api.openai.com/v1/responses"}}

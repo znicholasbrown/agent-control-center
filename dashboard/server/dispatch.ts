@@ -475,9 +475,10 @@ export function joinQueued(messages: string[]): string {
   return lines.length ? `${text}\n\n${lines.join("\n")}` : text;
 }
 
-export function finishTurn(root: string, id: string, pid: number): { message: string; model: string | null } | null {
+/** keepQueue: leave the queued messages for the turn after the next send, and release the lock. */
+export function finishTurn(root: string, id: string, pid: number, keepQueue = false): { message: string; model: string | null } | null {
   return withGuard(dispatchDir(root, id), `dispatch ${id}`, () => {
-    const queue = readQueueFile(root, id);
+    const queue = keepQueue ? [] : readQueueFile(root, id);
     if (queue.length) {
       writeQueueFile(root, id, []);
       return { message: joinQueued(queue.map((q) => q.message)), model: queue[queue.length - 1].model };

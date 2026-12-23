@@ -13,8 +13,10 @@
 // Links in agent text: a web link opens in a new tab; a file link (lib/markdown.ts
 // fileLinks) asks the server which project file it names, then opens it (open-file).
 import { computed, ref, watch } from "vue"
-import { ChevronDown, ChevronRight, CircleX, FileText, Link2, SendHorizontal, Square, Terminal, Unlink } from "@lucide/vue"
+import { ChevronDown, ChevronRight, CircleX, FileText, KeyRound, Link2, SendHorizontal, Square, Terminal, Unlink } from "@lucide/vue"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import AgentSignIn from "./AgentSignIn.vue"
+import BusyButton from "./BusyButton.vue"
 import IconTip from "./IconTip.vue"
 import HarnessMark from "./HarnessMark.vue"
 import ImageViewer from "./ImageViewer.vue"
@@ -22,8 +24,8 @@ import WorkingRing from "./WorkingRing.vue"
 import { plural } from "@/lib/format"
 import { elapsed, useSecondClock } from "@/lib/clock"
 import { renderMarkdown } from "@/lib/markdown"
-import { agentLabel, chatEntries, modelLabel, type ModelChoice, projectPathOf, splitAttachments, splitWork, type SentFile, type SessionLog, type WorkItem } from "@/lib/chat"
-import { fetchModels, imageUrl, resolveSessionPath, uploadUrl } from "@/lib/session-api"
+import { agentLabel, chatEntries, goalChat, modelLabel, signInKeys, type GoalTurn, type ModelChoice, projectPathOf, splitAttachments, splitWork, type SentFile, type SessionLog, type WorkItem } from "@/lib/chat"
+import { fetchModels, imageUrl, resolveSessionPath, uploadUrl, type Attachments } from "@/lib/session-api"
 import FileIcon from "./files/FileIcon.vue"
 import { centerPath, fileName } from "@/lib/files"
 import type { ChatEvent } from "@/lib/types"
@@ -37,6 +39,8 @@ const props = defineProps<{
   show: string
   /** Dispatch ids whose session row says a turn runs: the row can come before the refetched log. */
   runningIds: string[]
+  /** Sends a message with that harness and model (Send again). */
+  send: (b: { agent: string; model?: string; message: string } & Attachments) => Promise<void>
 }>()
 const emit = defineEmits<{ changed: []; error: [message: string]; "open-file": [path: string] }>()
 const clock = useSecondClock()
@@ -49,9 +53,12 @@ type Entry = { key: string } & (
   | { kind: "work"; items: WorkItem[]; running: boolean }
   | { kind: "files"; paths: string[] }
   | { kind: "failed"; error: string | null; harness: string }
+  // signIn: the newest turn of its harness, so it offers sign-in and Send again.
+  | { kind: "auth"; error: string | null; turn: GoalTurn; signIn: boolean }
   | { kind: "stopped" })
 const entries = computed<Entry[]>(() => {
   const out: Entry[] = []
+  const offers = signInKeys(goalChat(props.sessions))
   for (const e of chatEntries(props.sessions, props.events)) {
     if (e.kind === "event") {
       // Events are only appended, so the index is a stable key.
@@ -72,6 +79,7 @@ const entries = computed<Entry[]>(() => {
     const paths = [...new Set(t.edits.flatMap((p) => centerPath(p, t.cwd, props.project) ?? []))]
     if (paths.length) out.push({ key: `${t.key}:files`, kind: "files", paths })
     if (t.end === "stopped") out.push({ key: `${t.key}:end`, kind: "stopped" })
+    else if (t.end?.error_kind === "auth") out.push({ key: `${t.key}:end`, kind: "auth", error: t.end.error, turn: t, signIn: offers.has(t.key) })
     else if (t.end && !t.end.ok) out.push({ key: `${t.key}:end`, kind: "failed", error: t.end.error, harness: t.harness })
   }
   return out
@@ -109,6 +117,20 @@ async function onLinkActivate(e: Event) {
     emit("error", (err as Error).message)
   }
 }
+// Send again: the message of the failed turn as the agent got it. Its attachment
+// lines are part of the text, so no attachments go with it.
+const resending = ref(false)
+async function sendAgain(t: GoalTurn) {
+  resending.value = true
+  try {
+    await props.send({ agent: t.harness, message: t.user, ...(t.picked ? { model: t.picked } : {}), images: [], files: [] })
+  } catch (e) {
+    emit("error", (e as Error).message)
+  } finally {
+    resending.value = false
+  }
+}
+
 // The fold's label: what the agent did before its reply.
 function workLabel(items: WorkItem[]): string {
   const tools = items.filter((w) => w.kind === "tool").length
@@ -169,6 +191,18 @@ const running = computed(() => props.sessions
           <p class="flex items-center gap-2 font-medium text-destructive"><CircleX class="size-4 shrink-0" aria-hidden="true" />The turn failed
             <span class="ml-auto text-xs font-medium text-muted-foreground">{{ agentLabel(m.harness) }}</span></p>
           <pre v-if="m.error" class="max-h-60 overflow-y-auto font-mono text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{{ m.error }}</pre>
+        </li>
+        <li v-else-if="m.kind === 'auth'" class="flex flex-col gap-3 rounded-lg border p-3.5 text-sm" :class="m.signIn ? 'bg-muted/40' : 'text-muted-foreground'">
+          <p class="flex items-center gap-2 font-medium"><KeyRound class="size-4 shrink-0" aria-hidden="true" />{{ agentLabel(m.turn.harness) }} was not signed in
+          </p>
+          <p v-if="!m.signIn">The message was not answered.</p>
+          <AgentSignIn v-if="m.signIn" :agent="m.turn.harness" :since="m.turn.at" v-slot="{ done }">
+            <BusyButton :variant="done ? 'default' : 'outline'" size="sm" :busy="resending" @click="sendAgain(m.turn)">Send again</BusyButton>
+          </AgentSignIn>
+          <details v-if="m.error">
+            <summary class="cursor-pointer text-xs text-muted-foreground">Show the error</summary>
+            <pre class="mt-1 max-h-60 overflow-y-auto font-mono text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{{ m.error }}</pre>
+          </details>
         </li>
         <li v-else-if="m.kind === 'stopped'" class="flex items-center gap-2 text-xs text-muted-foreground">
           <Square class="size-3.5" aria-hidden="true" />You stopped this turn

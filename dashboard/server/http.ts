@@ -32,6 +32,8 @@ import { chatWorktrees, decodeText, fileDiff, imageType, listDir, projectDocs, r
 import { findInChats } from "./chat-find.ts";
 import { readTranscript, withTerminalTurns } from "./chat-transcript.ts";
 import { chatTerminal, readRecord, takeOver } from "./terminal.ts";
+import { cancelLogin, loginStatuses, readLogin, sendLoginCode, startLogin } from "./login.ts";
+import { HARNESSES } from "./harness.ts";
 import { harnessModels } from "./models.ts";
 import { dequeue, dispatchDir, type DispatchMeta, isIsolated, lockState, readItems, readMeta, readQueue, updateMeta } from "./dispatch.ts";
 import type { ChatItem } from "./dispatch-types.ts";
@@ -55,6 +57,7 @@ const RAW_MAX = 50 << 20;
 const SAVE_BODY_MAX = 8 << 20;
 // A pasted image comes as base64 in JSON: 4/3 of its size, plus a little.
 const IMAGE_BODY_MAX = Math.ceil(IMAGE_MAX / 3) * 4 + 4096;
+const LOGIN_CODE = /^\S{1,2000}$/;
 const PING_MS = 20_000;
 const CHANGE_CHECK_MS = 2_000;
 
@@ -664,6 +667,25 @@ export function makeServer(state: State, token: string,
         throw e;
       }
     };
+    if (p.startsWith("/api/login/")) {
+      // Sign in to an agent CLI (login.ts). Reads are POSTs too, so that the
+      // link and one-time code need the page's token. Nothing here is recorded.
+      const step = p.slice("/api/login/".length);
+      if (step === "status") return send(res, 200, { agents: await loginStatuses() });
+      const agent = str("agent");
+      if (!Object.hasOwn(HARNESSES, agent)) return send(res, 400, { error: "unknown agent" });
+      if (step === "read") return send(res, 200, readLogin(agent));
+      if (step === "start") return send(res, 200, startLogin(agent));
+      if (step === "cancel") return send(res, 200, cancelLogin(agent));
+      if (step === "code") {
+        const code = str("code").trim();
+        if (!HARNESSES[agent].login.takesCode) return send(res, 400, { error: `${agent} does not take a code` });
+        if (!LOGIN_CODE.test(code)) return send(res, 400, { error: "the code must be one word" });
+        const view = sendLoginCode(agent, code);
+        return view ? send(res, 200, view) : send(res, 409, { error: "No sign-in is running. Start again." });
+      }
+      return send(res, 404, { error: "not found" });
+    }
     if (p === "/api/refresh") {
       state.wantNetwork = state.network || truthy(body.network);
       state.refreshNow = state.wantNetwork;

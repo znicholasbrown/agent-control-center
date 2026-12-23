@@ -335,6 +335,16 @@ check "a failing harness: --wait exits 1" '[ $rc = 1 ]'
 check "turn_end ok false, exit 3, error has boom" 'jq -e "select(.type==\"turn_end\") | .ok == false and .exit_code == 3 and (.error | contains(\"boom\"))" "$DD/$id/turns.jsonl" >/dev/null'
 check "non-JSON stdout lines add no items" '[ "$(types "$id")" = "user,tool,agent,turn_end" ]'
 
+# --- authentication failure ---------------------------------------------------------------
+kind() { jq -r 'select(.type=="turn_end") | .error_kind // "none"' "$DD/$1/turns.jsonl" | tail -1; }
+check "another failure has no error_kind" '[ "$(kind "$id")" = none ]'
+STUB_EXIT=1 STUB_FIXTURE="$FIX/claude-signed-out.jsonl" disp demo/t1 --wait hello
+check "claude signed out: turn_end has error_kind auth and keeps the error" '[ $rc = 1 ] && [ "$(kind "$id")" = auth ] && tail -1 "$DD/$id/turns.jsonl" | jq -e ".error == \"Not logged in · Please run /login\"" >/dev/null'
+STUB_EXIT=1 STUB_FIXTURE=/dev/null STUB_ERR='Error: Not logged in. Run `codex login` or set CODEX_API_KEY.' disp demo/cx --agent codex --wait hello
+check "codex signed out: turn_end has error_kind auth" '[ $rc = 1 ] && [ "$(kind "$id")" = auth ]'
+STUB_EXIT=1 STUB_FIXTURE="$FIX/codex-unauthorized.jsonl" disp demo/cx --agent codex --wait hello
+check "codex 401: turn_end has error_kind auth" '[ $rc = 1 ] && [ "$(kind "$id")" = auth ]'
+
 # --- stale lock -----------------------------------------------------------------------------
 reset
 dead="$(sh -c 'echo $$')"
