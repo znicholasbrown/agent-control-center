@@ -23,14 +23,14 @@ export interface ChatTurn {
 
 // The turns, each with the item that started it: its user message, or the
 // first item when the log starts without one.
-function grouped(items: ChatItem[], stale: boolean): { turn: ChatTurn; first: ChatItem }[] {
-  const out: { turn: ChatTurn; first: ChatItem }[] = []
+function grouped(items: ChatItem[], stale: boolean): { turn: ChatTurn; first: ChatItem; last: ChatItem }[] {
+  const out: { turn: ChatTurn; first: ChatItem; last: ChatItem }[] = []
   const current = (i: ChatItem): ChatTurn => {
-    if (!out.length) out.push({ turn: { user: "", agent: [], tools: [], work: [], edits: [], end: null }, first: i })
+    if (!out.length) out.push({ turn: { user: "", agent: [], tools: [], work: [], edits: [], end: null }, first: i, last: i })
     return out[out.length - 1].turn
   }
   for (const i of items) {
-    if (i.type === "user") out.push({ turn: { user: i.text, agent: [], tools: [], work: [], edits: [], end: null }, first: i })
+    if (i.type === "user") out.push({ turn: { user: i.text, agent: [], tools: [], work: [], edits: [], end: null }, first: i, last: i })
     else if (i.type === "agent") {
       const t = current(i)
       t.agent.push(i.text)
@@ -44,6 +44,7 @@ function grouped(items: ChatItem[], stale: boolean): { turn: ChatTurn; first: Ch
     }
     else if (i.type === "stopped") current(i).end = "stopped"
     else current(i).end = { ok: i.ok, error: i.error ?? null, tokens: i.tokens, ...(i.model ? { model: i.model } : {}) }
+    out[out.length - 1].last = i
   }
   const last = out[out.length - 1]?.turn
   if (stale && last && last.end === null) last.end = { ok: false, error: STALE_ERROR, tokens: null }
@@ -138,6 +139,8 @@ export interface GoalTurn extends ChatTurn {
   terminal: boolean
   /** When the turn started: its user message, or its first item. */
   at: string
+  /** When its last item came. */
+  until: string
 }
 
 /**
@@ -158,12 +161,12 @@ function turnModel(s: SessionLog, turn: ChatTurn, first: ChatItem): string | nul
 export function goalChat(sessions: SessionLog[]): GoalTurn[] {
   const all: { turn: GoalTurn; at: string }[] = []
   for (const s of sessions) {
-    for (const [n, { turn, first }] of grouped(s.items, s.stale || !s.running).entries()) {
+    for (const [n, { turn, first, last }] of grouped(s.items, s.stale || !s.running).entries()) {
       const user = first.type === "user" ? first : null
       all.push({
         turn: {
           ...turn, harness: s.meta.agent, dispatchId: s.meta.dispatch_id, cwd: s.meta.cwd ?? "", model: turnModel(s, turn, first), note: user?.note ?? null,
-          key: `${s.meta.dispatch_id}:${n}`, at: first.at, terminal: user?.from === "terminal",
+          key: `${s.meta.dispatch_id}:${n}`, at: first.at, until: last.at, terminal: user?.from === "terminal",
         },
         at: first.at,
       })
@@ -387,6 +390,18 @@ export function recordItems(r: Pick<HarnessSession, "first_prompt" | "last_promp
   if (r.last_message) out.push({ type: "agent", text: r.last_message, at: last })
   if (r.last_prompt || r.last_message) out.push(end(last))
   return out
+}
+
+/**
+ * The session's logs as the page shows them: a harness whose transcript the
+ * server cannot read has no items in its log, so the prompts and the last reply
+ * in its record stand in.
+ */
+export function withRecordItems(sessions: SessionLog[], rows: HarnessSession[]): SessionLog[] {
+  return sessions.map((x) => {
+    const r = x.items.length || x.running ? undefined : findSession(rows, x.meta.dispatch_id)
+    return r ? { ...x, items: recordItems(r) } : x
+  })
 }
 
 /** The title to show (server chat.ts displayTitle): the renamed title, else the automatic one, else the first message line. */

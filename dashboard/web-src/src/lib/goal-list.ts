@@ -1,6 +1,5 @@
-// A goal's glyph, sessions, and worktrees by repo, for the goal state
-// (lib/goal-state.ts) and the session panel's Goal tab. Pure, with type-only
-// imports, so the unit tests run it in Node (tests/web-chat.test.ts).
+// A goal's glyph and sessions, for the goal state (lib/goal-state.ts). Pure,
+// with type-only imports, so the unit tests run it in Node (tests/web-chat.test.ts).
 import type { Glyph } from "./session-state"
 import type { HarnessSession } from "./types"
 
@@ -27,25 +26,4 @@ export function sessionsByGoal<C extends { goals: string[] }>(chats: C[]): Map<s
   const m = new Map<string, C[]>()
   for (const c of chats) for (const g of c.goals) m.set(g, [...(m.get(g) ?? []), c])
   return m
-}
-
-/** How far a worktree's work has gone, by the track's reached step (trackModel): 0 is none or unknown. */
-export const STAGE_LABEL = ["No commits or unknown", "Not pushed", "Pushed", "PR open", "Merged", "Released"] as const
-
-export interface RepoGroup<W> { repo: string; worktrees: W[]; counts: { stage: number; count: number }[] }
-
-/**
- * A goal's worktrees in one group per repo, in the order of the first
- * worktree of each repo, with a count for each stage the group has (most
- * advanced stage first; stage 0 last).
- */
-export function worktreeGroups<W extends { repo: string }>(ws: W[], stageOf: (w: W) => number): RepoGroup<W>[] {
-  const byRepo = new Map<string, W[]>()
-  for (const w of ws) byRepo.set(w.repo, [...(byRepo.get(w.repo) ?? []), w])
-  return [...byRepo].map(([repo, list]) => {
-    const n = new Map<number, number>()
-    for (const w of list) n.set(stageOf(w), (n.get(stageOf(w)) ?? 0) + 1)
-    const order = (s: number) => (s === 0 ? -1 : s)
-    return { repo, worktrees: list, counts: [...n].map(([stage, count]) => ({ stage, count })).sort((a, b) => order(b.stage) - order(a.stage)) }
-  })
 }

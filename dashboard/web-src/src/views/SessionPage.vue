@@ -29,7 +29,7 @@ import ChatThread from "@/components/app/ChatThread.vue"
 import IconTip from "@/components/app/IconTip.vue"
 import SessionHeader from "@/components/app/SessionHeader.vue"
 import TabBar from "@/components/app/TabBar.vue"
-import { AGENTS, agentLabel, findSession, sessionLogTitle, logLoader, recordItems, splitAttachments } from "@/lib/chat"
+import { AGENTS, agentLabel, sessionLogTitle, logLoader, splitAttachments, withRecordItems } from "@/lib/chat"
 import { stopTurn, unqueue } from "@/lib/dispatch"
 import { focusRename, renamingTab } from "@/lib/session-tabs"
 import { fetchSession, sendToSession, takeOverSession, type Attachments } from "@/lib/session-api"
@@ -102,12 +102,7 @@ function onMenuClosed(e: Event) {
   e.preventDefault()
   focusRename()
 }
-// A harness whose transcript the server cannot read has no items in its log;
-// the prompts and the last reply in its record stand in.
-const logs = computed(() => (log.value?.sessions ?? []).map((x) => {
-  const r = x.items.length || x.running ? undefined : findSession(rows.value, x.meta.dispatch_id)
-  return r ? { ...x, items: recordItems(r) } : x
-}))
+const logs = computed(() => withRecordItems(log.value?.sessions ?? [], rows.value))
 const runningIds = computed(() => rows.value.filter((r) => r.dispatch?.running).map((r) => r.dispatch!.id))
 const runningAgents = computed(() => logs.value
   .filter((x) => x.running || runningIds.value.includes(x.meta.dispatch_id))
@@ -232,6 +227,18 @@ function onDrop(e: DragEvent) {
 }
 const onError = (m: string) => { error.value = m }
 
+// A turn picked in the panel: scroll the conversation to it. The sheet closes
+// first, and a harness filter that hides the turn goes back to All.
+const thread = ref<InstanceType<typeof ChatThread> | null>(null)
+async function onScrollTurn(turn: string) {
+  sheetOpen.value = false
+  atBottom = false
+  if (await thread.value?.scrollToTurn(turn)) return
+  show.value = "all"
+  await nextTick()
+  await thread.value?.scrollToTurn(turn)
+}
+
 // Messages that wait for a running turn, oldest first. Remove takes one out
 // before its turn starts; Stop drops them all and the thread hands their text
 // back to the message box (restore).
@@ -326,7 +333,7 @@ watch(log, async (l, old) => {
           <div class="mx-auto w-full max-w-[780px] px-5 py-6">
             <p v-if="loadError && !log" class="text-sm text-destructive" role="alert">Could not load this session: {{ loadError }}</p>
             <p v-else-if="!log" class="text-sm text-muted-foreground">Loading…</p>
-            <ChatThread v-else :chat-id="id" :project="log.chat.project ?? ''" :sessions="logs" :events="log.chat.events" :show="show" :running-ids="runningIds"
+            <ChatThread v-else ref="thread" :chat-id="id" :project="log.chat.project ?? ''" :sessions="logs" :events="log.chat.events" :show="show" :running-ids="runningIds"
               @changed="reload" @error="onError" @open-file="onOpenFile" />
           </div>
         </div>
@@ -372,13 +379,13 @@ watch(log, async (l, old) => {
             :send="send" :stop="stop" :disabled="!log || !!terminal" />
         </div>
       </div>
-      <SessionPanel v-if="wide && columnOpen && log" :log="log" @changed="reload" @error="onError" />
+      <SessionPanel v-if="wide && columnOpen && log" :log="log" @changed="reload" @error="onError" @scroll-turn="onScrollTurn" />
     </div>
     <Sheet v-if="!wide" v-model:open="sheetOpen">
       <SheetContent side="right" class="gap-0 p-0 data-[side=right]:w-[min(480px,calc(100vw-3rem))] data-[side=right]:sm:max-w-none">
         <SheetTitle class="sr-only">Session details</SheetTitle>
         <SheetDescription class="sr-only">The session's goals, harnesses, and files</SheetDescription>
-        <SessionPanel v-if="log" overlay :log="log" @changed="reload" @error="onError" />
+        <SessionPanel v-if="log" overlay :log="log" @changed="reload" @error="onError" @scroll-turn="onScrollTurn" />
       </SheetContent>
     </Sheet>
   </div>

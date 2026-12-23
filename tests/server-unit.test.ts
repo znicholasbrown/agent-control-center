@@ -27,7 +27,8 @@ import { readSessionRecord } from "../dashboard/server/session-record.ts";
 import { migrateStateDirs } from "../dashboard/server/state-dirs.ts";
 import { sessionNote } from "../dashboard/server/session-note.ts";
 import { shellWriteTargets } from "../dashboard/server/shell-writes.ts";
-import { readIndex, readSubagent, refreshIndex } from "../dashboard/server/transcript-index.ts";
+import { firstLine as resultFirstLine } from "../dashboard/web-src/src/lib/subagents.ts";
+import { listSubagents, readIndex, readSubagent, refreshIndex } from "../dashboard/server/transcript-index.ts";
 import { worktreeOf } from "../dashboard/server/worktree-of.ts";
 import { parseTranscript, withTerminalTurns } from "../dashboard/server/chat-transcript.ts";
 import { chatTerminal, takeOver } from "../dashboard/server/terminal.ts";
@@ -2401,6 +2402,22 @@ describe("subagent records", () => {
     assert.equal(readSubagent(root, "s-1", "toolu_nope", "ended"), null);
     assert.equal(readSubagent(root, "s-2", "toolu_fg1", "ended"), null);
     assert.equal(readSubagent(root, "s-1", "../s-1", "ended"), null);
+    const listed = listSubagents(root, "s-1", "ended", resultFirstLine);
+    assert.equal(listed.find((r) => r.id === "toolu_fg1")!.first_line, "Summary of the fake search. ".repeat(8).trim());
+    assert.deepEqual(listSubagents(root, "s-2", "ended", resultFirstLine), []);
+  }));
+
+  it("reads a result file for its first line again only when the file changed", (t) => withStore((root) => {
+    refreshIndex(root, "s-1", copy(root));
+    const lineOf = () => listSubagents(root, "s-1", "ended", resultFirstLine).find((r) => r.id === "toolu_fg1")!.first_line;
+    lineOf();
+    const reads = t.mock.method(fs, "readFileSync");
+    const textReads = () => reads.mock.calls.filter((c) => String(c.arguments[0]).endsWith(".txt")).length;
+    lineOf();
+    assert.equal(textReads(), 0);
+    fs.writeFileSync(path.join(root, ".state", "session-index", "s-1.subagents", "toolu_fg1.txt"), "A new report.\nMore.");
+    assert.equal(lineOf(), "A new report.");
+    assert.equal(textReads(), 1);
   }));
 
   it("unknown when the session ended with no result", () => withStore((root) => {

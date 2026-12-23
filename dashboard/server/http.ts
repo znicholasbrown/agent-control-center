@@ -22,7 +22,8 @@ import type { GitScan } from "./scan.ts";
 import { Center } from "./scan.ts";
 import * as actions from "./actions.ts";
 import { iconFile, readIndex } from "./icons.ts";
-import { readSubagent } from "./transcript-index.ts";
+import { listSubagents, readSubagent } from "./transcript-index.ts";
+import { firstLine } from "../web-src/src/lib/subagents.ts";
 import * as summarizer from "./summarizer.ts";
 import { readSettings, setSnoozeRule, snoozeRule } from "./settings.ts";
 import { ChatTitler } from "./chat-title.ts";
@@ -519,13 +520,16 @@ export function makeServer(state: State, token: string,
         .map((v) => ({ meta: v.meta, items: chatItems(root, v.meta), running: v.running, stale: v.stale, queue: readQueue(root, v.id) }));
       return send(res, 200, { chat, goals: attachedGoals(chat), sessions });
     }
-    if (p === "/api/session/subagent") {
-      // One subagent of a harness session: its record and full result text. Its state needs the session's row state.
+    if (p === "/api/session/subagent" || p === "/api/session/subagents") {
+      // A harness session's subagents (their records, each with the first line of its result), or one of them with its
+      // full result text. Their state needs the session's row state.
       const q = new URLSearchParams(query);
       const harness = q.get("harness") ?? "";
       const snap = await state.snapshot();
       const row = ((snap?.harness_sessions ?? []) as Obj[]).find((s) => s.id === harness);
-      const got = readSubagent(state.center.root, harness, q.get("id") ?? "", typeof row?.state === "string" ? row.state : null);
+      const rowState = typeof row?.state === "string" ? row.state : null;
+      if (p === "/api/session/subagents") return send(res, 200, { subagents: listSubagents(state.center.root, harness, rowState, firstLine) });
+      const got = readSubagent(state.center.root, harness, q.get("id") ?? "", rowState);
       if (!got) return send(res, 404, { error: "no such subagent" });
       return send(res, 200, got);
     }

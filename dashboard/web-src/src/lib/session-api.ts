@@ -4,9 +4,12 @@
 // dispatch (lib/dispatch.ts).
 import { getJSON, post } from "./store"
 import type { ModelChoice } from "./chat"
+import type { ListedSubagent } from "./subagents"
 import type { SessionFiles, SessionLogs, FileText, SubagentRecord } from "./types"
 
 export const fetchSession = (id: string) => getJSON<SessionLogs>(`/api/session?id=${encodeURIComponent(id)}`)
+export const fetchSubagents = (harness: string) =>
+  getJSON<{ subagents: ListedSubagent[] }>(`/api/session/subagents?harness=${encodeURIComponent(harness)}`)
 export const fetchSubagent = (harness: string, id: string) =>
   getJSON<{ record: SubagentRecord; result: string | null }>(`/api/session/subagent?harness=${encodeURIComponent(harness)}&id=${encodeURIComponent(id)}`)
 

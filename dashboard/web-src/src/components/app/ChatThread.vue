@@ -12,7 +12,7 @@
 // A message's pasted images show as thumbnails under it; a click opens one in ImageViewer.
 // Links in agent text: a web link opens in a new tab; a file link (lib/markdown.ts
 // fileLinks) asks the server which project file it names, then opens it (open-file).
-import { computed, ref, watch } from "vue"
+import { computed, nextTick, ref, watch } from "vue"
 import { ChevronDown, ChevronRight, CircleAlert, CircleX, FileText, Link2, SendHorizontal, Square, Terminal, Unlink } from "@lucide/vue"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import IconTip from "./IconTip.vue"
@@ -103,6 +103,19 @@ const flipped = (set: Set<string>, k: string) => { const n = new Set(set); if (n
 const viewed = ref<{ src: string; name: string } | null>(null)
 const viewerOpen = computed({ get: () => !!viewed.value, set: (v: boolean) => { if (!v) viewed.value = null } })
 
+// A turn's entries have keys that start with the turn's key; the other entries are events.
+const turnOf = (key: string) => key.slice(0, key.lastIndexOf(":"))
+const root = ref<HTMLElement | null>(null)
+/** Scrolls to a turn (its key, lib/chat.ts GoalTurn), and opens it when it is folded. False: it does not show. */
+async function scrollToTurn(id: string): Promise<boolean> {
+  if (props.foldEarlier) openTurns.value = new Set([...openTurns.value, id])
+  await nextTick()
+  const el = root.value?.querySelector(`[data-turn="${CSS.escape(id)}"]`)
+  el?.scrollIntoView({ block: "start" })
+  return !!el
+}
+defineExpose({ scrollToTurn })
+
 const html = (t: string) => renderMarkdown(t, { fileLinks: true }).html
 
 // The model's name from the harness catalogs, else its id.
@@ -146,14 +159,14 @@ const running = computed(() => props.sessions
 </script>
 
 <template>
-  <div class="flex flex-col gap-3" @click="onLinkActivate" @keydown="onLinkActivate">
+  <div ref="root" class="flex flex-col gap-3" @click="onLinkActivate" @keydown="onLinkActivate">
     <ol class="flex flex-col gap-3">
       <template v-for="m in entries" :key="m.key">
-        <li v-if="m.kind === 'event'" class="flex items-center justify-center gap-1.5 py-1 text-xs text-muted-foreground">
+        <li :data-turn="turnOf(m.key)" v-if="m.kind === 'event'" class="flex items-center justify-center gap-1.5 py-1 text-xs text-muted-foreground">
           <component :is="m.event.type === 'attach' ? Link2 : Unlink" class="size-3.5 shrink-0" aria-hidden="true" />
           <span class="min-w-0 truncate">{{ who(m.event.by) }} {{ m.event.type === "attach" ? "attached" : "detached" }} <span class="font-mono">{{ goalSlug(m.event.goal) }}</span></span>
         </li>
-        <li v-else-if="m.kind === 'turn'">
+        <li :data-turn="turnOf(m.key)" v-else-if="m.kind === 'turn'">
           <button type="button" :aria-expanded="openTurns.has(m.turn)"
             class="flex w-full min-w-0 items-center gap-1.5 rounded-sm text-left text-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
             @click="openTurns = flipped(openTurns, m.turn)">
@@ -161,7 +174,7 @@ const running = computed(() => props.sessions
             <span class="truncate">{{ m.line }}</span>
           </button>
         </li>
-        <li v-else-if="m.kind === 'work'">
+        <li :data-turn="turnOf(m.key)" v-else-if="m.kind === 'work'">
           <button type="button" :aria-expanded="open.has(m.key)"
             class="inline-flex items-center gap-1 rounded-sm text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
             @click="open = flipped(open, m.key)">
@@ -177,7 +190,7 @@ const running = computed(() => props.sessions
             </li>
           </ol>
         </li>
-        <li v-else-if="m.kind === 'files'">
+        <li :data-turn="turnOf(m.key)" v-else-if="m.kind === 'files'">
           <ul aria-label="Edited files" class="flex flex-wrap gap-1.5">
             <li v-for="p in m.paths" :key="p">
               <Tooltip>
@@ -190,15 +203,15 @@ const running = computed(() => props.sessions
             </li>
           </ul>
         </li>
-        <li v-else-if="m.kind === 'failed'" class="flex flex-col gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3.5 text-sm">
+        <li :data-turn="turnOf(m.key)" v-else-if="m.kind === 'failed'" class="flex flex-col gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3.5 text-sm">
           <p class="flex items-center gap-2 font-medium text-destructive"><CircleX class="size-4 shrink-0" aria-hidden="true" />The turn failed
             <span class="ml-auto text-xs font-medium text-muted-foreground">{{ agentLabel(m.harness) }}</span></p>
           <pre v-if="m.error" class="max-h-60 overflow-y-auto font-mono text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{{ m.error }}</pre>
         </li>
-        <li v-else-if="m.kind === 'stopped'" class="flex items-center gap-2 text-xs text-muted-foreground">
+        <li :data-turn="turnOf(m.key)" v-else-if="m.kind === 'stopped'" class="flex items-center gap-2 text-xs text-muted-foreground">
           <Square class="size-3.5" aria-hidden="true" />You stopped this turn
         </li>
-        <li v-else class="flex gap-2.5" :class="m.who === 'user' && 'justify-end'">
+        <li :data-turn="turnOf(m.key)" v-else class="flex gap-2.5" :class="m.who === 'user' && 'justify-end'">
           <HarnessMark v-if="m.who === 'agent'" :agent="m.harness" class="mt-0.5 self-start" />
           <div class="min-w-0" :class="m.who === 'user' ? 'max-w-[85%] rounded-2xl rounded-br-md bg-muted px-3.5 py-2.5' : 'flex-1'">
             <p v-if="m.who === 'user'" class="mb-1 flex items-center gap-1.5 text-[13px] text-muted-foreground">

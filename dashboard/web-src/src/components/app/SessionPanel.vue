@@ -23,6 +23,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import SessionContext from "./SessionContext.vue"
 import SessionFiles from "./SessionFiles.vue"
 import SessionGoal from "./SessionGoal.vue"
+import SessionSubagents from "./SessionSubagents.vue"
 import SubagentView from "./SubagentView.vue"
 import FileIcon from "./files/FileIcon.vue"
 import { fileName, locate } from "@/lib/files"
@@ -36,7 +37,7 @@ const FileView = defineAsyncComponent(() => import("./FileView.vue"))
 const CHAT_MIN = 480
 
 const props = defineProps<{ log: SessionLogs; overlay?: boolean }>()
-const emit = defineEmits<{ changed: []; error: [message: string] }>()
+const emit = defineEmits<{ changed: []; error: [message: string]; "scroll-turn": [turn: string] }>()
 const chatId = computed(() => props.log.chat.chat_id)
 /** Empty for a session outside every project: it has no files to show. */
 const project = computed(() => props.log.chat.project ?? "")
@@ -200,7 +201,8 @@ const tabButton = "flex h-full items-center gap-1.5 whitespace-nowrap outline-no
     <SubagentView v-else-if="subagent" :key="`${chatId}:${activeKey}`" class="min-h-0 flex-1" :harness="subagent.harness" :id="subagent.subagent" :name="subagent.name" />
     <div v-else :key="chatId" class="min-h-0 flex-1 overflow-y-auto">
       <SessionGoal v-if="fixedActive === 'goal'" :goal-id="goalId" :log="log" @changed="emit('changed')" @error="(m) => emit('error', m)" />
-      <SessionContext v-else-if="fixedActive === 'context'" :log="log" @changed="emit('changed')" @error="(m) => emit('error', m)" />
+      <SessionContext v-else-if="fixedActive === 'context'" :log="log" @scroll-turn="(t) => emit('scroll-turn', t)" @changed="emit('changed')" @error="(m) => emit('error', m)" />
+      <SessionSubagents v-else-if="fixedActive === 'subagents'" :log="log" />
       <SessionFiles v-else-if="fixedActive === 'files'" :log="log" :open="files" :active="activePath" @open="(p) => openFile(chatId, p)" @diff="(p, deleted) => openDiff(chatId, p, deleted)" />
     </div>
   </aside>

@@ -322,35 +322,71 @@ export function subagentView(rec: SubagentRecord, sessionState: string | null): 
   return running ? { ...rec, state: "running" } : rec;
 }
 
+// The file with one subagent's full result text, or null when the index holds none.
+function resultFile(root: string, harnessId: string, idx: SessionIndex, rec: SubagentRecord): { path: string; size: number; mtimeMs: number } | null {
+  if (rec.result_chars === null) return null;
+  // The text is under the tool call id, or under the agent id when its end was read
+  // before the agent id was known to belong to this tool call: the newer file wins.
+  const dir = resultDir(root, harnessId);
+  const keys = [rec.id];
+  for (const e of Object.values(idx.files)) {
+    for (const [agent, tool] of Object.entries(e.agents.launched)) if (tool === rec.id) keys.push(`agent:${agent}`);
+  }
+  let newest: { path: string; size: number; mtimeMs: number } | null = null;
+  for (const key of keys) {
+    const f = textFile(dir, key);
+    const st = f === null ? undefined : fs.statSync(f, { throwIfNoEntry: false });
+    if (f !== null && st && (!newest || st.mtimeMs > newest.mtimeMs)) newest = { path: f, size: st.size, mtimeMs: st.mtimeMs };
+  }
+  return newest;
+}
+
+// null: no file, or one that went with a pruned index.
+function readText(file: string | undefined): string | null {
+  if (file === undefined) return null;
+  try {
+    return fs.readFileSync(file, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+// The first line of each result file, by path: the list is read again on every
+// move of a running session, and most of its files do not change.
+const FIRST_LINES = 2000;
+const firstLines = new Map<string, { size: number; mtimeMs: number; line: string | null }>();
+
+type FirstLine = (text: string) => string | null;
+
+function resultLine(file: { path: string; size: number; mtimeMs: number } | null, firstLine: FirstLine): string | null {
+  if (!file) return null;
+  const hit = firstLines.get(file.path);
+  if (hit && hit.size === file.size && hit.mtimeMs === file.mtimeMs) return hit.line;
+  const text = readText(file.path);
+  if (text === null) return null;
+  const line = firstLine(text);
+  if (firstLines.size >= FIRST_LINES) firstLines.delete(firstLines.keys().next().value!);
+  firstLines.set(file.path, { size: file.size, mtimeMs: file.mtimeMs, line });
+  return line;
+}
+
 /** One subagent's record and its full result text, or null when the session or the subagent is unknown. */
 export function readSubagent(root: string, harnessId: string, id: string, sessionState: string | null): { record: SubagentRecord; result: string | null } | null {
   if (!safeKey(id)) return null;
   const idx = readIndex(root, harnessId);
   const rec = idx?.subagents.find((r) => r.id === id);
   if (!idx || !rec) return null;
-  let result: string | null = null;
-  if (rec.result_chars !== null) {
-    // The text is under the tool call id, or under the agent id when its end was read
-    // before the agent id was known to belong to this tool call: the newer file wins.
-    const dir = resultDir(root, harnessId);
-    const keys = [id];
-    for (const e of Object.values(idx.files)) {
-      for (const [agent, tool] of Object.entries(e.agents.launched)) if (tool === id) keys.push(`agent:${agent}`);
-    }
-    let best = -1;
-    for (const key of keys) {
-      const f = textFile(dir, key);
-      const st = f === null ? undefined : fs.statSync(f, { throwIfNoEntry: false });
-      if (f === null || !st || st.mtimeMs <= best) continue;
-      try {
-        result = fs.readFileSync(f, "utf8");
-        best = st.mtimeMs;
-      } catch {
-        // gone with a pruned index
-      }
-    }
-  }
-  return { record: subagentView(rec, sessionState), result };
+  return { record: subagentView(rec, sessionState), result: readText(resultFile(root, harnessId, idx, rec)?.path) };
+}
+
+/**
+ * A session's subagent records, each with the first line of its result; [] when the session has no index.
+ * The caller gives firstLine (web-src lib/subagents.ts): the CLI loads this file, and runs without web-src.
+ */
+export function listSubagents(root: string, harnessId: string, sessionState: string | null, firstLine: FirstLine): (SubagentRecord & { first_line: string | null })[] {
+  const idx = readIndex(root, harnessId);
+  if (!idx) return [];
+  return idx.subagents.map((rec) => ({ ...subagentView(rec, sessionState), first_line: resultLine(resultFile(root, harnessId, idx, rec), firstLine) }));
 }
 
 export function readIndex(root: string, harnessId: string): SessionIndex | null {

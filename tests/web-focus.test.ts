@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { focusTarget, storedProject } from "../dashboard/web-src/src/lib/tabs.ts";
 import { closePanelTab, openFileTab, openPanelTab, panelStateOf, storedPanel, tabKey } from "../dashboard/web-src/src/lib/panel-tabs.ts";
+import { duration, firstLine, subagentGlyph, subagentGroups, type SubagentRow } from "../dashboard/web-src/src/lib/subagents.ts";
 
 test("focusTarget opens the last active tab", () => {
   assert.equal(focusTarget(["a", "b", "c"], "b"), "/sessions/b");
@@ -93,4 +94,39 @@ test("an unknown stored tab is dropped", () => {
   assert.deepEqual(s, { tabs: [{ file: "a" }], active: "files" });
   assert.deepEqual(storedPanel({ tabs: [], active: { file: "not-open" } }).active, "files");
   assert.deepEqual(storedPanel({ tabs: "x", active: "goal" }), { tabs: [], active: "goal" });
+});
+
+const record = (id: string, started_at: string, extra: Partial<SubagentRow> = {}): SubagentRow => ({
+  id, description: id, type: null, background: false, started_at, ended_at: started_at, state: "done", result_chars: 1, first_line: "ok", harness: "h", ...extra,
+});
+
+test("subagentGroups puts each subagent under its turn, newest turn first", () => {
+  const turns = [{ key: "d:0", at: "2026-12-20T10:00:00Z" }, { key: "d:1", at: "2026-12-20T11:00:00Z" }, { key: "d:2", at: "2026-12-20T12:00:00Z" }];
+  const running = record("c", "2026-12-20T11:05:00.200Z", { ended_at: null, state: "running", first_line: null });
+  const groups = subagentGroups([running, record("b", "2026-12-20T11:01:00Z"), record("a", "2026-12-20T10:00:00.400Z")], turns);
+  assert.deepEqual(groups.map((g) => [g.turn, g.at, g.rows.map((r) => r.id)]), [
+    ["d:1", "2026-12-20T11:00:00Z", ["b", "c"]],
+    ["d:0", "2026-12-20T10:00:00Z", ["a"]],
+  ]);
+  assert.equal(groups[0].rows[1].state, "running");
+  assert.equal(subagentGlyph(groups[0].rows[1].state), "working");
+});
+
+test("subagentGroups keeps a subagent older than every turn, and one with no turns at all", () => {
+  const r = record("a", "2026-12-20T09:00:00Z");
+  assert.equal(subagentGroups([r], [{ key: "d:0", at: "2026-12-20T10:00:00Z" }])[0].turn, "d:0");
+  assert.deepEqual(subagentGroups([r], []).map((g) => [g.turn, g.rows.length]), [["", 1]]);
+});
+
+test("firstLine is the first line with text of a multi-line result, without Markdown marks", () => {
+  assert.equal(firstLine("\n\n## **Status:** DONE_WITH_CONCERNS\nMore text"), "Status: DONE_WITH_CONCERNS");
+  assert.equal(firstLine("- `a_b.ts` works\n"), "a_b.ts works");
+  assert.equal(firstLine(""), null);
+  assert.equal(firstLine(null), null);
+});
+
+test("duration reads in minutes, then hours and minutes", () => {
+  assert.equal(duration("2026-12-20T10:00:00Z", "2026-12-20T10:00:10Z"), "1 min");
+  assert.equal(duration("2026-12-20T10:00:00Z", "2026-12-20T10:06:10Z"), "6 min");
+  assert.equal(duration("2026-12-20T10:00:00Z", "2026-12-20T11:49:00Z"), "1 h 49 min");
 });

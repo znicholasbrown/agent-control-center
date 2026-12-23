@@ -311,6 +311,11 @@ not scroll: the file tabs share its width.
 - `Context`: the attached goal, the session's agents, related sessions,
   and the goal's worktrees. Each agent shows its token totals and a
   `Notes about other sessions` switch that turns its notes on or off.
+  The tab also lists the session's turns, each with its subagent count,
+  duration, and date. Select a turn to scroll the conversation to it.
+- `Goal`: the goal's status and summary.
+- `Subagents`: the subagents grouped by turn, newest turn first. Select
+  one to open its full result as a tab.
 - `Files`: a search over the worktrees and the project docs, then the
   files the session changed, grouped by worktree with added and removed
   line counts, then the goal files and notes. The line counts open the
