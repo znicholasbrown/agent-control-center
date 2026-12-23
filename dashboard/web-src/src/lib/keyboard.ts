@@ -12,8 +12,10 @@ function typing(t: EventTarget | null) {
   const el = t as HTMLElement | null
   return !!el && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName))
 }
-export function overlayOpen() {
-  return !!document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"], [role="menu"]')
+/** True when a dialog or menu is open. One that contains `inside` does not count. */
+export function overlayOpen(inside?: Element | null) {
+  return [...document.querySelectorAll('[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"], [role="menu"]')]
+    .some((el) => !inside || !el.contains(inside))
 }
 function moveRow(step: number) {
   const rows = [...document.querySelectorAll<HTMLElement>("#content [data-row-open]")]
