@@ -4,9 +4,11 @@
 // dispatch (lib/dispatch.ts).
 import { getJSON, post } from "./store"
 import type { ModelChoice } from "./chat"
-import type { SessionFiles, SessionLogs, DirEntry, FileText } from "./types"
+import type { SessionFiles, SessionLogs, DirEntry, FileText, SubagentRecord } from "./types"
 
 export const fetchSession = (id: string) => getJSON<SessionLogs>(`/api/session?id=${encodeURIComponent(id)}`)
+export const fetchSubagent = (harness: string, id: string) =>
+  getJSON<{ record: SubagentRecord; result: string | null }>(`/api/session/subagent?harness=${encodeURIComponent(harness)}&id=${encodeURIComponent(id)}`)
 
 /**
  * Creates the session and sends the first message; returns the session id. When

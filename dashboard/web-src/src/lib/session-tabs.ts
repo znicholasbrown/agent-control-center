@@ -12,6 +12,7 @@ import { pending } from "./feedback"
 import { archiveSessions, deleteSession } from "./session-api"
 import { overlayOpen } from "./keyboard"
 import { tabsState } from "./last-seen"
+import { forgetPanel } from "./open-files"
 import { sessions, projects, fetchState, lastGood, snapshot } from "./store"
 import { moveTab, startingTabs, stepTab, storedProject, tabHotkey, withTab, withoutTab, type TabList } from "./tabs"
 import { sessionTo, confirm, newSessionTo, pageSessionId, router } from "./ui"
@@ -121,8 +122,10 @@ export async function removeSessions(ids: string[]): Promise<boolean> {
   if (!r.ok) return false
   let ok = true
   for (const id of ids) {
-    if (await sessionWrite(() => deleteSession(id))) closeTab(id)
-    else ok = false
+    if (await sessionWrite(() => deleteSession(id))) {
+      closeTab(id)
+      forgetPanel(id)
+    } else ok = false
   }
   return ok
 }

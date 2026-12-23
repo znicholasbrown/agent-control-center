@@ -159,7 +159,7 @@ export class Center {
   private squash = new Map<string, Promise<boolean | null>>(); // never stale: keyed by both shas
   private indexed = new Map<string, string>(); // harness id -> names, sizes and times of its transcripts when last read to the end
   // harness id -> its writes by worktree, for one state of its index file and one list of worktrees
-  private writesOf = new Map<string, { key: string; writes: Obj[]; last_item_at: string | null }>();
+  private writesOf = new Map<string, { key: string; writes: Obj[]; last_item_at: string | null; subagents: number }>();
   // The path lookup of one list of worktrees; kept across scans so that each written path is resolved once.
   private lookupOf: { key: string; fn: (p: string) => WorktreeRef | null } | null = null;
   /** Transcript bytes one scan pass may read for the session indexes; tests set a small value. */
@@ -1009,7 +1009,7 @@ export class Center {
    * not look stuck.
    */
   private indexFacts(id: string, lookup: (p: string) => WorktreeRef | null, wtKey: string, behind: number | undefined):
-    { writes: Obj[]; last_item_at: string | null } {
+    { writes: Obj[]; last_item_at: string | null; subagents: number } {
     const st = fs.statSync(indexFile(this.root, id), { throwIfNoEntry: false });
     const key = st ? `${st.size}:${st.mtimeMs}\n${wtKey}` : "";
     let hit = this.writesOf.get(id);
@@ -1027,12 +1027,12 @@ export class Center {
         }
       }
       const writes = [...by.values()].sort((a, b) => cmpStr(b.last_at, a.last_at));
-      hit = { key, writes, last_item_at: idx?.last_item_at ?? null };
+      hit = { key, writes, last_item_at: idx?.last_item_at ?? null, subagents: idx?.subagents?.length ?? 0 };
       if (st) this.writesOf.set(id, hit);
     }
     let last = hit.last_item_at;
     if (behind && behind > (last ? Date.parse(last) : 0)) last = new Date(behind).toISOString();
-    return { writes: hit.writes, last_item_at: last };
+    return { writes: hit.writes, last_item_at: last, subagents: hit.subagents };
   }
 
   async sessions(worktrees: Obj[], _projects: Obj[]): Promise<Obj[]> {
@@ -1135,7 +1135,7 @@ export class Center {
         resume: null, dispatch: dispatchField(v),
       });
     }
-    // writes and last_item_at: from the session's transcript index (Claude sessions only; others have none)
+    // writes, last_item_at, and the subagent count: from the session's transcript index (Claude sessions only; others have none)
     for (const r of out) Object.assign(r, this.indexFacts(String(r.id), lookup, wtKey, behind.get(r.id)));
     const order: Record<string, number> = { "needs-you": 0, waiting: 1, working: 2, idle: 3, lost: 4, ended: 5 };
     const key = (s: Obj) => [order[s.state] ?? 9, -(parseTime(s.last_activity) ?? now())];

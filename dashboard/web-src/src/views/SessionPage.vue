@@ -36,7 +36,7 @@ import { fetchSession, sendToSession, takeOverSession, type Attachments } from "
 import { copy } from "@/lib/actions"
 import { ACTION_ICON } from "@/lib/icons"
 import { seeWhileOpen } from "@/lib/last-seen"
-import { openFile, panelFiles } from "@/lib/open-files"
+import { openFile, showTab } from "@/lib/open-files"
 import { newestSummary } from "@/lib/queue"
 import { sessions, fetchState, harnessSessions } from "@/lib/store"
 import { pageSessionId, panelGoalId, router, sessionTo, withQuery } from "@/lib/ui"
@@ -122,8 +122,8 @@ const harnesses = computed(() => {
 watch(id, () => { show.value = "all" })
 watch(harnesses, (h) => { if (show.value !== "all" && !h.includes(show.value)) show.value = "all" })
 
-// The panel. At 1024px and up its icon rail always shows, and its content
-// column is open or closed as you left it (kept across visits). Below, it is a sheet over the page: it starts closed
+// The panel. At 1024px and up it is a column, open or closed as you left it
+// (kept across visits). Below, it is a sheet over the page: it starts closed
 // on every load and does not change the kept choice.
 const PANEL_KEY = "acc.chatPanelOpen"
 const wide = useMediaQuery("(min-width: 1024px)")
@@ -139,9 +139,7 @@ const panelOpen = computed({
 // tab. Hiding the panel drops ?goal=, so the same row opens it again.
 watch([panelGoalId, id], ([g]) => {
   if (!g) return
-  const p = panelFiles(id.value)
-  p.tab = "goal"
-  p.active = null
+  showTab(id.value, "goal")
   panelOpen.value = true
 }, { immediate: true })
 watch(panelOpen, (v) => { if (!v && panelGoalId.value) void router.replace(withQuery({ goal: null })) })
@@ -374,7 +372,7 @@ watch(log, async (l, old) => {
             :send="send" :stop="stop" :disabled="!log || !!terminal" />
         </div>
       </div>
-      <SessionPanel v-if="wide && log" v-model:open="columnOpen" :log="log" @changed="reload" @error="onError" />
+      <SessionPanel v-if="wide && columnOpen && log" :log="log" @changed="reload" @error="onError" />
     </div>
     <Sheet v-if="!wide" v-model:open="sheetOpen">
       <SheetContent side="right" class="gap-0 p-0 data-[side=right]:w-[min(480px,calc(100vw-3rem))] data-[side=right]:sm:max-w-none">

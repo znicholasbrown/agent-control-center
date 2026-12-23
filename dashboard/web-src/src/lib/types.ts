@@ -155,6 +155,20 @@ export interface HarnessSession {
   last_item_at: string | null
   /** The worktrees it wrote files in (main checkouts not counted), newest write first. */
   writes: { worktree_id: string; count: number; last_at: string }[]
+  /** How many subagents it started; 0 when the agent keeps no transcript index (Codex). */
+  subagents?: number
+}
+
+/** One subagent a harness session started (server transcript-index.ts). */
+export interface SubagentRecord {
+  id: string
+  description: string | null
+  type: string | null
+  background: boolean
+  started_at: string
+  ended_at: string | null
+  state: "running" | "done" | "failed" | "unknown"
+  result_chars: number | null
 }
 
 /** Token counts of a dispatched session, summed over its turns. */

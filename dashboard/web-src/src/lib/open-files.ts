@@ -1,13 +1,14 @@
-// The files open in a session's panel, per session, in memory only: a reload or a
-// new page starts with none. Each file keeps its read text, your edits
-// (draft), and the mtime that a save sends back. The panel's tab ("goal",
-// "context", or "files") and the file it shows (active, or null) are here too, so a
-// file chip in the conversation can open a file and show it. The panel's
-// width is one value for every session, kept in localStorage.
+// The session panel's tabs and open files, per session. Which tabs are open and
+// which one shows are kept in localStorage (lib/panel-tabs.ts has the rules), so
+// they come back after a reload, and a file chip in the conversation can open a
+// file and show it. Each file's read text, your edits (draft), and the mtime that
+// a save sends back are in memory only: a reload reads the file again. The
+// panel's width is one value for every session, kept in localStorage.
 import { computed, reactive, watch } from "vue"
 import { useLocalStorage } from "@vueuse/core"
 import { fileDiff, readFile, saveFile } from "./session-api"
-import { fileKind, openTab } from "./files"
+import { fileKind } from "./files"
+import { closePanelTab, openFileTab, openPanelTab, panelStateOf, type ClosableTab, type FixedTab, type PanelState, type PanelTab } from "./panel-tabs"
 import { ApiError } from "./store"
 
 export interface OpenFile {
@@ -31,25 +32,40 @@ export interface OpenFile {
   conflict: boolean
 }
 
-export type PanelTab = "goal" | "context" | "files"
-interface PanelFiles { files: OpenFile[]; tab: PanelTab; active: string | null }
+export { tabKey, FIXED_TABS, type ClosableTab, type FixedTab, type PanelTab } from "./panel-tabs"
 
 /** The panel's width in pixels, as you last dragged it. */
 export const PANEL_MIN = 320
 export const PANEL_DEFAULT = 420
 export const panelWidth = useLocalStorage("acc.chat-panel.width", PANEL_DEFAULT)
 
-const byChat = reactive(new Map<string, PanelFiles>())
+const stored = useLocalStorage<Record<string, unknown>>("acc.chat-panel.tabs", {})
+export const panelState = (chat: string): PanelState => panelStateOf(stored.value, chat)
+const setState = (chat: string, s: PanelState) => { stored.value = { ...stored.value, [chat]: s } }
 
-export function panelFiles(chat: string): PanelFiles {
-  if (!byChat.has(chat)) byChat.set(chat, { files: [], tab: "context", active: null })
-  return byChat.get(chat)!
+const byChat = reactive(new Map<string, Map<string, OpenFile>>())
+
+/** The file's data, made empty (not read yet) on first use. */
+export function fileOf(chat: string, path: string): OpenFile {
+  if (!byChat.has(chat)) byChat.set(chat, new Map())
+  const files = byChat.get(chat)!
+  if (!files.has(path)) {
+    const kind = fileKind(path) === "image" ? "image" : "text"
+    files.set(path, {
+      path, base: kind === "image" ? "" : null, draft: "", mtime: 0, mode: "preview", diff: undefined,
+      kind, encoding: "utf-8", loading: false, loadError: null, saving: false, saveError: null, conflict: false,
+    })
+  }
+  return files.get(path)!
 }
+
+/** The files with a file tab in this session, in tab order. */
+export const openFiles = (chat: string): OpenFile[] => panelState(chat).tabs.flatMap((t) => ("file" in t ? [fileOf(chat, t.file)] : []))
 
 export const isEdited = (f: OpenFile) => f.base !== null && f.draft !== f.base
 
 /** True while any session has an open file with unsaved edits. */
-export const hasUnsavedEdits = computed(() => [...byChat.values()].some((p) => p.files.some(isEdited)))
+export const hasUnsavedEdits = computed(() => [...byChat.values()].some((files) => [...files.values()].some(isEdited)))
 
 // The open files live only in this page, so closing or reloading the page drops
 // their edits. While any file has unsaved edits, the browser asks first.
@@ -62,34 +78,56 @@ watch(hasUnsavedEdits, (on) => {
   else window.removeEventListener("beforeunload", confirmUnload)
 })
 
-/** Opens the file (or finds it open) and shows it. */
-export function openFile(chat: string, path: string) {
-  const p = panelFiles(chat)
-  const edited = new Set(p.files.filter(isEdited).map((f) => f.path))
-  const tabs = openTab(p.files.map((f) => f.path), path, edited)
-  const known = new Map(p.files.map((f) => [f.path, f]))
-  p.files = tabs.map((t) => known.get(t) ?? {
-    path: t, base: null, draft: "", mtime: 0, mode: "preview", diff: undefined,
-    kind: fileKind(t) === "image" ? "image" : "text", encoding: "utf-8",
-    loading: false, loadError: null, saving: false, saveError: null, conflict: false,
-  })
-  p.active = path
-  const f = p.files.find((x) => x.path === path)!
-  if (f.kind === "image") f.base ??= ""
-  if (f.base === null && !f.loading) void loadFile(chat, path)
+/** Shows a tab; a file, diff, or subagent tab that is not open yet goes at the end. */
+export const showTab = (chat: string, tab: PanelTab) => setState(chat, openPanelTab(panelState(chat), tab))
+
+/** Reads the file, unless it is read or being read. */
+export function ensureLoaded(chat: string, path: string) {
+  const f = fileOf(chat, path)
+  // An image shows from its bytes and is never read here.
+  if (f.kind === "text" && f.base === null && !f.loading) void loadFile(chat, path)
 }
 
-export function closeFile(chat: string, path: string) {
-  const p = panelFiles(chat)
-  const i = p.files.findIndex((f) => f.path === path)
-  if (i < 0) return
-  p.files = p.files.filter((f) => f.path !== path)
-  if (p.active === path) p.active = p.files[Math.min(i, p.files.length - 1)]?.path ?? null
+/** Opens the file (or finds it open) and shows it. */
+export function openFile(chat: string, path: string) {
+  const edited = new Set(openFiles(chat).filter(isEdited).map((f) => f.path))
+  const { state, dropped } = openFileTab(panelState(chat), path, edited)
+  setState(chat, state)
+  for (const p of dropped) forget(chat, p)
+  ensureLoaded(chat, path)
+}
+
+/** Opens the file's changes as their own tab. */
+export function openDiff(chat: string, path: string) {
+  showTab(chat, { diff: path })
+  ensureLoaded(chat, path)
+}
+
+// Drops a file's data once no tab shows it.
+function forget(chat: string, path: string) {
+  if (panelState(chat).tabs.some((t) => ("file" in t && t.file === path) || ("diff" in t && t.diff === path))) return
+  byChat.get(chat)?.delete(path)
+}
+
+/** Closes a tab. The caller asks first when a file tab has unsaved edits: they are dropped. */
+export function closeTab(chat: string, tab: ClosableTab, fixed: readonly FixedTab[]) {
+  setState(chat, closePanelTab(panelState(chat), tab, fixed))
+  if ("subagent" in tab) return
+  const path = "file" in tab ? tab.file : tab.diff
+  const f = byChat.get(chat)?.get(path)
+  if (f && "file" in tab && isEdited(f)) f.draft = f.base!
+  forget(chat, path)
+}
+
+/** Drops the stored tabs and the file data of a session that was deleted. */
+export function forgetPanel(chat: string) {
+  stored.value = Object.fromEntries(Object.entries(stored.value).filter(([k]) => k !== chat))
+  byChat.delete(chat)
 }
 
 /** Reads the file again; your edits are dropped. */
 export async function loadFile(chat: string, path: string) {
-  const f = panelFiles(chat).files.find((x) => x.path === path)
+  const f = byChat.get(chat)?.get(path)
   if (!f) return
   f.loading = true
   try {
@@ -117,7 +155,7 @@ export async function loadFile(chat: string, path: string) {
 
 /** Reads the file's git diff. A failed read shows no Diff tab. */
 export async function loadDiff(chat: string, path: string) {
-  const f = panelFiles(chat).files.find((x) => x.path === path)
+  const f = byChat.get(chat)?.get(path)
   if (!f) return
   try {
     f.diff = await fileDiff(chat, path)
@@ -128,7 +166,7 @@ export async function loadDiff(chat: string, path: string) {
 }
 
 export async function saveOpenFile(chat: string, path: string) {
-  const f = panelFiles(chat).files.find((x) => x.path === path)
+  const f = byChat.get(chat)?.get(path)
   if (!f || f.saving || f.base === null) return
   const text = f.draft
   f.saving = true

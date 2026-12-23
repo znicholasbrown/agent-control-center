@@ -12,7 +12,9 @@
 // (its encoding shows under the header), because a save writes UTF-8. Save, or Cmd+S,
 // sends the mtime the file was read with: a file that changed on disk since
 // then is refused, and Reload reads it again; with unsaved edits, Reload
-// asks first, because it drops them.
+// asks first, because it drops them. With diffOnly (a Diff tab) it shows only
+// the changes, with no switch and no Save; a file without changes shows as in
+// Preview.
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue"
 import type { EditorView } from "codemirror"
 import { Download, RotateCw, Save, X } from "@lucide/vue"
@@ -28,10 +30,11 @@ import { isEdited, loadFile, saveOpenFile, type OpenFile } from "@/lib/open-file
 import { fileName } from "@/lib/files"
 import { confirm } from "@/lib/ui"
 
-const props = defineProps<{ chat: string; project: string; file: OpenFile }>()
+const props = defineProps<{ chat: string; project: string; file: OpenFile; diffOnly?: boolean }>()
 const emit = defineEmits<{ close: [] }>()
 const markdown = computed(() => /\.(md|markdown)$/i.test(props.file.path))
-const doc = computed(() => (markdown.value && props.file.mode === "preview" ? renderDoc(props.file.draft) : null))
+const mode = computed(() => (props.diffOnly ? (props.file.diff ? "diff" : "preview") : props.file.mode))
+const doc = computed(() => (markdown.value && mode.value === "preview" ? renderDoc(props.file.draft) : null))
 const tags = computed(() => Object.entries(doc.value?.frontmatter ?? {}))
 const edited = computed(() => isEdited(props.file))
 const raw = computed(() => rawFileUrl(props.chat, props.file.path))
@@ -60,7 +63,7 @@ function onKey(e: KeyboardEvent) {
 const host = ref<HTMLElement | null>(null)
 const view = shallowRef<EditorView | null>(null)
 const editorError = ref<string | null>(null)
-const usesEditor = computed(() => textFile.value && (props.file.mode === "edit" || (props.file.mode === "preview" && !markdown.value)))
+const usesEditor = computed(() => textFile.value && (mode.value === "edit" || (mode.value === "preview" && !markdown.value)))
 let mounting = 0
 async function mountEditor(editable: boolean) {
   const seq = ++mounting
@@ -104,7 +107,7 @@ function destroyEditor() {
   view.value?.destroy()
   view.value = null
 }
-watch(() => [props.file.mode, usesEditor.value, props.file.base !== null, host.value] as const, ([mode, uses, loaded, el], old) => {
+watch(() => [mode.value, usesEditor.value, props.file.base !== null, host.value] as const, ([mode, uses, loaded, el], old) => {
   // A switch between Preview and Edit makes a new editor: one is read only.
   if (old && old[0] !== mode) destroyEditor()
   if (uses && loaded && el) { if (!view.value) void mountEditor(mode === "edit") } else destroyEditor()
@@ -121,7 +124,7 @@ onBeforeUnmount(destroyEditor)
   <div class="flex h-full min-h-0 flex-col" @keydown="onKey">
     <div class="@container flex h-12 shrink-0 items-center gap-2 border-b px-3">
       <FileCrumbs :path="file.path" :project="project" />
-      <Tabs v-if="textFile" v-model="file.mode" class="shrink-0">
+      <Tabs v-if="textFile && !diffOnly" v-model="file.mode" class="shrink-0">
         <TabsList class="h-7">
           <TabsTrigger value="preview" class="px-2 text-xs">Preview</TabsTrigger>
           <TabsTrigger v-if="file.diff" value="diff" class="px-2 text-xs">Diff</TabsTrigger>
@@ -134,7 +137,7 @@ onBeforeUnmount(destroyEditor)
         </TooltipTrigger>
         <TooltipContent>Download</TooltipContent>
       </Tooltip>
-      <Button v-if="file.mode === 'edit' && editable" size="sm" class="h-7" :disabled="!edited || file.saving || file.base === null" @click="save"><Save />Save</Button>
+      <Button v-if="mode === 'edit' && editable" size="sm" class="h-7" :disabled="!edited || file.saving || file.base === null" @click="save"><Save />Save</Button>
       <Tooltip>
         <TooltipTrigger as-child>
           <Button variant="ghost" size="icon-sm" :aria-label="`Close ${fileName(file.path)}`" @click="emit('close')"><X /></Button>
@@ -146,7 +149,7 @@ onBeforeUnmount(destroyEditor)
       <span class="min-w-0 flex-1">{{ file.saveError ?? editorError }}</span>
       <Button v-if="file.conflict" size="sm" variant="outline" class="h-7" :disabled="file.loading" @click="reload"><RotateCw />Reload</Button>
     </div>
-    <p v-if="textFile && file.base !== null && !editable" class="shrink-0 border-b px-3 py-1.5 text-xs text-muted-foreground">
+    <p v-if="textFile && !diffOnly && file.base !== null && !editable" class="shrink-0 border-b px-3 py-1.5 text-xs text-muted-foreground">
       Read only: this file is {{ ENCODING[file.encoding] ?? file.encoding }} text. Only UTF-8 files can be edited here.
     </p>
     <div v-if="file.kind === 'image'" class="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-muted/40 p-4">
@@ -159,13 +162,13 @@ onBeforeUnmount(destroyEditor)
       <p class="text-muted-foreground">This file is not text, so it does not show here.</p>
       <Button as="a" :href="raw" :download="fileName(file.path)" size="sm" variant="outline"><Download />Download</Button>
     </div>
-    <p v-else-if="file.loading && file.base === null" class="p-4 text-sm text-muted-foreground">Loading…</p>
+    <p v-else-if="(file.loading && file.base === null) || (diffOnly && file.diff === undefined && !file.loadError)" class="p-4 text-sm text-muted-foreground">Loading…</p>
     <div v-else-if="file.loadError && file.base === null" role="alert" class="flex flex-col items-start gap-2 p-4 text-sm">
       <p class="text-destructive">Could not open this file: {{ file.loadError }}</p>
       <Button size="sm" variant="outline" @click="reload"><RotateCw />Try again</Button>
     </div>
     <div v-else-if="usesEditor" ref="host" class="min-h-0 flex-1 overflow-hidden" />
-    <div v-else-if="file.mode === 'diff' && file.diff" class="min-h-0 flex-1 overflow-y-auto">
+    <div v-else-if="mode === 'diff' && file.diff" class="min-h-0 flex-1 overflow-y-auto">
       <DiffView :diff="file.diff" />
     </div>
     <div v-else class="min-h-0 flex-1 overflow-y-auto">
