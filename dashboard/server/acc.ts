@@ -718,7 +718,9 @@ async function turnMain(root: string, id: string): Promise<number> {
         process.stderr.write("acc: sync push failed; run 'acc sync push' to retry\n");
       }
       if (stopping) break;
-      next = finishTurn(root, id, process.pid);
+      // With no valid login, the queued messages would fail the same way.
+      const last = readItems(root, id).at(-1);
+      next = finishTurn(root, id, process.pid, last?.type === "turn_end" && last.error_kind === "auth");
     }
   } finally {
     // finishTurn released the lock already when the queue was empty; this is
