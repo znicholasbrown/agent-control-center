@@ -24,6 +24,7 @@ import * as actions from "./actions.ts";
 import { iconFile, readIndex } from "./icons.ts";
 import { readSubagent } from "./transcript-index.ts";
 import * as summarizer from "./summarizer.ts";
+import { readSettings, setSnoozeRule, snoozeRule } from "./settings.ts";
 import { ChatTitler } from "./chat-title.ts";
 import * as newProject from "./new-project.ts";
 import * as newGoal from "./new-goal.ts";
@@ -244,10 +245,10 @@ export class State {
   }
 }
 
-/** What the Settings page shows: the summary command and how to run this server. */
+/** What the Settings page shows (the summary command, how to run this server), and the Queue page's snooze choice. */
 function settingsView(state: State): Obj {
   const root = state.center.root;
-  const sum = summarizer.readSettings(root).summarizer ?? {};
+  const sum = readSettings(root).summarizer ?? {};
   const eff = summarizer.resolveCommand(root);
   const auto = summarizer.detected().find((k) => k.auto && k.found);
   const bin = path.join(root, "bin", "dashboard");
@@ -259,6 +260,7 @@ function settingsView(state: State): Obj {
       known: summarizer.detected(),
       last: state.summarizer.last,
     },
+    queue: { snooze_rule: snoozeRule(root) },
     server: {
       root, port: state.port, pid: process.pid, started_at: iso(state.startedAt),
       url: `http://127.0.0.1:${state.port}/`,
@@ -700,6 +702,10 @@ export function makeServer(state: State, token: string,
       state.assembled = null;
       void state.checkChanged();
       return send(res, 200, { ok: true, settings: settingsView(state) });
+    }
+    if (p === "/api/settings/queue") {
+      if (!setSnoozeRule(state.center.root, body.snooze_rule)) return send(res, 400, { error: "bad snooze_rule" });
+      return send(res, 200, { ok: true });
     }
     if (p === "/api/settings/summarizer/test") {
       // Run a command (the given one, or the one in effect) on sample messages.

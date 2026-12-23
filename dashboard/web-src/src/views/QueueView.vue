@@ -23,7 +23,7 @@ import { DOUBLE_PRESS_MS, doublePress, keepCurrent, setAside, snoozeTime, type S
 import { currentId, front, held, holdReply, remember, undoLast, waitingPile, type ReplyPayload } from "@/lib/queue-actions"
 import { newSession, snoozeSessions, type Attachments } from "@/lib/session-api"
 import { archive, sessionWrite, unarchive } from "@/lib/session-tabs"
-import { ApiError, fetchState, now, projects, sessions } from "@/lib/store"
+import { ApiError, fetchState, getJSON, now, post, projects, sessions } from "@/lib/store"
 import { confirm, confirmState, open, router, sessionTo } from "@/lib/ui"
 import type { Session } from "@/lib/types"
 
@@ -110,22 +110,39 @@ function confirmArchive() {
   req.resolve({ ok: true, checked: [] })
 }
 
+// The last snooze choice is kept on the server. RULE_KEY is where this browser kept it before.
 const RULE_KEY = "acc.queue.snoozeRule"
-function readRule(): SnoozeRule {
+const lastRule = ref<SnoozeRule>("1h")
+/** True after a snooze on this page: that choice is newer than a late answer. */
+let ruleChosen = false
+const saveRule = (rule: SnoozeRule) => post("/api/settings/queue", { snooze_rule: rule })
+function localRule(): SnoozeRule | null {
   try {
-    const r = JSON.parse(localStorage.getItem(RULE_KEY) ?? "null") as SnoozeRule | null
-    if (r && (typeof r === "string" || typeof r.at === "string")) return r
-  } catch { /* a value this page did not write */ }
-  return "1h"
+    return JSON.parse(localStorage.getItem(RULE_KEY) ?? "null") as SnoozeRule | null
+  } catch {
+    return null
+  }
 }
-const lastRule = ref<SnoozeRule>(readRule())
+async function loadRule() {
+  const saved = (await getJSON<{ queue: { snooze_rule: SnoozeRule | null } }>("/api/settings")).queue.snooze_rule
+  if (ruleChosen) return
+  const old = saved ? null : localRule()
+  const rule = saved ?? old
+  if (rule) lastRule.value = rule
+  // The server refuses a value that this page did not write; that one is dropped too.
+  if (old) await saveRule(old).catch((e) => { if (!(e instanceof ApiError && e.status === 400)) throw e })
+  localStorage.removeItem(RULE_KEY)
+}
+// With no answer, the default stays and the old value waits for the next load.
+onMounted(() => void loadRule().catch(() => {}))
 const snoozeOpen = ref(false)
 function snooze(rule: SnoozeRule) {
   const id = current.value?.id
   const until = snoozeTime(rule, new Date())
   if (!id || !until) return
   lastRule.value = rule
-  localStorage.setItem(RULE_KEY, JSON.stringify(rule))
+  ruleChosen = true
+  void saveRule(rule).catch(() => {})
   const writing = takeAway(id, "left", () => sessionWrite(() => snoozeSessions([id], until.toISOString())))
   rememberReverse(id, writing, () => sessionWrite(() => snoozeSessions([id], null)))
 }

@@ -310,6 +310,29 @@ test("parseSummary reads the Asks line", async () => {
   assert.equal(parseSummary("- Asks : YES\nDoing: x").asks, true);
 });
 
+test("snooze rule: each shape reads back, other settings stay, bad shapes are refused", async () => {
+  const { readSettings, setSnoozeRule, snoozeRule } = await import("../dashboard/server/settings.ts");
+  const { setSummarizer } = await import("../dashboard/server/summarizer.ts");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "acc-set-"));
+  try {
+    assert.equal(snoozeRule(root), null);
+    setSummarizer(root, { command: "my-cli" });
+    for (const rule of ["1h", "3h", "1d", "mon10", { at: "2026-12-28T09:00:00.000Z" }]) {
+      assert.equal(setSnoozeRule(root, rule), true);
+      assert.deepEqual(snoozeRule(root), rule);
+    }
+    assert.deepEqual(readSettings(root).summarizer, { command: "my-cli" });
+    for (const bad of [undefined, null, "", "2h", 1, [], {}, { at: "" }, { at: "soon" }, { at: 5 }]) {
+      assert.equal(setSnoozeRule(root, bad), false, JSON.stringify(bad));
+    }
+    assert.deepEqual(snoozeRule(root), { at: "2026-12-28T09:00:00.000Z" });
+    setSummarizer(root, { enabled: false });
+    assert.deepEqual(snoozeRule(root), { at: "2026-12-28T09:00:00.000Z" });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("resolveCommand: a setting wins, enabled false turns summaries off", async () => {
   const fs = await import("node:fs");
   const os = await import("node:os");

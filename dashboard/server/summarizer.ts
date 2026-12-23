@@ -17,6 +17,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { readSettings, writeSettings } from "./settings.ts";
 import type { Obj } from "./util.ts";
 import { iso, isFile, mtime, now, readText, runRaw } from "./util.ts";
 
@@ -38,20 +39,10 @@ export const KNOWN: { name: string; bin: string; command: string; auto: boolean 
 export interface Summary { doing: string | null; needs_you: string | null; asks?: boolean | null; at: string; source: number; error?: string }
 export interface RunResult { ok: boolean; ms: number; doing: string | null; needs_you: string | null; asks: boolean | null; output: string; error: string | null }
 
-const settingsFile = (root: string) => path.join(root, ".state", "settings.json");
 const contextFile = (root: string, id: string) => path.join(root, ".state", "session-context", `${id}.txt`);
 const summaryFile = (root: string, id: string) => path.join(root, ".state", "session-summaries", `${id}.json`);
 const SAFE_ID = /^[A-Za-z0-9-]+$/;
 const PROMPT = promptFile("summary-prompt.md");
-
-export function readSettings(root: string): Obj {
-  try {
-    const s = JSON.parse(readText(settingsFile(root)));
-    return s && typeof s === "object" && !Array.isArray(s) ? s : {};
-  } catch {
-    return {};
-  }
-}
 
 /**
  * Change the summarizer settings. `command: null` removes the command, so the
@@ -64,11 +55,7 @@ export function setSummarizer(root: string, change: { command?: string | null; e
   else if (typeof change.command === "string") sum.command = change.command.trim();
   if (typeof change.enabled === "boolean") sum.enabled = change.enabled;
   s.summarizer = sum;
-  const f = settingsFile(root);
-  fs.mkdirSync(path.dirname(f), { recursive: true });
-  const tmp = `${f}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(s, null, 2) + "\n");
-  fs.renameSync(tmp, f);
+  writeSettings(root, s);
 }
 
 function onPath(bin: string): boolean {

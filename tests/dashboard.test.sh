@@ -405,6 +405,15 @@ TOKEN="$(curl -s "http://127.0.0.1:$PORT/" | sed -n 's/.*name="cc-token" content
 check "own acc: rename answers 200" "$(post "$TOKEN" /api/session/rename '{"id":"'"$CID5"'","title":"Fix the slash / bug"}')" 200
 check "own acc: the title arrives, not a dash" "$(jq -r .title "$C5/.state/sessions/$CID5/meta.json")" "Fix the slash / bug"
 check "own acc: the center's acc did not run" "$([ -e "$C5/ran-center-acc" ] && echo ran || echo no)" no
+settings_rule() { curl -s "http://127.0.0.1:$PORT/api/settings" | jq -c .queue.snooze_rule; }
+check "snooze rule: none at first"   "$(settings_rule)" null
+check "snooze rule: POST answers 200" "$(post "$TOKEN" /api/settings/queue '{"snooze_rule":"mon10"}')" 200
+check "snooze rule: GET returns it"  "$(settings_rule)" '"mon10"'
+post "$TOKEN" /api/settings/queue '{"snooze_rule":{"at":"2026-12-28T09:00:00.000Z"}}' >/dev/null
+check "snooze rule: a chosen time round-trips" "$(settings_rule)" '{"at":"2026-12-28T09:00:00.000Z"}'
+check "snooze rule: a bad rule is 400" "$(post "$TOKEN" /api/settings/queue '{"snooze_rule":"2h"}')" 400
+check "snooze rule: no rule is 400"  "$(post "$TOKEN" /api/settings/queue '{}')" 400
+check "snooze rule: a bad body keeps the rule" "$(settings_rule)" '{"at":"2026-12-28T09:00:00.000Z"}'
 kill "$srv"; wait "$srv" 2>/dev/null
 
 [ "$fail" = 0 ] && echo "PASS" || { echo "FAIL"; exit 1; }
