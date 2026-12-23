@@ -71,7 +71,8 @@ const counts = computed(() => {
           <TooltipContent>Project status, set in PROJECT.md</TooltipContent>
         </Tooltip>
       </CardTitle>
-      <!-- Indented to line up with the project name, not its icon. -->
+      <!-- Both indented to line up with the project name, not its icon. The project page shows the summary under its title. -->
+      <p v-if="!onPage && p.summary" class="line-clamp-2 pl-[2.625rem] text-sm break-words text-muted-foreground">{{ p.summary.text }}</p>
       <CardDescription class="flex flex-wrap items-center gap-x-3 gap-y-1 pl-[2.625rem] text-xs">
         <IconTip v-for="c in counts" :key="c.bucket" :icon="BUCKET_ICON[c.bucket]" :label="c.label" class="tabular"
           >{{ c.n }}</IconTip>

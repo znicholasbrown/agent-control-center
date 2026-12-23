@@ -16,9 +16,10 @@ import ProjectLink from "./ProjectLink.vue"
 import QueueStack from "./QueueStack.vue"
 import RowMenu from "./RowMenu.vue"
 import SessionSmallCard from "./SessionSmallCard.vue"
+import SummaryLine from "./SummaryLine.vue"
 import TicketLink from "./TicketLink.vue"
 import WorktreeGraph from "./WorktreeGraph.vue"
-import { ago, plain } from "@/lib/format"
+import { plain } from "@/lib/format"
 import { goalMenu } from "@/lib/goalMenu"
 import { UNDO_MS, goalPile, goalSessions, setAside } from "@/lib/queue"
 import { asking } from "@/lib/queue-actions"
@@ -31,8 +32,6 @@ const props = defineProps<{ goal: Goal }>()
 /** The goal's worktrees: those its goal file lists and those its sessions wrote to (spec 10.2). */
 const graphIds = computed(() => [...props.goal.worktree_ids, ...props.goal.session_worktrees])
 const list = computed(() => goalSessions({ sessions: sessions.value }, props.goal.id))
-// Reading the store's clock keeps the time current.
-const updated = computed(() => (now.value && props.goal.summary ? `Updated ${ago(props.goal.summary.at)}` : ""))
 
 // ---- the overlay -------------------------------------------------------------
 const overlay = ref(false)
@@ -121,9 +120,7 @@ function showReturned(id: string): boolean {
         <GoalStatusSelect :goal="goal" inline />
         <TicketLink :goal="goal" bare />
       </div>
-      <p v-if="goal.summary" class="mt-3 max-w-3xl text-sm">
-        {{ goal.summary.text }} <span class="text-muted-foreground">{{ updated }}</span>
-      </p>
+      <SummaryLine :summary="goal.summary" class="mt-3" />
     </header>
 
     <ul class="mt-6 grid grid-cols-[repeat(auto-fill,minmax(290px,1fr))] gap-3" aria-label="Sessions">
