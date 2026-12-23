@@ -1,8 +1,10 @@
-// Unit tests for the worktree stages (dashboard/web-src/src/lib/worktree-stage.ts).
+// Unit tests for the worktree stages (dashboard/web-src/src/lib/worktree-stage.ts)
+// and the worktree graph model (lib/worktree-graph.ts).
 // Run: tests/web-worktree.test.sh (node --test tests/web-worktree.test.ts)
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { orderWorktrees, stageOf, type Stage } from "../dashboard/web-src/src/lib/worktree-stage.ts";
+import { goalGraph, type RepoGraph } from "../dashboard/web-src/src/lib/worktree-graph.ts";
 import { stageWords } from "../dashboard/web-src/src/lib/format.ts";
 import type { MergeState, PullRequest, Worktree } from "../dashboard/web-src/src/lib/types.ts";
 
@@ -67,4 +69,65 @@ test("stageWords: the app's words for every merge state", () => {
   assert.equal(words({ m: "merged", released: { state: "no-releases" } }), "Merged");
   assert.equal(words({ m: "merged", released: { state: "no-releases" }, local_only: 1 }), "Merged, 1 commit not pushed");
   assert.equal(words({ m: "open", dirty: 3 }), "Has changes");
+});
+
+/** A worktree of a branch; `base` gives it a PR into that branch. */
+const node = (id: string, m: MergeState, base?: string, o: Partial<Worktree> = {}): Worktree => w({ id, branch: id, m,
+  pr: base ? { ...pr(m === "merged" ? "MERGED" : m === "closed" ? "CLOSED" : "OPEN"), baseRefName: base } : undefined, ...o });
+const graph = (ws: Worktree[]) => goalGraph(ws.map((x) => x.id), ws);
+const stacks = (g: RepoGraph) => g.stacks.map((s) => s.nodes.map((n) => n.worktree.id));
+const merged = (g: RepoGraph) => g.merged.map((n) => n.worktree.id);
+
+test("goalGraph: repos in the order of their first stage, then by name", () => {
+  const got = graph([node("a", "merged", undefined, { repo: "alpha" }), node("b", "open", "main", { repo: "zulu" }),
+    node("c", "pushed", undefined, { repo: "mike" }), node("d", "open", "main", { repo: "bravo" })]);
+  assert.deepEqual(got.map((g) => g.repo), ["mike", "bravo", "zulu", "alpha"]);
+});
+test("goalGraph: a stack of three branches is bottom first", () => {
+  const [g] = graph([node("top", "open", "mid"), node("low", "open", "main"), node("mid", "open", "low")]);
+  assert.deepEqual(stacks(g), [["low", "mid", "top"]]);
+});
+test("goalGraph: a merged middle branch splits the stack and moves to merged", () => {
+  const [g] = graph([node("low", "open", "main"), node("mid", "merged", "low"), node("top", "open", "mid")]);
+  assert.deepEqual(stacks(g), [["low"], ["top"]]);
+  assert.deepEqual(merged(g), ["mid"]);
+});
+test("goalGraph: stacks in the stage order of their top branch", () => {
+  const [g] = graph([node("low", "open", "main"), node("top", "open", "low"), node("lone", "pushed"),
+    node("base", "pushed"), node("late", "closed", "base")]);
+  assert.deepEqual(stacks(g), [["lone"], ["low", "top"], ["base", "late"]]);
+});
+test("goalGraph: a link stays in its repo", () => {
+  const got = graph([node("low", "open", "main", { repo: "one" }), node("top", "open", "low", { repo: "two" })]);
+  assert.deepEqual(got.map(stacks), [[["low"]], [["top"]]]);
+});
+test("goalGraph: two branches on one base: one continues the stack, the other stands alone", () => {
+  const [g] = graph([node("low", "open", "main"), node("x", "open", "low"), node("y", "open", "low", { dirty: 1 })]);
+  assert.deepEqual(stacks(g), [["low", "y"], ["x"]]);
+});
+test("goalGraph: branches that target each other appear once", () => {
+  const [g] = graph([node("a", "open", "b"), node("b", "open", "a")]);
+  assert.deepEqual(stacks(g), [["a", "b"]]);
+});
+test("goalGraph: the main checkout is not the bottom of a stack", () => {
+  const [g] = graph([node("main", "trunk", undefined, { is_main: true, dirty: 1 }), node("top", "open", "main")]);
+  assert.deepEqual(stacks(g), [["main"], ["top"]]);
+});
+test("goalGraph: counts every worktree by stage, merged included", () => {
+  const [g] = graph([node("a", "open", "main"), node("b", "open", "main"), node("c", "pushed"), node("d", "merged", "main")]);
+  assert.deepEqual(g.counts, { comments: 0, local: 0, pushed: 1, open: 2, closed: 0, merged: 1 });
+});
+test("goalGraph: only an open draft PR sets draft, and a stale PR does not count", () => {
+  const draft = { ...pr("OPEN"), isDraft: true };
+  const [g] = graph([node("a", "open", undefined, { pr: draft }), node("b", "closed", undefined, { pr: { ...draft, state: "CLOSED" } }),
+    node("c", "pushed", undefined, { pr: { ...draft, baseRefName: "a", stale: true } })]);
+  const by = new Map(g.stacks.flatMap((s) => s.nodes).map((n) => [n.worktree.id, n]));
+  assert.deepEqual(["a", "b", "c"].map((id) => by.get(id)!.draft), [true, false, false]);
+  assert.equal(by.get("c")!.pr, null);
+  assert.equal(by.get("c")!.stage, "pushed");
+  assert.equal(g.stacks.length, 3);
+});
+test("goalGraph: the ids pick the worktrees; an unknown id is skipped", () => {
+  const got = goalGraph(["a", "gone", "a"], [node("a", "pushed"), node("b", "pushed")]);
+  assert.deepEqual(got.map(stacks), [[["a"]]]);
 });
