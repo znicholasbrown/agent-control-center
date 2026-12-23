@@ -28,6 +28,7 @@ import { migrateStateDirs } from "../dashboard/server/state-dirs.ts";
 import { sessionNote } from "../dashboard/server/session-note.ts";
 import { shellWriteTargets } from "../dashboard/server/shell-writes.ts";
 import { readIndex, readSubagent, refreshIndex } from "../dashboard/server/transcript-index.ts";
+import { worktreeOf } from "../dashboard/server/worktree-of.ts";
 import { parseTranscript, withTerminalTurns } from "../dashboard/server/chat-transcript.ts";
 import { chatTerminal, takeOver } from "../dashboard/server/terminal.ts";
 import {
@@ -2359,4 +2360,135 @@ describe("subagent records", () => {
     assert.equal(got.result, "The child fake is done.");
     assert.ok(fs.existsSync(path.join(root, ".state", "session-index", "s-1.subagents", "agent-ach1.txt")));
   }));
+});
+
+describe("worktrees of written paths", () => {
+  // A center-like tree: code/r/main, code/r/a, code/r/a-2, and a symlink to code.
+  const tree = (root: string) => {
+    const code = path.join(root, "projects", "p", "code", "r");
+    for (const n of ["main", "a", "a-2"]) fs.mkdirSync(path.join(code, n, "src"), { recursive: true });
+    fs.symlinkSync(path.join(root, "projects", "p", "code"), path.join(root, "link"));
+    return [
+      { id: "p/r/main", path: path.join(code, "main"), is_main: true },
+      { id: "p/r/a", path: path.join(code, "a") },
+      { id: "p/r/a-2", path: path.join(code, "a-2") },
+    ];
+  };
+
+  it("maps an absolute path to the worktree that holds it", () => withStore((root) => {
+    const wts = tree(root);
+    fs.writeFileSync(path.join(wts[1].path, "src", "x.ts"), "");
+    assert.equal(worktreeOf(path.join(wts[1].path, "src", "x.ts"), wts), "p/r/a");
+    assert.equal(worktreeOf(wts[2].path, wts), "p/r/a-2");
+  }));
+
+  it("maps a path through a symlinked parent", () => withStore((root) => {
+    const wts = tree(root);
+    fs.writeFileSync(path.join(wts[2].path, "y.ts"), "");
+    assert.equal(worktreeOf(path.join(root, "link", "r", "a-2", "y.ts"), wts), "p/r/a-2");
+  }));
+
+  it("maps a deleted file by its nearest existing parent", () => withStore((root) => {
+    const wts = tree(root);
+    assert.equal(worktreeOf(path.join(wts[1].path, "gone", "deeper", "z.ts"), wts), "p/r/a");
+    assert.equal(worktreeOf(path.join(root, "link", "r", "a", "$W", "progress.md"), wts), "p/r/a");
+  }));
+
+  it("gives null in a main checkout and outside every worktree", () => withStore((root) => {
+    const wts = tree(root);
+    assert.equal(worktreeOf(path.join(wts[0].path, "src", "m.ts"), wts), null);
+    assert.equal(worktreeOf(path.join(root, "projects", "p", "notes", "n.md"), wts), null);
+    assert.equal(worktreeOf("/elsewhere/file.ts", wts), null);
+  }));
+
+  it("puts a session's written worktrees in the snapshot, and a goal's other ones in session_worktrees", async () => {
+    const root = tmpStore();
+    try {
+      const pdir = path.join(root, "projects", "p");
+      const code = path.join(pdir, "code", "r");
+      for (const n of ["main", "a", "b"]) fs.mkdirSync(path.join(code, n), { recursive: true });
+      fs.mkdirSync(path.join(pdir, "goals"), { recursive: true });
+      fs.writeFileSync(path.join(pdir, "PROJECT.md"), "---\nslug: p\n---\n");
+      fs.writeFileSync(path.join(pdir, "goals", "t.md"), "---\nstatus: active\nworktrees:\n  - code/r/a\n---\n");
+      const wt = (name: string) => ({ id: `p/r/${name}`, project: "p", repo: "r", name, path: path.join(code, name), is_main: name === "main", missing: false });
+      const wts = [wt("main"), wt("a"), wt("b")];
+      const write = (at: string, file: string) => JSON.stringify({ type: "assistant", timestamp: at, cwd: code, message: { role: "assistant",
+        content: [{ type: "tool_use", id: `toolu_${at.slice(17, 19)}`, name: "Write", input: { file_path: file, content: "x" } }] } });
+      const transcript = path.join(root, "proj", "s-1.jsonl");
+      fs.mkdirSync(path.dirname(transcript), { recursive: true });
+      fs.writeFileSync(transcript, [
+        write("2026-12-22T10:00:01.000Z", path.join(code, "a", "x.ts")),
+        write("2026-12-22T10:00:02.000Z", path.join(code, "main", "m.ts")),
+        write("2026-12-22T10:00:03.000Z", path.join(code, "b", "new", "y.ts")),
+        write("2026-12-22T10:00:04.000Z", path.join(code, "a", "x.ts")),
+        write("2026-12-22T10:00:05.000Z", path.join(code, "b", "z.ts")),
+      ].join("\n") + "\n");
+      fs.mkdirSync(path.join(root, ".state", "harness-sessions"), { recursive: true });
+      const at = new Date().toISOString();
+      fs.writeFileSync(path.join(root, ".state", "harness-sessions", "s-1.json"), JSON.stringify({
+        version: 1, session_id: "s-1", agent: "claude", mode: "interactive", goal: "p/t", state: "waiting", cwd: path.join(code, "a"),
+        started_at: at, last_activity: at, first_prompt: "Do it", turns: 1, transcript_path: transcript,
+      }));
+      storeChat(root, "s-1");
+      updateChat(root, "s-1", (m) => { m.events.push({ type: "attach", goal: "p/t", by: "user", at }); });
+      const c = new Center(root);
+      const rows = await c.sessions(wts, []);
+      const row = rows.find((r) => r.id === "s-1")!;
+      assert.deepEqual(row.writes, [
+        { worktree_id: "p/r/b", count: 2, last_at: "2026-12-22T10:00:05.000Z" },
+        { worktree_id: "p/r/a", count: 2, last_at: "2026-12-22T10:00:04.000Z" },
+      ]);
+      assert.equal(row.last_item_at, "2026-12-22T10:00:05.000Z");
+      const chats = c.chats(rows);
+      const chat = chats.find((x) => x.id === "s-1")!;
+      assert.deepEqual(chat.worktrees, ["p/r/b", "p/r/a"]);
+      assert.equal(chat.last_item_at, "2026-12-22T10:00:05.000Z");
+      const goals = c.goals([{ slug: "p", dir: pdir, status: "active", tracker: null }], wts, rows, chats);
+      const goal = goals.find((g) => g.id === "p/t")!;
+      assert.deepEqual(goal.worktree_ids, ["p/r/a"]);
+      assert.deepEqual(goal.session_worktrees, ["p/r/b"]);
+      // The scan does not read the index again when nothing changed.
+      const again = (await c.sessions(wts, [])).find((r) => r.id === "s-1")!;
+      assert.deepEqual(again.writes, row.writes);
+      // Detached: the session's worktrees leave session_worktrees, though its record still names the goal.
+      updateChat(root, "s-1", (m) => { m.events.push({ type: "detach", goal: "p/t", by: "user", at: new Date().toISOString() }); });
+      const rows2 = await c.sessions(wts, []);
+      const detached = c.goals([{ slug: "p", dir: pdir, status: "active", tracker: null }], wts, rows2, c.chats(rows2));
+      assert.deepEqual(detached.find((g) => g.id === "p/t")!.session_worktrees, []);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+test("a session whose index the pass did not read to the end takes last_item_at from its transcript's mtime", async () => {
+  const root = tmpStore();
+  try {
+    const transcript = path.join(root, "proj", "s-2.jsonl");
+    fs.mkdirSync(path.dirname(transcript), { recursive: true });
+    const line = (i: number) => JSON.stringify({ type: "user", timestamp: `2026-12-22T10:00:0${i}.000Z`, message: { role: "user", content: "x".repeat(200) } });
+    fs.writeFileSync(transcript, [1, 2, 3, 4].map(line).join("\n") + "\n");
+    const mt = new Date("2026-12-22T11:30:00.000Z");
+    fs.utimesSync(transcript, mt, mt);
+    fs.mkdirSync(path.join(root, ".state", "harness-sessions"), { recursive: true });
+    const at = new Date().toISOString();
+    fs.writeFileSync(path.join(root, ".state", "harness-sessions", "s-2.json"), JSON.stringify({
+      version: 1, session_id: "s-2", agent: "claude", mode: "interactive", goal: null, state: "working", cwd: root,
+      started_at: at, last_activity: at, turns: 1, transcript_path: transcript,
+    }));
+    const c = new Center(root);
+    c.indexBytesPerPass = 300; // about one line of the four
+    const row = (await c.sessions([], [])).find((r) => r.id === "s-2")!;
+    const idx = readIndex(root, "s-2")!;
+    assert.equal(idx.complete, false);
+    assert.equal(idx.last_item_at, "2026-12-22T10:00:01.000Z");
+    assert.equal(row.last_item_at, "2026-12-22T11:30:00.000Z");
+    // Read to the end: the index's own time again.
+    c.indexBytesPerPass = 1 << 20;
+    const done = (await c.sessions([], [])).find((r) => r.id === "s-2")!;
+    assert.equal(readIndex(root, "s-2")!.complete, true);
+    assert.equal(done.last_item_at, "2026-12-22T10:00:04.000Z");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

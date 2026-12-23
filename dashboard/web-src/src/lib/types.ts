@@ -30,6 +30,8 @@ export interface Goal {
   worktree_keys?: string[]
   /** The listed worktrees found on this machine, in the listed order (an orphan row: its own). */
   worktree_ids: string[]
+  /** Worktrees that the goal's sessions wrote to and that are not in worktree_ids, newest write first. Its sessions: those started for it and those it is attached to. */
+  session_worktrees: string[]
   updated?: string | null
   last_activity: string | null
   sessions: string[]
@@ -141,6 +143,14 @@ export interface HarnessSession {
   dispatch?: { id: string; running: boolean; failed: boolean; tokens: Tokens; agent?: string; isolated?: boolean; chat_id?: string | null } | null
   /** Set when a session's session runs in a terminal now (mode is then interactive). */
   terminal?: { pid: number }
+  /**
+   * When its log last got an item. While the server has not read the whole
+   * transcript, the newest change time of its transcript files when that is newer.
+   * Null when the agent keeps no transcript index (Codex) or none is built yet.
+   */
+  last_item_at: string | null
+  /** The worktrees it wrote files in (main checkouts not counted), newest write first. */
+  writes: { worktree_id: string; count: number; last_at: string }[]
 }
 
 /** Token counts of a dispatched session, summed over its turns. */
@@ -215,6 +225,10 @@ export interface Session {
   resume: string | null
   /** The harness session that runs in a terminal now: the page does not send until it ends or you take it over. */
   terminal: { session_id: string; agent: string; pid: number; resume: string | null } | null
+  /** The worktrees its harness sessions wrote to, newest write first. */
+  worktrees: string[]
+  /** The newest last_item_at of its harness sessions. */
+  last_item_at: string | null
 }
 
 /** An attach or detach, as stored in the session (server chat.ts). */

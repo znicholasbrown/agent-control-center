@@ -16,7 +16,8 @@ import path from "node:path";
 import type { Obj } from "./util.ts";
 import { readSummary } from "./summarizer.ts";
 import { readSessionRecord } from "./session-record.ts";
-import { refreshIndex } from "./transcript-index.ts";
+import { indexFile, readIndex, refreshIndex } from "./transcript-index.ts";
+import { type WorktreeRef, worktreeLookup } from "./worktree-of.ts";
 import { readRecord, resumeCommand } from "./terminal.ts";
 import { attachedGoals, displayTitle, listChats, recordTitle } from "./chat.ts";
 import { type DispatchView, dispatchIds, listDispatches, readMeta } from "./dispatch.ts";
@@ -104,6 +105,15 @@ export function goalTitle(text: string, slug: string): string {
 const dispatchState = (v: DispatchView): string => v.running ? "working" : v.failed ? "needs-you"
   : v.turns === 0 && v.meta.adopted_at && !v.meta.taken_at ? "ended" : "waiting";
 
+/** The worktree ids that the sessions wrote to (their `writes`), newest write first. */
+function writtenWorktrees(sessions: Obj[]): string[] {
+  const at = new Map<string, string>();
+  for (const s of sessions) {
+    for (const w of s.writes ?? []) if ((at.get(w.worktree_id) ?? "") < w.last_at) at.set(w.worktree_id, w.last_at);
+  }
+  return [...at].sort((a, b) => cmpStr(b[1], a[1])).map(([id]) => id);
+}
+
 export class Center {
   root: string;
   net = new NetState();
@@ -111,6 +121,12 @@ export class Center {
   private memo = new Map<string, Promise<any>>();
   private squash = new Map<string, Promise<boolean | null>>(); // never stale: keyed by both shas
   private indexed = new Map<string, string>(); // harness id -> names, sizes and times of its transcripts when last read to the end
+  // harness id -> its writes by worktree, for one state of its index file and one list of worktrees
+  private writesOf = new Map<string, { key: string; writes: Obj[]; last_item_at: string | null }>();
+  // The path lookup of one list of worktrees; kept across scans so that each written path is resolved once.
+  private lookupOf: { key: string; fn: (p: string) => WorktreeRef | null } | null = null;
+  /** Transcript bytes one scan pass may read for the session indexes; tests set a small value. */
+  indexBytesPerPass = INDEX_BYTES_PER_PASS;
 
   constructor(root: string) {
     this.root = realpath(root);
@@ -649,7 +665,7 @@ export class Center {
     // An archived chat asks for nothing: its sessions do not count as waiting or lost.
     const archived = new Set(chats.filter((c) => c.archived).map((c) => c.id));
     for (const s of sessions) s.archived = archived.has(s.chat_id);
-    const goals = this.goals(projects, worktrees, sessions);
+    const goals = this.goals(projects, worktrees, sessions, chats);
     this.attachGoals(worktrees, goals);
 
     const projectReports = this.projectReports(projects, worktrees, goals);
@@ -904,8 +920,10 @@ export class Center {
    * Refreshes the transcript index of each Claude session whose files changed
    * since they were last read to the end. Newest transcripts go first, so live
    * sessions are current at once; the rest go on in later passes.
+   * Returns, for each session whose index is not current, the newest mtime
+   * of its transcript files in ms.
    */
-  private refreshIndexes(sessions: { id: string; transcript: string | null }[]): void {
+  private refreshIndexes(sessions: { id: string; transcript: string | null }[]): Map<string, number> {
     const todo: { id: string; files: string[]; sig: string; newest: number }[] = [];
     for (const { id, transcript } of sessions) {
       if (!transcript?.endsWith(".jsonl")) continue;
@@ -920,7 +938,7 @@ export class Center {
       if (this.indexed.get(id) !== sig) todo.push({ id, files, sig, newest });
     }
     todo.sort((a, b) => b.newest - a.newest);
-    const budget = { left: INDEX_BYTES_PER_PASS };
+    const budget = { left: this.indexBytesPerPass };
     for (const t of todo) {
       if (budget.left <= 0) break;
       try {
@@ -929,12 +947,49 @@ export class Center {
         // unreadable now: the next pass tries again
       }
     }
+    return new Map(todo.filter((t) => this.indexed.get(t.id) !== t.sig).map((t) => [t.id, t.newest]));
+  }
+
+  /**
+   * The writes of a session's index by worktree, newest write first, and the
+   * time of its last log item. `behind`: the newest mtime of its transcript
+   * files when the index has not read them to the end; then that time is the
+   * last item's when it is newer, so a session that is still being read does
+   * not look stuck.
+   */
+  private indexFacts(id: string, lookup: (p: string) => WorktreeRef | null, wtKey: string, behind: number | undefined):
+    { writes: Obj[]; last_item_at: string | null } {
+    const st = fs.statSync(indexFile(this.root, id), { throwIfNoEntry: false });
+    const key = st ? `${st.size}:${st.mtimeMs}\n${wtKey}` : "";
+    let hit = this.writesOf.get(id);
+    if (!hit || hit.key !== key) {
+      const idx = st ? readIndex(this.root, id) : null;
+      const by = new Map<string, { worktree_id: string; count: number; last_at: string }>();
+      for (const [p, w] of Object.entries(idx?.writes ?? {})) {
+        const wt = lookup(p);
+        if (!wt || truthy(wt.is_main)) continue;
+        const sum = by.get(wt.id);
+        if (!sum) by.set(wt.id, { worktree_id: wt.id, count: w.count, last_at: w.last_at });
+        else {
+          sum.count += w.count;
+          if (w.last_at > sum.last_at) sum.last_at = w.last_at;
+        }
+      }
+      const writes = [...by.values()].sort((a, b) => cmpStr(b.last_at, a.last_at));
+      hit = { key, writes, last_item_at: idx?.last_item_at ?? null };
+      if (st) this.writesOf.set(id, hit);
+    }
+    let last = hit.last_item_at;
+    if (behind && behind > (last ? Date.parse(last) : 0)) last = new Date(behind).toISOString();
+    return { writes: hit.writes, last_item_at: last };
   }
 
   async sessions(worktrees: Obj[], _projects: Obj[]): Promise<Obj[]> {
     const sdir = harnessSessionsDir(this.root);
-    const wtPaths: [string, Obj][] = worktrees.filter((w) => !w.missing).map((w) => [realpath(w.path), w]);
-    wtPaths.sort((a, b) => b[0].length - a[0].length);
+    const present = worktrees.filter((w) => !w.missing) as (Obj & WorktreeRef)[];
+    const wtKey = present.map((w) => `${w.id}\t${w.path}`).sort().join("\n");
+    if (this.lookupOf?.key !== wtKey) this.lookupOf = { key: wtKey, fn: worktreeLookup(present) };
+    const lookup = this.lookupOf.fn;
     const cutoff = now() - SESSION_KEEP_DAYS * DAY;
     const projRe = new RegExp("^" + escapeRe(path.join(this.root, "projects")) + "/([^/]+)");
     // Dispatched chats: their folders are the truth for state; a session record may lag or be missing.
@@ -948,10 +1003,8 @@ export class Center {
     const dispatchField = (v: DispatchView) => ({ id: v.id, running: v.running, failed: v.failed, tokens: v.tokens,
       agent: v.meta.agent, isolated: v.meta.isolated === true, chat_id: v.meta.chat_id ?? null });
     const where = (cwdRaw: string) => {
-      const cwd = realpath(cwdRaw);
-      const hit = wtPaths.find(([p]) => cwd === p || cwd.startsWith(p + path.sep));
-      const m = projRe.exec(cwd);
-      return { wt: hit ? hit[1] : null, project: m ? m[1] : null };
+      const m = projRe.exec(realpath(cwdRaw));
+      return { wt: lookup(cwdRaw), project: m ? m[1] : null };
     };
     const files = isDir(sdir) ? listDir(sdir).filter((n) => n.endsWith(".json")).map((n) => path.join(sdir, n)) : [];
     const toIndex: { id: string; transcript: string | null }[] = [];
@@ -1009,7 +1062,7 @@ export class Center {
         ...(terminal ? { terminal: { pid: s.pid } } : {}),
       };
     }));
-    this.refreshIndexes(toIndex);
+    const behind = this.refreshIndexes(toIndex);
     const out = rows.filter((r): r is Obj => r !== null);
     // A dispatch no record names (yet): show it from its folder alone.
     const named = new Set(out.map((r) => r.id));
@@ -1031,6 +1084,8 @@ export class Center {
         resume: null, dispatch: dispatchField(v),
       });
     }
+    // writes and last_item_at: from the session's transcript index (Claude sessions only; others have none)
+    for (const r of out) Object.assign(r, this.indexFacts(String(r.id), lookup, wtKey, behind.get(r.id)));
     const order: Record<string, number> = { "needs-you": 0, waiting: 1, working: 2, idle: 3, lost: 4, ended: 5 };
     const key = (s: Obj) => [order[s.state] ?? 9, -(parseTime(s.last_activity) ?? now())];
     out.sort((a, b) => cmpTuple(key(a), key(b)));
@@ -1045,6 +1100,8 @@ export class Center {
    * resume: the command that continues the newest session in a terminal.
    * archived: the user archived the chat, with no new turn since.
    * snoozed_until: see queue-state.ts. origin: "app" when a dispatch of this center ran the chat.
+   * worktrees: the worktrees its sessions wrote to, newest write first.
+   * last_item_at: the newest log item of its sessions.
    * Stored chats are not cut off by age, as session rows are.
    */
   chats(sessions: Obj[] = []): Obj[] {
@@ -1065,6 +1122,11 @@ export class Center {
       return v.stale ? "lost" : dispatchState(v);
     };
     const URGENT = ["working", "lost", "needs-you", "waiting", "idle", "ended"];
+    const written = (rows: Obj[]) => {
+      const worktrees = writtenWorktrees(rows);
+      const lasts = rows.map((r) => r.last_item_at).filter(Boolean).sort();
+      return { worktrees, last_item_at: lasts.length ? lasts[lasts.length - 1] : null };
+    };
     const stored = listChats(this.root).map((m) => {
       const views = byChat.get(m.chat_id) ?? [];
       const rows = rowsOf.get(m.chat_id) ?? [];
@@ -1086,7 +1148,7 @@ export class Center {
         turns: views.reduce((n, v) => n + v.turns, 0), auto_title_turns: m.auto_title_turns ?? null,
         archived: archivedNow(parseTime(m.archived_at), hadTurn),
         snoozed_until: snoozedUntil(m, hadTurn, now()),
-        origin: views.length ? "app" : "terminal", resume, terminal };
+        origin: views.length ? "app" : "terminal", resume, terminal, ...written(rows) };
     });
     const known = new Set(stored.map((c) => c.id));
     const derived = [...rowsOf].filter(([id]) => !known.has(id)).map(([id, rows]) => {
@@ -1095,13 +1157,18 @@ export class Center {
         created_at: r.started_at ?? r.last_activity, last_at: r.last_activity ?? r.started_at, state: r.state,
         goals: r.goal && r.project === r.goal.split("/")[0] ? [r.goal] : [], agents: [r.agent],
         auto_title: null, title_source: "auto", turns: 0, auto_title_turns: null,
-        archived: false, snoozed_until: null, origin: "terminal", resume: r.resume, terminal: terminalOf(rows) };
+        archived: false, snoozed_until: null, origin: "terminal", resume: r.resume, terminal: terminalOf(rows), ...written(rows) };
     });
     return [...stored, ...derived].sort((a, b) => cmpStr(b.last_at ?? "", a.last_at ?? ""));
   }
 
   // ---- goals -------------------------------------------------------------------
-  goals(projects: Obj[], worktrees: Obj[], sessions: Obj[]): Obj[] {
+  /** chats: from chats(); their attached goals pick which sessions' writes go in session_worktrees. */
+  goals(projects: Obj[], worktrees: Obj[], sessions: Obj[], chats: Obj[] = []): Obj[] {
+    // A goal's sessions for its session_worktrees: those of the chats it is attached to now. A session
+    // started for a goal has an attach event from its start; a record's own goal stays after a detach.
+    const goalChats = new Map<string, Set<string>>();
+    for (const c of chats) for (const g of c.goals ?? []) goalChats.set(g, (goalChats.get(g) ?? new Set()).add(c.id));
     const byPath = new Map<string, Obj>();
     for (const w of worktrees) byPath.set(realpath(w.path), w);
     const byBranch = new Map<string, Obj>();
@@ -1157,6 +1224,8 @@ export class Center {
           worktree_keys: wtKeys, worktree_ids: wts.map((w) => w.id),
           updated: get(fm, "updated"), last_activity: iso(last),
           sessions: ss.map((s) => s.id),
+          session_worktrees: writtenWorktrees(sessions.filter((s) => goalChats.get(tid)?.has(s.chat_id)))
+            .filter((id) => !ids.has(id)),
           goal_path: f, goal_rel: `projects/${pr.slug}/goals/${path.basename(f)}`,
         };
         [t.bucket, t.reasons] = this.classify(t, pr, wts, missing, ss);
@@ -1173,7 +1242,7 @@ export class Center {
         id: `${w.project}/~${w.repo}/${w.name}`, project: w.project, goal: null,
         kind: "orphan-worktree", title: `${w.repo}/${w.name}`,
         status: "none", status_raw: "", bucket: "dangling", reasons,
-        repo: w.repo, branch: get(w, "branch"), worktree_ids: [w.id],
+        repo: w.repo, branch: get(w, "branch"), worktree_ids: [w.id], session_worktrees: [],
         last_activity: get(w, "last_activity"), sessions: [],
       });
     }

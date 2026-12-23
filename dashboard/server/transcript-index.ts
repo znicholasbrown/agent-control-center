@@ -63,7 +63,7 @@ const LIVE = new Set(["working", "waiting", "needs-you", "idle"]);
 const CHUNK = 1 << 20;
 
 const indexDir = (root: string) => path.join(root, ".state", "session-index");
-const indexFile = (root: string, id: string) => path.join(indexDir(root), `${id}.json`);
+export const indexFile = (root: string, id: string) => path.join(indexDir(root), `${id}.json`);
 const resultDir = (root: string, id: string) => path.join(indexDir(root), `${id}.subagents`);
 // The hook adapters accept only these ids, so an id never names another folder.
 const safeId = (id: string) => /^[A-Za-z0-9-]+$/.test(id);
