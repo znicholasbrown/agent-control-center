@@ -72,6 +72,12 @@ export function stuckMinutes(s: { state: string; last_item_at: string | null }, 
   return ms >= STUCK_MS ? Math.floor(ms / 60_000) : null
 }
 
+/** A session card's stuck minutes: the longest among its sessions that work now; null when none is stuck. */
+export function cardStuckMinutes(s: Pick<Session, "state" | "working_item_at">, nowMs: number): number | null {
+  const all = Object.values(s.working_item_at ?? {}).flatMap((at) => stuckMinutes({ state: s.state, last_item_at: at }, nowMs) ?? [])
+  return all.length ? Math.max(...all) : null
+}
+
 /** The window of a double press. */
 export const DOUBLE_PRESS_MS = 400
 
