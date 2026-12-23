@@ -70,3 +70,8 @@ export function startingTabs(chats: Pick<Session, "id" | "state" | "last_at" | "
     .slice(0, STARTING_TABS)
     .map((c) => c.id)
 }
+
+/** The project filter as stored (lib/session-tabs.ts focusProject): a project that is not listed reads as null, All projects. */
+export function storedProject(raw: string | null, projects: string[]): string | null {
+  return raw && projects.includes(raw) ? raw : null
+}

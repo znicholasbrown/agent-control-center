@@ -1,14 +1,15 @@
 <script setup lang="ts">
 // The open sessions as flat tabs above the session (boards S4, T7, T9). Each tab: the
-// project color as a 3px top edge, the state glyph, and the title (bold when
-// active, unread, or needing you); the active tab is white with a dark line at
-// the bottom. The tooltip has the title, the goal, and the hotkey (Option+1 to
-// 9). Close (the X; on other tabs it shows on hover, or a middle click) hides
+// project color as a 3px top edge, the project icon, the title (bold when
+// active, unread, or needing you), and the state glyph; the active tab is white
+// with a dark line at the bottom. The tooltip has the title, the project name,
+// the goal, and the hotkey (Option+1 to 9). Close (the X; on other tabs it shows on hover, or a middle click) hides
 // the tab. Drag a tab to reorder; double click it to rename in place. Right
 // click (or the context menu key) opens the session's menu (SessionMenu) under the
 // tab. Too many tabs scroll sideways with no scrollbar, with a shadow on each
 // side that has more tabs. + opens the New session screen. The list and its
-// order are this browser's (lib/session-tabs.ts).
+// order are this browser's (lib/session-tabs.ts). The project switcher at the
+// left filters the New session screen only; it never hides a tab.
 import { computed, nextTick, reactive, ref, watch } from "vue"
 import { RouterLink } from "vue-router"
 import { useResizeObserver } from "@vueuse/core"
@@ -17,6 +18,8 @@ import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Kbd } from "@/components/ui/kbd"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import ProjectIcon from "./ProjectIcon.vue"
+import ProjectSwitcher from "./ProjectSwitcher.vue"
 import SessionMenu from "./SessionMenu.vue"
 import StateGlyph from "./StateGlyph.vue"
 import { sessionWrite, closeTab, focusRename, openTabs, renamingTab, reorderTab } from "@/lib/session-tabs"
@@ -30,16 +33,17 @@ import { sessionTo, newSessionTo, pageSessionId, ui } from "@/lib/ui"
 
 const NEW_TITLE = "New session"
 const byId = computed(() => new Map(sessions.value.map((c) => [c.id, c])))
-const colorOf = (slug: string) => colorVar(projectColor(projects.value.find((p) => p.slug === slug) ?? { slug, color: null }))
+const projectOf = (slug: string) => projects.value.find((p) => p.slug === slug) ?? { slug, name: slug, icon: null, color: null }
 const tabs = computed(() => openTabs.value.map((id, i) => {
   const c = byId.value.get(id)
   const glyph = c ? glyphOf(c) : "idle"
   const active = id === pageSessionId.value
+  const project = c?.project ? projectOf(c.project) : null
   return {
-    id, chat: c, glyph, active,
+    id, chat: c, glyph, active, project,
     title: c?.title ?? NEW_TITLE,
     goal: c?.goals[0]?.split("/")[1] ?? null,
-    color: c?.project ? colorOf(c.project) : "transparent",
+    color: project ? colorVar(projectColor(project)) : "transparent",
     hotkey: i < STARTING_TABS ? String(i + 1) : null,
     strong: active || glyph === "unread" || glyph === "needs-you",
   }
@@ -133,6 +137,7 @@ function onMiddle(e: MouseEvent, id: string) {
 
 <template>
   <nav ref="bar" aria-label="Open sessions" class="relative flex h-10 shrink-0 items-stretch border-b bg-muted/50">
+    <ProjectSwitcher />
     <div class="relative min-w-0 flex-1">
       <div ref="scroller" class="flex h-full overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" @scroll.passive="measure" @wheel="onWheel">
         <div v-for="t in tabs" :id="`tab-${t.id}`" :key="t.id" :draggable="renamingTab !== t.id"
@@ -151,14 +156,20 @@ function onMiddle(e: MouseEvent, id: string) {
                 class="flex h-full min-w-0 flex-1 items-center gap-2 pr-1 pl-3 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                 :class="t.strong && 'font-semibold'"
                 @dblclick.prevent="startRename(t.id)" @mousedown.middle.prevent @auxclick="onMiddle($event, t.id)">
-                <StateGlyph :glyph="t.glyph" :focusable="false" />
+                <ProjectIcon v-if="t.project" :project="t.project" />
                 <span class="truncate">{{ t.title }}</span>
+                <StateGlyph :glyph="t.glyph" :focusable="false" class="ml-auto" />
               </RouterLink>
             </TooltipTrigger>
-            <TooltipContent data-passive class="flex items-center gap-2">
-              <span>{{ t.title }}</span>
-              <span v-if="t.goal" class="font-mono opacity-70">{{ t.goal }}</span>
-              <span v-if="t.hotkey" class="flex gap-0.5"><Kbd>⌥</Kbd><Kbd>{{ t.hotkey }}</Kbd></span>
+            <TooltipContent data-passive class="flex-col items-start gap-1">
+              <span class="flex items-center gap-2">
+                <span>{{ t.title }}</span>
+                <span v-if="t.hotkey" class="flex gap-0.5"><Kbd>⌥</Kbd><Kbd>{{ t.hotkey }}</Kbd></span>
+              </span>
+              <span v-if="t.project || t.goal" class="flex items-center gap-2 opacity-70">
+                <span v-if="t.project">{{ t.project.name }}</span>
+                <span v-if="t.goal" class="font-mono">{{ t.goal }}</span>
+              </span>
             </TooltipContent>
           </Tooltip>
           <Tooltip v-if="renamingTab !== t.id">
