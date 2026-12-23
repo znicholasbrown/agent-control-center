@@ -62,6 +62,16 @@ export function keepCurrent(pile: Session[], currentId: string | null): number {
   return Math.max(0, pile.findIndex((s) => s.id === currentId))
 }
 
+/** A working session with no new log item for this long is stuck (spec 10.3). */
+export const STUCK_MS = 600_000
+
+/** Whole minutes since the last log item of a stuck working session; null when it is not stuck. */
+export function stuckMinutes(s: { state: string; last_item_at: string | null }, nowMs: number): number | null {
+  if (s.state !== "working" || !s.last_item_at) return null
+  const ms = nowMs - Date.parse(s.last_item_at)
+  return ms >= STUCK_MS ? Math.floor(ms / 60_000) : null
+}
+
 /** The window of a double press. */
 export const DOUBLE_PRESS_MS = 400
 

@@ -12,14 +12,15 @@ import ChatThread from "./ChatThread.vue"
 import IconTip from "./IconTip.vue"
 import ProjectIcon from "./ProjectIcon.vue"
 import StateGlyph from "./StateGlyph.vue"
+import WorktreeShapes from "./WorktreeShapes.vue"
 import { findSession, logLoader, recordItems, splitAttachments } from "@/lib/chat"
 import { stopTurn } from "@/lib/dispatch"
 import { glyphOf } from "@/lib/last-seen"
 import { openFile } from "@/lib/open-files"
-import { newestSummary } from "@/lib/queue"
+import { newestSummary, stuckMinutes } from "@/lib/queue"
 import { draftRevs, held, type ReplyPayload } from "@/lib/queue-actions"
 import { fetchSession } from "@/lib/session-api"
-import { goalById, harnessSessions, projectName, projects } from "@/lib/store"
+import { goalById, harnessSessions, now, projectName, projects } from "@/lib/store"
 import { router, sessionTo } from "@/lib/ui"
 import type { Session, SessionLogs } from "@/lib/types"
 
@@ -55,6 +56,8 @@ const project = computed(() => {
   return slug ? projects.value.find((p) => p.slug === slug) ?? { slug, name: slug, icon: null, color: null } : null
 })
 const goal = computed(() => props.session.goals[0] ?? null)
+// The store's clock ticks every 30 s, so the alert comes on without a new snapshot.
+const stuck = computed(() => stuckMinutes(props.session, now.value))
 const goalTitle = computed(() => (goal.value ? goalById.value.get(goal.value)?.title || goal.value.split("/").slice(1).join("/") : null))
 
 const logs = computed(() => (log.value?.sessions ?? []).map((x) => {
@@ -121,10 +124,10 @@ defineExpose({ focusReply: () => root.value?.querySelector("textarea")?.focus() 
       </Button>
     </header>
     <div class="shrink-0 border-b px-5 py-3">
-      <!-- The right side of this row is kept for the worktree shapes. -->
-      <div class="flex items-center gap-2.5 pr-28">
+      <div class="flex items-center gap-2.5">
         <StateGlyph :glyph="glyphOf(session)" />
         <h2 class="min-w-0 truncate text-[19px] font-semibold tracking-tight">{{ session.title }}</h2>
+        <WorktreeShapes class="ml-auto" :ids="session.worktrees ?? []" :max="8" />
       </div>
       <p v-if="summary" class="mt-0.5 truncate pl-6 text-sm text-muted-foreground">{{ summary }}</p>
     </div>
@@ -133,7 +136,8 @@ defineExpose({ focusReply: () => root.value?.querySelector("textarea")?.focus() 
         <p v-if="loadError && !log" class="text-sm text-destructive" role="alert">Could not load this session: {{ loadError }}</p>
         <p v-else-if="!log" class="text-sm text-muted-foreground">Loading…</p>
         <ChatThread v-else fold-earlier :chat-id="session.id" :project="log.chat.project ?? ''" :sessions="logs" :events="log.chat.events" show="all"
-          :running-ids="runningIds" @changed="reload" @error="(m) => (error = m)" @open-file="onOpenFile" />
+          
+          :running-ids="runningIds" :stuck-minutes="stuck" @changed="reload" @error="(m) => (error = m)" @open-file="onOpenFile" />
         <div v-if="sending !== null" class="flex items-end justify-end gap-2">
           <IconTip :icon="LoaderCircle" label="Sending" icon-class="size-4 animate-spin" class="text-muted-foreground" />
           <p class="max-w-[85%] rounded-2xl rounded-br-md bg-muted px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">{{ sendingText }}</p>

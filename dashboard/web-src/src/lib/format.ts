@@ -129,6 +129,20 @@ export function trackModel(w: Worktree, repo?: Repo): TrackModel {
   return { steps, reached: n, label, full }
 }
 
+/**
+ * A worktree's stage in words, for the session card's worktree popover:
+ * "Has changes" when it has uncommitted files, else the track's words
+ * (trackModel), else the server's label (the reference checkout), with the
+ * commits not pushed when the track's words leave them out.
+ */
+export function stageWords(w: Worktree, repo?: Repo): string {
+  if (w.dirty || w.untracked) return "Has changes"
+  const label = trackModel(w, repo).label || w.merge?.label || "Unknown"
+  const lo = localOnly(w)
+  // A merged branch with commits not pushed counts as local changes (spec 8.2): say so.
+  return lo && !label.includes("not pushed") && w.merge?.state !== "local" ? `${label}, ${plural(lo, "commit")} not pushed` : label
+}
+
 // The one reason a worktree cannot be removed, in two words.
 export function removeBlocker(w: Worktree): string {
   if (w.dirty || w.untracked) return "Has changes"

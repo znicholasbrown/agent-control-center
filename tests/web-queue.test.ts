@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { doublePress, keepCurrent, newestSummary, pileOf, snoozeTime } from "../dashboard/web-src/src/lib/queue.ts";
+import { doublePress, keepCurrent, newestSummary, pileOf, snoozeTime, stuckMinutes } from "../dashboard/web-src/src/lib/queue.ts";
 import type { HarnessSession, Session } from "../dashboard/web-src/src/lib/types.ts";
 
 const s = (o: Partial<Session>): Session => ({ id: "x", project: "p", title: "t", created_at: "2026-12-20T00:00:00Z",
@@ -66,4 +66,13 @@ test("Queue replaces Home in the views", () => {
   const views: string[] = JSON.parse(/export const VIEWS: View\[\] = (\[[^\]]*\])/.exec(src)![1]);
   assert.ok(!views.includes("home"));
   assert.ok(views.includes("queue"));
+});
+
+test("stuckMinutes: a working session with no new log item for 10 min or more", () => {
+  const at = (min: number) => new Date(NOW - min * 60_000).toISOString();
+  assert.equal(stuckMinutes({ state: "working", last_item_at: at(11) }, NOW), 11);
+  assert.equal(stuckMinutes({ state: "working", last_item_at: at(10) }, NOW), 10);
+  assert.equal(stuckMinutes({ state: "working", last_item_at: at(9) }, NOW), null);
+  for (const state of ["waiting", "ended", "lost"]) assert.equal(stuckMinutes({ state, last_item_at: at(60) }, NOW), null);
+  assert.equal(stuckMinutes({ state: "working", last_item_at: null }, NOW), null);
 });

@@ -13,7 +13,7 @@
 // Links in agent text: a web link opens in a new tab; a file link (lib/markdown.ts
 // fileLinks) asks the server which project file it names, then opens it (open-file).
 import { computed, ref, watch } from "vue"
-import { ChevronDown, ChevronRight, CircleX, FileText, Link2, SendHorizontal, Square, Terminal, Unlink } from "@lucide/vue"
+import { ChevronDown, ChevronRight, CircleAlert, CircleX, FileText, Link2, SendHorizontal, Square, Terminal, Unlink } from "@lucide/vue"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import IconTip from "./IconTip.vue"
 import HarnessMark from "./HarnessMark.vue"
@@ -39,6 +39,8 @@ const props = defineProps<{
   runningIds: string[]
   /** Fold each turn before the newest one to one line (the Queue card). */
   foldEarlier?: boolean
+  /** Minutes with no new log item while the session works (lib/queue.ts stuckMinutes): the working line turns red. */
+  stuckMinutes?: number | null
 }>()
 const emit = defineEmits<{ changed: []; error: [message: string]; "open-file": [path: string] }>()
 const clock = useSecondClock()
@@ -242,15 +244,18 @@ const running = computed(() => props.sessions
     </ol>
     <ImageViewer v-if="viewed" v-model:open="viewerOpen" :src="viewed.src" :name="viewed.name" />
     <!-- A working line for each session that runs a turn. -->
-    <div v-for="r in running" :key="r.id" class="flex items-center gap-3 rounded-lg border border-state-active-foreground/30 px-3.5 py-2.5 text-sm">
-      <WorkingRing class="size-4" />
+    <!-- Stuck (no new log item for 10 min or more): the line turns red with the alert icon. -->
+    <div v-for="r in running" :key="r.id" class="flex items-center gap-3 rounded-lg border px-3.5 py-2.5 text-sm"
+      :class="stuckMinutes != null ? 'border-destructive/40' : 'border-state-active-foreground/30'">
+      <IconTip v-if="stuckMinutes != null" :icon="CircleAlert" :label="`No update for ${stuckMinutes} min`" icon-class="size-4" class="text-destructive" />
+      <WorkingRing v-else class="size-4" />
       <!-- The live region holds only the labels: the timer changes every second. -->
       <span aria-live="polite" class="flex items-center gap-3">
         <span class="sr-only">{{ agentLabel(r.harness) }}: Working</span>
-        <span class="font-medium text-state-active-foreground" aria-hidden="true">Working</span>
+        <span class="font-medium" :class="stuckMinutes != null ? 'text-destructive' : 'text-state-active-foreground'" aria-hidden="true">Working</span>
       </span>
       <HarnessMark :agent="r.harness" icon-class="size-3.5" />
-      <span v-if="r.since" class="tabular-nums text-muted-foreground" aria-hidden="true">{{ elapsed(r.since, clock) }}</span>
+      <span v-if="r.since" class="tabular-nums" :class="stuckMinutes != null ? 'text-destructive' : 'text-muted-foreground'" aria-hidden="true">{{ elapsed(r.since, clock) }}</span>
     </div>
   </div>
 </template>
