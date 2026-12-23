@@ -12,7 +12,7 @@ opencode, Codex, and Gemini CLI.
 | Without a control center | With a control center |
 |---|---|
 | 🧠 Each session starts from zero. You explain the task again. | Each goal has a **goal file** with its state, decisions, and next steps. The next session reads it first. |
-| 💥 Two agents edit the same checkout and break each other's work. | Each goal gets its own **Git worktree**. A guard blocks writes to other projects. |
+| 💥 Two agents edit the same checkout and break each other's work. | Each goal gets its own **Git worktree**. A guard keeps the reference checkout read-only. |
 | 💻 Context stays on one laptop or inside one agent CLI. | Goal files and notes are **Markdown in Git**. They sync to every machine, and every agent CLI can read them. |
 | 📜 Each tool has its own rules, and the rules drift apart. | One **`AGENTS.md`** and one set of guidelines apply to every session. |
 
@@ -104,8 +104,10 @@ automatically yet.
 
 ### Where agents can write
 
-Each project keeps its code in its own folder. An agent can write only
-inside the project where its session runs.
+Each project keeps its code in its own folder. An agent can read and
+write in any goal worktree, in any project. The `main` checkout of each
+repo is read-only. Agents cannot read or write in another control center
+on the machine. The agents coordinate merges between worktrees themselves.
 
 ```text
 projects/
@@ -119,7 +121,10 @@ projects/
 │           ├── fix-retry-logic/  ✏️  worktree for session A
 │           └── add-csv-export/   ✏️  worktree for session B
 └── docs-site/
-    └── code/                     🚫 blocked: another project
+    └── code/
+        └── site/
+            ├── main/             🔒 read-only reference checkout
+            └── new-nav/          ✏️  open to sessions A and B too
 ```
 
 ### Trackers (optional)
