@@ -15,7 +15,8 @@ import type { HarnessSession } from "./types"
 
 export type ReplyPayload = { agent: string; model?: string; message: string } & Attachments
 
-const asking = computed(() => {
+/** The app sessions whose newest summary asks you a question. */
+export const asking = computed(() => {
   const rows = new Map<string, HarnessSession[]>()
   for (const r of harnessSessions.value) rows.set(r.chat_id, [...(rows.get(r.chat_id) ?? []), r])
   return new Set([...rows].filter(([, r]) => newestSummary(r)?.asks).map(([id]) => id))
@@ -51,7 +52,7 @@ function setHeld(id: string, text: string | null) {
   held.value = next
 }
 
-/** Puts a reply back in the session's box, before anything typed since, and puts its card on top. */
+/** Puts a reply back in the session's box, before anything typed since. */
 function putBack(id: string, b: ReplyPayload) {
   const now = readDraft(id) as { text?: string; attachments?: { n: number }[] } | null
   const attachments = [
@@ -69,8 +70,17 @@ function putBack(id: string, b: ReplyPayload) {
     model: b.model ?? "",
   })
   draftRevs.value = { ...draftRevs.value, [id]: (draftRevs.value[id] ?? 0) + 1 }
+}
+
+/**
+ * Shows a card that came back on top. `show` is the stack's own way (the goal
+ * page's overlay); when it has none or declines, the Queue page shows the card.
+ */
+function toTop(id: string, show: ((id: string) => boolean) | undefined, go: boolean) {
+  if (show?.(id)) return
   front.value = id
   currentId.value = id
+  if (go && ui.view !== "queue") void router.push(viewTo("queue"))
 }
 
 /** The newest hold of each session: its number, and how to take its toast away. */
@@ -79,9 +89,10 @@ let holds = 0
 
 /**
  * Holds a reply for HOLD_MS, then sends it. Undo during the hold cancels the
- * send; until UNDO_MS after the send, undo stops the turn. Both put the text back.
+ * send; until UNDO_MS after the send, undo stops the turn. Both put the text
+ * back and show the card on top: in `showCard`, else on the Queue page (toTop).
  */
-export function holdReply(id: string, title: string, b: ReplyPayload) {
+export function holdReply(id: string, title: string, b: ReplyPayload, showCard?: (id: string) => boolean) {
   // A new reply ends the undo of the one before it: that turn is over.
   newest.get(id)?.close()
   const hold = ++holds
@@ -129,7 +140,7 @@ export function holdReply(id: string, title: string, b: ReplyPayload) {
     }
     setHeld(id, null)
     putBack(id, b)
-    if (ui.view !== "queue") void router.push(viewTo("queue"))
+    toTop(id, showCard, true)
   }
 
   const timer = window.setTimeout(() => {
@@ -148,6 +159,7 @@ export function holdReply(id: string, title: string, b: ReplyPayload) {
         setHeld(id, null)
         // Also after an undo during the send: that undo stops here, so the text comes back only from this.
         putBack(id, b)
+        toTop(id, showCard, false)
         return false
       },
     )

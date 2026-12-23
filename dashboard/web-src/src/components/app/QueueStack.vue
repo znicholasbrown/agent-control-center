@@ -22,7 +22,7 @@ import { ago } from "@/lib/format"
 import { overlayOpen } from "@/lib/keyboard"
 import { glyphOf } from "@/lib/last-seen"
 import { DOUBLE_PRESS_MS, doublePress, keepCurrent, snoozeTime, type SnoozeRule } from "@/lib/queue"
-import { currentId, front, held, holdReply, remember, undoLast, type ReplyPayload } from "@/lib/queue-actions"
+import { currentId as queueCurrent, front as queueFront, held, holdReply, remember, undoLast, type ReplyPayload } from "@/lib/queue-actions"
 import { newSession, snoozeSessions, type Attachments } from "@/lib/session-api"
 import { archive, sessionWrite, unarchive } from "@/lib/session-tabs"
 import { ApiError, fetchState, getJSON, post, projects } from "@/lib/store"
@@ -38,9 +38,16 @@ const props = defineProps<{
   active: boolean
   /** The @close listener. Only with one does the stack show Close and take Esc. */
   onClose?: () => void
+  /** Keeps its own current card, so the Queue page's current card stays as it was (the goal page's overlay). */
+  own?: boolean
+  /** Shows a card whose sent reply was undone; false, or none given, lets the Queue page show it. */
+  showReturned?: (id: string) => boolean
 }>()
-/** An archive, a snooze, or a sent reply moved this card off. */
-const emit = defineEmits<{ addressed: [id: string] }>()
+/** An archive, a snooze, or a sent reply moved this card off; `left` is the number of cards still in the stack. */
+const emit = defineEmits<{ addressed: [id: string, left: number] }>()
+// Read once: a stack does not switch between its own state and the Queue page's.
+const currentId = props.own ? ref<string | null>(null) : queueCurrent
+const front = props.own ? ref<string | null>(null) : queueFront
 
 // ---- the pile --------------------------------------------------------------
 /** Sessions that an action took away, until the snapshot says so too. */
@@ -83,7 +90,7 @@ function advance(to: typeof direction.value) {
 function takeAway(id: string, to: typeof direction.value, write: () => Promise<boolean>): Promise<boolean> {
   if (current.value?.id === id) advance(to)
   leaving.value = new Set(leaving.value).add(id)
-  emit("addressed", id)
+  emit("addressed", id, pile.value.length)
   const writing = write()
   void writing.then(async (ok) => {
     await fetchState()
@@ -98,6 +105,7 @@ function bringBack(id: string) {
   front.value = id
   currentId.value = id
 }
+defineExpose({ bringBack, empty: computed(() => !current.value) })
 /** Cmd+Z after an archive or a snooze. The reverse write starts only when the first one ended, so they cannot cross. */
 function rememberReverse(id: string, writing: Promise<boolean>, reverse: () => Promise<boolean>) {
   remember(async () => {
@@ -167,12 +175,13 @@ function snooze(rule: SnoozeRule) {
 /** How long a sent card shows as sending before it leaves. */
 const SENDING_BEAT_MS = 450
 function onSent(s: Session, reply: ReplyPayload) {
-  holdReply(s.id, s.title, reply)
+  holdReply(s.id, s.title, reply, props.showReturned)
   // The delay also lets the reply box clear its draft before the card goes.
+  // The last card stays on show as sending; it is addressed all the same.
   window.setTimeout(() => {
-    if (current.value?.id !== s.id || !held.value.has(s.id) || pile.value.length <= 1) return
-    advance("up")
-    emit("addressed", s.id)
+    if (current.value?.id !== s.id || !held.value.has(s.id)) return
+    if (pile.value.length > 1) advance("up")
+    emit("addressed", s.id, pile.value.length - 1)
   }, SENDING_BEAT_MS)
 }
 
@@ -249,7 +258,9 @@ function onKey(e: KeyboardEvent) {
     return
   }
   if (e.altKey) return
-  if (e.key === "Tab" && !e.shiftKey && e.target === document.body && !covered()) {
+  // Focus on no control (the page, or an overlay that holds the stack): Tab goes to the reply box.
+  const resting = e.target === document.body || (e.target instanceof HTMLElement && !!root.value && e.target.contains(root.value))
+  if (e.key === "Tab" && !e.shiftKey && resting && !covered()) {
     const c = card.value
     if (!c) return
     e.preventDefault()

@@ -6,19 +6,18 @@
 // Drag the line between the columns to share the width; the share is kept.
 import TicketLink from "./TicketLink.vue"
 import RefBadge from "@/components/app/RefBadge.vue"
-import { isPending } from "@/lib/feedback"
 import { computed, ref, watch } from "vue"
-import { Copy, Loader2 } from "@lucide/vue"
+import { Copy } from "@lucide/vue"
 import { Button } from "@/components/ui/button"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import GoalStatusSelect from "./GoalStatusSelect.vue"
 import SessionRow from "./SessionRow.vue"
 import WorktreeFacts from "./WorktreeFacts.vue"
 import { ago, lastEvent } from "@/lib/format"
 import { getJSON, repoOf, worktreesOf } from "@/lib/store"
 import { openSessionsByGoal } from "@/lib/goal-state"
-import { copy, setGoalStatus } from "@/lib/actions"
+import { copy } from "@/lib/actions"
 import { renderMarkdown } from "@/lib/markdown"
-import { ACTION_ICON, BUCKET_ICON, STATUS_ICON } from "@/lib/icons"
+import { ACTION_ICON, BUCKET_ICON } from "@/lib/icons"
 import { sessionTo, newSessionTo } from "@/lib/ui"
 import { RouterLink } from "vue-router"
 import type { Goal } from "@/lib/types"
@@ -52,11 +51,6 @@ async function loadGoalFile() {
 watch([() => goal.value?.id, () => goal.value?.updated, () => goal.value?.status_raw], loadGoalFile, { immediate: true })
 const rendered = computed(() => (goalFile.value.text ? renderMarkdown(goalFile.value.text) : null))
 
-const STATUSES = ["active", "paused", "done", "abandoned"]
-const status = computed({
-  get: () => goal.value?.status_raw ?? "",
-  set: (v: string) => { if (goal.value && v && v !== goal.value.status_raw) setGoalStatus(goal.value.id, v) },
-})
 const last = computed(() => lastEvent(goal.value, ws.value, goalSessions.value.map((s) => s.last_at), repoOf))
 
 // The facts column's share of the panel's width, kept across visits.
@@ -134,22 +128,7 @@ function startSplit(e: PointerEvent) {
     <aside aria-label="Goal facts" class="flex min-w-0 flex-col gap-6 overflow-x-hidden border-t px-5 pt-5 pb-8 sm:border-t-0"
       :class="page ? 'self-start sm:sticky sm:top-[calc(var(--header-h,4.5rem)+1rem)]' : 'bg-muted/30 sm:overflow-y-auto sm:overscroll-contain'">
       <section v-if="goal.goal">
-        <label :for="`status-${goal.id}`" class="mb-1.5 flex items-center gap-2 text-xs font-medium text-muted-foreground">
-          Status <Loader2 v-if="isPending(`goal:${goal.id}`)" class="size-3.5 animate-spin" aria-label="Saving" />
-        </label>
-        <Select v-model="status" :disabled="isPending(`goal:${goal.id}`)">
-          <SelectTrigger :id="`status-${goal.id}`" class="w-full bg-background capitalize">
-            <!-- Drawn here: the select's own value shows only the item's text, not its icon. -->
-            <SelectValue :placeholder="goal.status_raw ? `Unknown: ${goal.status_raw}` : 'No status'">
-              <span v-if="STATUS_ICON[status] && STATUSES.includes(status)" class="flex items-center gap-2">
-                <component :is="STATUS_ICON[status]" class="size-4" aria-hidden="true" />{{ status }}
-              </span>
-            </SelectValue>
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem v-for="st in STATUSES" :key="st" :value="st" class="capitalize"><component :is="STATUS_ICON[st]" aria-hidden="true" />{{ st }}</SelectItem>
-          </SelectContent>
-        </Select>
+        <GoalStatusSelect :goal="goal" />
       </section>
       <WorktreeFacts v-for="(w, i) in ws" :key="w.id" :worktree="w" show-name :show-blocker="goal.bucket === 'archived'"
         :class="i > 0 && 'border-t pt-6'">

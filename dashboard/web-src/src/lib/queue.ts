@@ -2,7 +2,7 @@
 // snooze ends, and the double press. Pure, with type imports only, so the unit
 // tests run it in node without the Vue toolchain.
 
-import type { HarnessSession, Session } from "./types.ts"
+import type { HarnessSession, Session, Snapshot } from "./types.ts"
 
 export type SnoozeRule = "1h" | "3h" | "1d" | "mon10" | { at: string }
 
@@ -55,6 +55,15 @@ export function pileOf(sessions: Session[], asks: (s: Session) => boolean, nowMs
       || Date.parse(a.last_at) - Date.parse(b.last_at)
       || a.id.localeCompare(b.id))
 }
+
+/** The sessions attached to a goal now, newest activity first. */
+export const goalSessions = (snapshot: Pick<Snapshot, "sessions">, goalId: string): Session[] =>
+  snapshot.sessions.filter((s) => s.goals.includes(goalId))
+    .sort((a, b) => Date.parse(b.last_at) - Date.parse(a.last_at) || a.id.localeCompare(b.id))
+
+/** A goal's sessions that wait for you, in Queue order: the pile of the goal page's overlay. */
+export const goalPile = (sessions: Session[], asks: (s: Session) => boolean, nowMs: number): Session[] =>
+  pileOf(sessions, asks, nowMs)
 
 /** Where the current session is in the pile: the first one when it left, -1 for an empty pile. */
 export function keepCurrent(pile: Session[], currentId: string | null): number {
