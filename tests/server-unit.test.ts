@@ -587,6 +587,27 @@ test("codex parser handles failures, started items, and other item types", () =>
     [{ type: "tool", name: "web_search", summary: "" }]);
 });
 
+test("claude parser marks an authentication failure, and no other error", () => {
+  const kind = (o: object) => HARNESSES.claude.parseLine(JSON.stringify(o)).errorKind;
+  const result = { type: "result", is_error: true, result: "x" };
+  assert.equal(kind({ ...result, api_error: "no_credential", api_error_status: null }), "auth");
+  assert.equal(kind({ ...result, api_error_status: 401, api_error_type: "authentication_error" }), "auth");
+  assert.equal(kind({ type: "assistant", error: "authentication_failed", message: { content: [] } }), "auth");
+  assert.equal(kind({ ...result, api_error_status: 529, api_error_type: "overloaded_error" }), undefined);
+  assert.equal(kind({ ...result, result: "The test for the 401 page: not logged in" }), undefined);
+  assert.equal(kind({ type: "result", is_error: false, result: "ok" }), undefined);
+});
+
+test("codex tells an authentication failure from other errors", () => {
+  const auth = (t: string) => HARNESSES.codex.isAuthError(t);
+  assert.equal(auth("Reading additional input from stdin...\nError: Not logged in. Run `codex login` or set CODEX_API_KEY."), true);
+  assert.equal(auth("unexpected status 401 Unauthorized: Incorrect API key provided: invalid."), true);
+  assert.equal(auth("Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again."), true);
+  assert.equal(auth("Your authentication session could not be refreshed automatically. Please log out and sign in again."), true);
+  assert.equal(auth("unexpected status 429 Too Many Requests"), false);
+  assert.equal(auth("boom"), false);
+});
+
 test("claude parser records paths and action on file tools", () => {
   assert.deepEqual(parseAll("claude", "claude-tools.jsonl").items, [
     { type: "tool", name: "Read", summary: "/w/a.ts", paths: ["/w/a.ts"], action: "read" },
