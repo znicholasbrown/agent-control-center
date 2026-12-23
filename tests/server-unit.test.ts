@@ -5,7 +5,7 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { describe, it, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   appendItems, closeStale, createDispatch, dispatchDir, listDispatches, lockState, processStart, pruneDispatches,
@@ -18,14 +18,19 @@ import {
   attachedGoals, chatDir, createChat, deleteChat, listChats, loadChat, migrateDispatches, readChat, storeChat, updateChat,
 } from "../dashboard/server/chat.ts";
 import {
-  chatWorktrees, decodeText, fileDiff, imageType, listDir, projectDocs, recentFiles, resolveChatPath, resolveProjectPath, searchFiles,
+  changedFiles, decodeText, fileDiff, imageType, projectDocs, resolveChatPath, resolveProjectPath, searchFiles, sessionRoots,
 } from "../dashboard/server/chat-files.ts";
 import { chatPrompt, HARNESSES } from "../dashboard/server/harness.ts";
+import { archivedNow, snoozedUntil, snoozeTime, turnAfter } from "../dashboard/server/queue-state.ts";
 import { credentialVar, loginError, loginPrompt } from "../dashboard/server/login.ts";
-import { Center } from "../dashboard/server/scan.ts";
+import { Center, unansweredCount } from "../dashboard/server/scan.ts";
 import { readSessionRecord } from "../dashboard/server/session-record.ts";
 import { migrateStateDirs } from "../dashboard/server/state-dirs.ts";
 import { sessionNote } from "../dashboard/server/session-note.ts";
+import { shellWriteTargets } from "../dashboard/server/shell-writes.ts";
+import { firstLine as resultFirstLine } from "../dashboard/web-src/src/lib/subagents.ts";
+import { listSubagents, readIndex, readSubagent, refreshIndex } from "../dashboard/server/transcript-index.ts";
+import { worktreeOf } from "../dashboard/server/worktree-of.ts";
 import { parseTranscript, withTerminalTurns } from "../dashboard/server/chat-transcript.ts";
 import { chatTerminal, takeOver } from "../dashboard/server/terminal.ts";
 import {
@@ -293,10 +298,41 @@ test("ticketLink places URLs, bare ids, and GitHub numbers by the project's trac
 test("parseSummary reads the two lines, whatever the model wraps them in", async () => {
   const { parseSummary } = await import("../dashboard/server/summarizer.ts");
   assert.deepEqual(parseSummary("Doing: Fix the login test\nNeeds you: Approve the PR"),
-    { doing: "Fix the login test", needs_you: "Approve the PR" });
+    { doing: "Fix the login test", needs_you: "Approve the PR", asks: null });
   assert.deepEqual(parseSummary("Sure!\n\n**Doing:** \"Fix the login test.\"\n- Needs You: Choose a branch name.\n"),
-    { doing: "Fix the login test", needs_you: "Choose a branch name" });
-  assert.deepEqual(parseSummary("no format here"), { doing: null, needs_you: null });
+    { doing: "Fix the login test", needs_you: "Choose a branch name", asks: null });
+  assert.deepEqual(parseSummary("no format here"), { doing: null, needs_you: null, asks: null });
+});
+
+test("parseSummary reads the Asks line", async () => {
+  const { parseSummary } = await import("../dashboard/server/summarizer.ts");
+  assert.equal(parseSummary("Doing: x\nNeeds you: Answer y\nAsks: yes").asks, true);
+  assert.equal(parseSummary("Doing: x\nNeeds you: Review z\nAsks: No").asks, false);
+  assert.equal(parseSummary("Doing: x\nNeeds you: Review z").asks, null);
+  assert.equal(parseSummary("- Asks : YES\nDoing: x").asks, true);
+});
+
+test("snooze rule: each shape reads back, other settings stay, bad shapes are refused", async () => {
+  const { readSettings, setSnoozeRule, snoozeRule } = await import("../dashboard/server/settings.ts");
+  const { setSummarizer } = await import("../dashboard/server/summarizer.ts");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "acc-set-"));
+  try {
+    assert.equal(snoozeRule(root), null);
+    setSummarizer(root, { command: "my-cli" });
+    for (const rule of ["1h", "3h", "1d", "mon10", { at: "2026-12-28T09:00:00.000Z" }]) {
+      assert.equal(setSnoozeRule(root, rule), true);
+      assert.deepEqual(snoozeRule(root), rule);
+    }
+    assert.deepEqual(readSettings(root).summarizer, { command: "my-cli" });
+    for (const bad of [undefined, null, "", "2h", 1, [], {}, { at: "" }, { at: "soon" }, { at: 5 }]) {
+      assert.equal(setSnoozeRule(root, bad), false, JSON.stringify(bad));
+    }
+    assert.deepEqual(snoozeRule(root), { at: "2026-12-28T09:00:00.000Z" });
+    setSummarizer(root, { enabled: false });
+    assert.deepEqual(snoozeRule(root), { at: "2026-12-28T09:00:00.000Z" });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("resolveCommand: a setting wins, enabled false turns summaries off", async () => {
@@ -1056,7 +1092,7 @@ function viewFor(id: string, agent: string, last_at: string, extra: Partial<Disp
   meta: Partial<DispatchMeta> = {}): DispatchView {
   return {
     id, meta: { ...metaFor(id), agent, ...meta }, running: false, failed: false, stale: false, last_at,
-    tokens: { input: 0, output: 0, cache_read: 0 }, turns: 0, ...extra,
+    tokens: { input: 0, output: 0, cache_read: 0 }, turns: 0, last_end_at: null, turn_at: null, ...extra,
   };
 }
 
@@ -1349,7 +1385,7 @@ test("a scan of a sandbox lists a chat with its agents, goals, and state", () =>
       m.events.push({ type: "attach", goal: "p/t", by: "user", at: "2026-12-15T09:00:00Z" });
     });
     const archived = createChat(root, "p", "Empty");
-    updateChat(root, archived.chat_id, (m) => { m.archived_at = "2026-12-15T12:00:00Z"; });
+    updateChat(root, archived.chat_id, (m) => { m.archived_at = m.created_at; });
     createDispatch(root, { ...metaFor(ID_A), chat_id: chat.chat_id, agent: "claude", created_at: "2026-12-15T10:00:00Z" });
     createDispatch(root, { ...metaFor(ID_B), chat_id: chat.chat_id, agent: "codex", created_at: "2026-12-15T11:00:00Z" });
     appendItems(root, ID_A, [{ type: "user", text: "a", at: "2026-12-15T10:00:01Z" },
@@ -1441,27 +1477,7 @@ test("resolveProjectPath refuses case variants of main, code, and .git on a writ
   assert.equal(fs.readFileSync(path.join(root, "projects/demo/code/r/main/f.md"), "utf8"), "main file");
 });
 
-test("recentFiles keeps the newest action per path, newest first, inside the project", () => {
-  const { root, wt } = filesCenter();
-  const chat = createChat(root, "demo", "c");
-  const d = "aaaaaaaa-0000-0000-0000-000000000001";
-  createDispatch(root, { dispatch_id: d, agent: "claude", model: null, cwd: wt, session_id: null, created_at: "2026-12-15T09:00:00Z", chat_id: chat.chat_id });
-  const rel = path.join(root, "projects/demo/goals/t1.md");
-  appendItems(root, d, [
-    { type: "tool", name: "Read", summary: "r", at: "2026-12-15T09:01:00Z", paths: [rel], action: "read" },
-    { type: "tool", name: "Edit", summary: "e", at: "2026-12-15T09:02:00Z", paths: ["README.md"], action: "edit" },
-    { type: "tool", name: "Edit", summary: "e", at: "2026-12-15T09:03:00Z", paths: [rel], action: "edit" },
-    { type: "tool", name: "Read", summary: "r", at: "2026-12-15T09:04:00Z", paths: [path.join(root, "projects/other/secret.md"), "/etc/hosts"], action: "read" },
-    { type: "tool", name: "Bash", summary: "ls", at: "2026-12-15T09:05:00Z" },
-  ]);
-  assert.deepEqual(recentFiles(root, chat.chat_id), [
-    { path: "projects/demo/goals/t1.md", action: "edit", agent: "claude", at: "2026-12-15T09:03:00Z" },
-    { path: "projects/demo/code/r/t1/README.md", action: "edit", agent: "claude", at: "2026-12-15T09:02:00Z" },
-  ]);
-  assert.deepEqual(recentFiles(root, "00000000-0000-0000-0000-000000000000"), []);
-});
-
-test("projectDocs, searchFiles, and chatWorktrees follow the attached goals", () => {
+test("projectDocs and searchFiles follow the attached goals", () => {
   const { root } = filesCenter();
   const chat = updateChat(root, createChat(root, "demo", "c").chat_id, (m) => {
     m.events.push({ type: "attach", goal: "demo/t1", by: "user", at: "1" }, { type: "attach", goal: "demo/t2", by: "user", at: "2" });
@@ -1475,47 +1491,8 @@ test("projectDocs, searchFiles, and chatWorktrees follow the attached goals", ()
   assert.equal(searchFiles(root, chat, "").length <= 50, true);
   fs.writeFileSync(path.join(root, "projects/demo/code/r/t1/src/Fresh.vue"), "new");
   assert.deepEqual(searchFiles(root, chat, "fresh"), ["projects/demo/code/r/t1/src/Fresh.vue"]);
-  assert.deepEqual(chatWorktrees(root, chat), [{ id: "demo/r/t1", path: "projects/demo/code/r/t1", dirty: 2 }]);
 });
 
-test("searchFiles within a worktree lists only its files, whatever the docs and other worktrees hold", () => {
-  const { root } = filesCenter();
-  for (let i = 0; i < 60; i++) fs.writeFileSync(path.join(root, `projects/demo/notes/n${i}.md`), "n");
-  fs.writeFileSync(path.join(root, "projects/demo/goals/t3.md"), "---\nstatus: active\nworktrees:\n  - code/r/t3\n---\n");
-  const wt3 = path.join(root, "projects/demo/code/r/t3");
-  fs.mkdirSync(path.join(wt3, "lib"), { recursive: true });
-  spawnSync("git", ["init", "-q"], { cwd: wt3 });
-  fs.writeFileSync(path.join(wt3, "lib/a.ts"), "a");
-  fs.writeFileSync(path.join(wt3, "b.md"), "b");
-  const chat = updateChat(root, createChat(root, "demo", "c").chat_id, (m) => {
-    m.events.push({ type: "attach", goal: "demo/t1", by: "user", at: "1" }, { type: "attach", goal: "demo/t3", by: "user", at: "2" });
-  });
-  const all = searchFiles(root, chat, "");
-  assert.equal(all.length, 50);
-  assert.ok(!all.some((p) => p.startsWith("projects/demo/code/r/t3/")));
-  assert.deepEqual(searchFiles(root, chat, "", "projects/demo/code/r/t3").sort(), ["projects/demo/code/r/t3/b.md", "projects/demo/code/r/t3/lib/a.ts"]);
-  assert.deepEqual(searchFiles(root, chat, "LIB", "projects/demo/code/r/t3"), ["projects/demo/code/r/t3/lib/a.ts"]);
-  assert.deepEqual(searchFiles(root, chat, "", "projects/demo/code/r/nope"), []);
-});
-
-test("listDir lists one folder of a chat's worktree, folders first", () => {
-  const { root, wt } = filesCenter();
-  const chat = updateChat(root, createChat(root, "demo", "c").chat_id, (m) => {
-    m.events.push({ type: "attach", goal: "demo/t1", by: "user", at: "1" });
-  });
-  fs.writeFileSync(path.join(wt, ".gitignore"), "dist/\n");
-  fs.mkdirSync(path.join(wt, "dist"));
-  fs.writeFileSync(path.join(wt, "dist/out.js"), "x");
-  fs.writeFileSync(path.join(wt, "src/new.ts"), "x");
-  const ls = (dir: string, within = "projects/demo/code/r/t1") => listDir(root, chat, within, dir);
-  assert.deepEqual(ls(""), [{ name: "src", dir: true }, { name: ".gitignore", dir: false }, { name: "README.md", dir: false }], "ignored folders are left out");
-  assert.deepEqual(ls("src"), [{ name: "new.ts", dir: false }, { name: "Widget.vue", dir: false }], "new files too");
-  fs.rmSync(path.join(wt, "src/Widget.vue"));
-  assert.deepEqual(ls("src"), [{ name: "new.ts", dir: false }], "a deleted tracked file is left out");
-  assert.equal(ls("../t1"), null);
-  assert.equal(ls("/etc"), null);
-  assert.equal(ls("", "projects/demo/code/r/main"), null, "not a worktree of the chat");
-});
 test("resolveChatPath finds the project file a path in the chat names", () => {
   const { root, wt } = filesCenter();
   const chat = updateChat(root, createChat(root, "demo", "c").chat_id, (m) => {
@@ -1548,6 +1525,96 @@ test("fileDiff shows a file's changes against the last commit", () => {
   assert.match(fileDiff(root, "demo", "projects/demo/code/r/t1/src/New.ts") ?? "", /^@@ -0,0 \+1,2 @@\n\+a\n\+b$/m, "untracked: all added");
   assert.equal(fileDiff(root, "demo", "projects/demo/notes/new.md"), null, "not in git");
   assert.equal(fileDiff(root, "demo", "projects/other/secret.md"), null, "outside the project");
+});
+
+/** filesCenter plus a committed worktree in demo and one in another project, both written by one chat's session. */
+function writtenCenter() {
+  const { root, wt } = filesCenter();
+  const other = path.join(root, "projects/other/code/s/u1");
+  const loose = path.join(root, "projects/other/code/s/u2");
+  const run = (cwd: string, ...a: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd, encoding: "utf8" });
+  const w = (f: string, text: string | Buffer) => {
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, text);
+  };
+  for (const dir of [other, loose]) {
+    w(path.join(dir, "a.txt"), "1\n2\n3\n");
+    w(path.join(dir, "gone.txt"), "g\n");
+    w(path.join(dir, "bin.dat"), Buffer.from([0, 1, 2]));
+    run(dir, "init", "-q");
+    run(dir, "add", ".");
+    run(dir, "commit", "-qm", "base");
+  }
+  run(wt, "commit", "-qm", "base");
+  w(path.join(other, "a.txt"), "1\ntwo\n3\nfour\n");
+  w(path.join(other, "bin.dat"), Buffer.from([0, 9, 9]));
+  w(path.join(other, "new.txt"), "x\ny");
+  fs.rmSync(path.join(other, "gone.txt"));
+  const chat = createChat(root, "demo", "c");
+  const harness = "bbbbbbbb-0000-0000-0000-000000000001";
+  const written = [
+    ...["a.txt", "bin.dat", "new.txt", "gone.txt", "never-made.txt"].map((f) => path.join(other, f)),
+    path.join(wt, "README.md"), path.join(root, "projects/demo/notes/new.md"), path.join(root, "projects/other/secret.md"), "/etc/hosts",
+  ];
+  w(path.join(root, ".state/session-index", `${harness}.json`), JSON.stringify({
+    v: 2, files: {}, last_item_at: null, subagents: [], complete: true,
+    writes: Object.fromEntries(written.map((f) => [f, { count: 1, last_at: "2026-12-15T09:00:00Z" }])),
+  }));
+  const row = (id: string, dir: string, repo: string, branch: string, more: object = {}) =>
+    ({ id, path: dir, repo, branch, is_main: false, missing: false, dirty: 0, untracked: 0, pr: null, merge: { state: "pushed" }, ...more });
+  const snap = {
+    sessions: [{ id: chat.chat_id, worktrees: ["demo/r/t1", "other/s/u1", "demo/r/main"] }],
+    harness_sessions: [{ id: harness, chat_id: chat.chat_id }],
+    worktrees: [
+      row("demo/r/t1", wt, "r", "t1"),
+      row("other/s/u1", other, "s", "u1", { dirty: 3 }),
+      row("other/s/u2", loose, "s", "u2"),
+      row("demo/r/main", path.join(root, "projects/demo/code/r/main"), "r", "main", { is_main: true }),
+    ],
+  };
+  return { root, wt, other, loose, chat, snap, harness };
+}
+
+test("changedFiles groups a session's writes by worktree, in stage order, then the project's files", () => {
+  const { root, chat, snap } = writtenCenter();
+  assert.deepEqual(changedFiles(root, chat, snap), [
+    // local changes sort before pushed (spec 8.2)
+    { worktree: "other/s/u1", repo: "s", branch: "u1", files: [
+      { path: "projects/other/code/s/u1/a.txt", added: 2, removed: 1 },
+      { path: "projects/other/code/s/u1/bin.dat", added: null, removed: null },
+      { path: "projects/other/code/s/u1/gone.txt", added: 0, removed: 1, deleted: true },
+      { path: "projects/other/code/s/u1/new.txt", added: 2, removed: 0 },
+    ] },
+    { worktree: "demo/r/t1", repo: "r", branch: "t1", files: [{ path: "projects/demo/code/r/t1/README.md", added: 1, removed: 1 }] },
+    { worktree: null, repo: null, branch: null, files: [{ path: "projects/demo/notes/new.md", added: null, removed: null }] },
+  ]);
+});
+
+test("changedFiles of a session with no writes is empty", () => {
+  const { root, chat, snap, harness } = writtenCenter();
+  fs.rmSync(path.join(root, ".state/session-index", `${harness}.json`));
+  assert.deepEqual(changedFiles(root, chat, snap), []);
+});
+
+test("a session's worktrees are read roots; other paths of another project are refused", () => {
+  const { root, other, loose, chat, snap } = writtenCenter();
+  const roots = sessionRoots(root, snap, chat.chat_id);
+  assert.deepEqual(roots.sort(), [path.join(root, "projects/demo/code/r/t1"), other].sort(), "never a main checkout");
+  const ok = (rel: string, write = false) => resolveProjectPath(root, "demo", rel, write, roots);
+  assert.equal(ok("projects/other/code/s/u1/a.txt"), path.join(other, "a.txt"));
+  assert.equal(ok("projects/other/code/s/u2/a.txt"), null, "a worktree the session did not write to");
+  assert.equal(ok("projects/other/secret.md"), null);
+  assert.equal(ok("projects/other/code/s/u1/../u2/a.txt"), null);
+  assert.equal(ok("projects/other/code/s/u1/../../../secret.md"), null);
+  fs.symlinkSync(path.join(loose, "a.txt"), path.join(other, "out.txt"));
+  assert.equal(ok("projects/other/code/s/u1/out.txt"), null, "a symlink out of the worktree");
+  assert.equal(ok("projects/other/code/s/u1/a.txt", true), null, "no save outside the project");
+  assert.equal(resolveProjectPath(root, null, "projects/other/code/s/u1/a.txt", false, roots), path.join(other, "a.txt"));
+  assert.ok(searchFiles(root, chat, "new.txt", roots).includes("projects/other/code/s/u1/new.txt"));
+  assert.match(fileDiff(root, "demo", "projects/other/code/s/u1/a.txt", roots) ?? "", /^\+four$/m);
+  assert.match(fileDiff(root, "demo", "projects/other/code/s/u1/gone.txt", roots) ?? "", /^-g$/m, "a deleted file has a diff");
+  assert.equal(fileDiff(root, "demo", "projects/other/code/s/u2/gone.txt", roots), null);
+  assert.equal(resolveChatPath(root, chat, path.join(other, "a.txt"), roots), "projects/other/code/s/u1/a.txt");
 });
 
 test("joinQueued numbers each message's attachments after the ones before and lists every line at the end", async () => {
@@ -2019,7 +2086,7 @@ test("a stored terminal session that ended shows as ended, not as waiting", asyn
   }
 });
 
-test("an archived terminal session stays archived until you type in it", async () => {
+test("an archived terminal session stays archived until a later turn", async () => {
   const { root, c, list, record } = terminalCenter();
   try {
     storeChat(root, ID_A);
@@ -2030,8 +2097,14 @@ test("an archived terminal session stays archived until you type in it", async (
     assert.equal((await list())[0].archived, true, "its end does not bring it back");
     record({ state: "lost", pid: 999999, pid_started: "x", last_activity: past(5) });
     assert.equal((await c.assemble({ worktrees: [], repos: [], errors: [], at: null, seconds: 0 } as any)).counts.waiting_sessions, 0);
-    record({ turn_started: past(9), last_activity: past(9) });
-    assert.equal((await list())[0].archived, false, "a new prompt does");
+    record({ state: "working", turn_started: past(9), last_activity: past(9), pid: process.pid, pid_started: null });
+    assert.equal((await list())[0].archived, false, "a new turn does, while it runs");
+    record({ state: "waiting", turn_started: past(9), last_activity: past(12) });
+    assert.equal((await list())[0].archived, false, "and after it ends");
+    updateMeta(root, listDispatches(root)[0].id, (m) => ({ ...m, taken_at: past(20) }));
+    const [taken] = await list();
+    assert.equal((await c.sessions([], []))[0].mode, "dispatched");
+    assert.equal(taken.archived, false, "and after Take over here");
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -2083,6 +2156,793 @@ test("the state folders move to their current names, and a second run changes no
     migrateStateDirs(root);
     assert.equal(fs.readFileSync(st("harness-sessions", "a.json"), "utf8"), "later a");
     assert.deepEqual(fs.readdirSync(st("sessions")), ["a"]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+const sec = (s: string) => Date.parse(s) / 1000;
+const at = (hm: string) => `2026-12-22T${hm}:00Z`;
+
+test("archivedNow: a turn that runs keeps the session archived; its end brings it back", () => {
+  const rows = [{ mode: "dispatched", state: "working", turn_started: null }];
+  assert.equal(archivedNow(null, turnAfter([at("13:00")], rows)), false);
+  assert.equal(archivedNow(sec(at("12:00")), turnAfter([at("11:00"), null], rows)), true);
+  assert.equal(archivedNow(sec(at("12:00")), turnAfter([at("12:00")], rows)), true);
+  assert.equal(archivedNow(sec(at("12:00")), turnAfter([at("11:00"), at("12:01")], rows)), false);
+});
+
+test("turnAfter: a terminal turn counts from its start, in every state; older turns and activity do not", () => {
+  const row = (state: string, turn_started: string) =>
+    ({ mode: "interactive", state, turn_started, last_activity: at("14:00") });
+  const archived = (r: object) => archivedNow(sec(at("12:00")), turnAfter([], [r]));
+  for (const state of ["working", "needs-you", "waiting", "idle", "lost", "ended"]) {
+    assert.equal(archived(row(state, at("11:00"))), true, `${state}: the turn started before the archive`);
+    assert.equal(archived(row(state, at("13:00"))), false, `${state}: a later turn`);
+  }
+});
+
+test("turnAfter: a row counts in dispatched mode too, as after Take over", () => {
+  const archived = (turn_started: string) => archivedNow(sec(at("12:00")),
+    turnAfter([at("11:00")], [{ mode: "dispatched", state: "waiting", turn_started } as object]));
+  assert.equal(archived(at("13:00")), false, "a turn after the archive");
+  assert.equal(archived(at("11:30")), true, "no turn after the archive");
+});
+
+test("snoozedUntil: in the future and no new turn since snoozing", () => {
+  const m = { snoozed_until: at("15:00"), snoozed_at: at("12:00") };
+  const ended = (end: string) => turnAfter([end], []);
+  assert.equal(snoozedUntil(m, ended(at("11:00")), sec(at("13:00"))), at("15:00"));
+  assert.equal(snoozedUntil(m, ended(at("12:30")), sec(at("13:00"))), null); // a turn ended after snoozing
+  assert.equal(snoozedUntil(m, ended(at("11:00")), sec("2026-12-22T15:00:01Z")), null); // time is up
+  assert.equal(snoozedUntil({}, ended(at("11:00")), 0), null);
+  assert.equal(snoozedUntil({ snoozed_until: "junk", snoozed_at: "junk" }, ended(at("11:00")), 0), null);
+});
+
+test("snoozeTime: a time in the next 366 days", () => {
+  const now = sec(at("12:00"));
+  assert.equal(snoozeTime(at("13:00"), now), sec(at("13:00")));
+  for (const bad of ["junk", at("11:00"), at("12:00"), "2028-01-01T00:00:00Z"]) assert.equal(snoozeTime(bad, now), null, bad);
+});
+
+test("a scan gives archived and snoozed_until from the turn ends of a chat", () => {
+  withStore((root) => {
+    const chat = createChat(root, "p", "Snoozed");
+    createDispatch(root, { ...metaFor(ID_A), chat_id: chat.chat_id, created_at: "2026-12-15T10:00:00Z" });
+    const until = new Date(Date.now() + 3_600_000).toISOString();
+    updateChat(root, chat.chat_id, (m) => {
+      m.archived_at = m.snoozed_at = "2026-12-15T11:00:00Z";
+      m.snoozed_until = until;
+    });
+    const read = () => {
+      const [c] = new Center(root).chats();
+      return [c.archived, c.snoozed_until, c.origin];
+    };
+    appendItems(root, ID_A, [{ type: "user", text: "a", at: "2026-12-15T11:30:00Z" }]);
+    assert.deepEqual(read(), [true, until, "app"], "a running turn");
+    appendItems(root, ID_A, [{ type: "turn_end", at: "2026-12-15T11:31:00Z", ok: true, exit_code: 0, tokens: null }]);
+    assert.deepEqual(read(), [false, null, "app"], "its end");
+  });
+});
+
+describe("shellWriteTargets", () => {
+  it("echo hi > notes.txt", () => {
+    assert.deepEqual(shellWriteTargets("echo hi > notes.txt", "/w"), ["/w/notes.txt"]);
+  });
+  it("ls > /dev/null 2>&1", () => {
+    assert.deepEqual(shellWriteTargets("ls > /dev/null 2>&1", "/w"), []);
+  });
+  it("cd /a/b && git commit -m x", () => {
+    assert.deepEqual(shellWriteTargets("cd /a/b && git commit -m x", "/w"), ["/a/b"]);
+  });
+  it("git -C ../r status", () => {
+    assert.deepEqual(shellWriteTargets("git -C ../r status", "/w/x"), []);
+  });
+  it("git -C ../r add .", () => {
+    assert.deepEqual(shellWriteTargets("git -C ../r add .", "/w/x"), ["/w/r"]);
+  });
+  it("sed -i '' 's/a/b/' src/a.ts src/b.ts", () => {
+    assert.deepEqual(shellWriteTargets("sed -i '' 's/a/b/' src/a.ts src/b.ts", "/w"), ["/w/src/a.ts", "/w/src/b.ts"]);
+  });
+  it("cp a.txt /t/dir/", () => {
+    assert.deepEqual(shellWriteTargets("cp a.txt /t/dir/", "/w"), ["/t/dir/"]);
+  });
+  it("npm install && rm -rf dist", () => {
+    assert.deepEqual(shellWriteTargets("npm install && rm -rf dist", "/w"), ["/w/dist"]);
+  });
+  it("cat a | tee -a log/out.txt", () => {
+    assert.deepEqual(shellWriteTargets("cat a | tee -a log/out.txt", "/w"), ["/w/log/out.txt"]);
+  });
+  it("drops a target with an unexpanded $", () => {
+    assert.deepEqual(shellWriteTargets('out=$(mktemp); ls > "$out"', "/w"), []);
+    assert.deepEqual(shellWriteTargets("rm -rf $TMPDIR/x", "/w"), []);
+    assert.deepEqual(shellWriteTargets('touch "${OUT}/a" b-$(date +%s)', "/w"), []);
+    assert.deepEqual(shellWriteTargets("cd $R && rm a && git commit -m x && rm /abs/b", "/w"), ["/abs/b"]);
+  });
+  it("keeps a $ that the shell does not expand", () => {
+    assert.deepEqual(shellWriteTargets("rm 'a.$id.ts' \\$b \"c\\$d\" e$", "/w"), ["/w/a.$id.ts", "/w/$b", "/w/c$d", "/w/e$"]);
+  });
+  it("git stash list and show are reads", () => {
+    assert.deepEqual(shellWriteTargets("git stash list; git -C ../r stash show -p stash@{0}", "/w"), []);
+    assert.deepEqual(shellWriteTargets("git stash push -u", "/w"), ["/w"]);
+  });
+  it("echo 'unterminated", () => {
+    assert.deepEqual(shellWriteTargets("echo 'unterminated", "/w"), []);
+  });
+  it("git commit with a heredoc message, then rm", () => {
+    const command = `git commit -m "$(cat <<'EOF'\nsay "hi, it's done\nEOF\n)" && rm -rf build`;
+    assert.deepEqual(new Set(shellWriteTargets(command, "/w")), new Set(["/w", "/w/build"]));
+  });
+  it("heredoc with a redirect on the same line", () => {
+    assert.deepEqual(shellWriteTargets(`cat <<EOF > out.txt\nhello "x"\nEOF`, "/w"), ["/w/out.txt"]);
+  });
+});
+
+describe("transcript index", () => {
+  const FIXTURE = path.join(ROOT, "tests/fixtures/transcripts/claude-writes.jsonl");
+  const FULL = {
+    "/w/repo/m.ts": { count: 1, last_at: "2026-01-01T10:00:00.000Z" },
+    "/w/repo/a.ts": { count: 2, last_at: "2026-01-01T10:00:10.000Z" },
+    "/w/repo/src/b.ts": { count: 1, last_at: "2026-01-01T10:00:04.000Z" },
+    "/w/repo/notes.txt": { count: 1, last_at: "2026-01-01T10:00:06.000Z" },
+    "/w/repo/n.ipynb": { count: 1, last_at: "2026-01-01T10:00:08.000Z" },
+  };
+  const copy = (root: string) => {
+    const f = path.join(root, "proj", "sess.jsonl");
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.copyFileSync(FIXTURE, f);
+    return f;
+  };
+  const late = (at: string) => JSON.stringify({ type: "assistant", timestamp: at, cwd: "/w/repo", message: { role: "assistant",
+    content: [{ type: "tool_use", id: "toolu_late", name: "Write", input: { file_path: "late.ts", content: "" } }] } }) + "\n";
+
+  it("collects Write, Edit and Bash targets", () => withStore((root) => {
+    const idx = refreshIndex(root, "s-1", [copy(root)]);
+    assert.deepEqual(idx.writes, FULL);
+    assert.deepEqual(idx.subagents, []);
+    assert.equal(idx.last_item_at, "2026-01-01T10:00:13.000Z");
+    assert.equal(idx.complete, true);
+  }));
+
+  it("goes on from the offsets when the budget runs out", () => withStore((root) => {
+    const f = copy(root);
+    const sub = path.join(root, "proj", "sess", "subagents", "agent-x.jsonl");
+    fs.mkdirSync(path.dirname(sub), { recursive: true });
+    fs.writeFileSync(sub, late("2026-01-01T11:00:00.000Z"));
+    const full = refreshIndex(root, "s-2", [f, sub]);
+    const size = fs.statSync(f).size;
+    const left = Math.ceil(size * 0.65);
+    let budget = { left };
+    let idx = refreshIndex(root, "s-1", [f, sub], budget);
+    assert.equal(idx.complete, false);
+    assert.equal(budget.left, 0);
+    assert.ok(idx.files[f].offset < size);
+    assert.equal(idx.files[sub].offset, 0);
+    budget = { left };
+    idx = refreshIndex(root, "s-1", [f, sub], budget);
+    assert.equal(idx.complete, true);
+    assert.deepEqual(idx.writes, full.writes);
+    assert.equal(idx.last_item_at, full.last_item_at);
+    assert.deepEqual(readIndex(root, "s-1"), idx);
+  }));
+
+  it("reads only complete lines", () => withStore((root) => {
+    const f = copy(root);
+    const size = fs.statSync(f).size;
+    const line = late("2026-01-01T10:00:20.000Z");
+    fs.appendFileSync(f, line.slice(0, 40));
+    let idx = refreshIndex(root, "s-1", [f]);
+    assert.deepEqual(idx.writes, FULL);
+    assert.equal(idx.files[f].offset, size);
+    fs.appendFileSync(f, line.slice(40));
+    idx = refreshIndex(root, "s-1", [f]);
+    idx = refreshIndex(root, "s-1", [f]);
+    assert.deepEqual(idx.writes["/w/repo/late.ts"], { count: 1, last_at: "2026-01-01T10:00:20.000Z" });
+    assert.equal(Object.keys(idx.writes).length, 6);
+  }));
+
+  it("starts over when a file shrinks", () => withStore((root) => {
+    const f = copy(root);
+    refreshIndex(root, "s-1", [f]);
+    fs.writeFileSync(f, fs.readFileSync(FIXTURE, "utf8").split("\n")[0] + "\n");
+    const idx = refreshIndex(root, "s-1", [f]);
+    assert.deepEqual(idx.writes, { "/w/repo/m.ts": FULL["/w/repo/m.ts"] });
+    assert.equal(idx.last_item_at, "2026-01-01T10:00:00.000Z");
+  }));
+
+  it("starts over when a file is replaced by one of the same size or larger", () => withStore((root) => {
+    const f = copy(root);
+    refreshIndex(root, "s-1", [f]);
+    const ino = fs.statSync(f).ino;
+    const line = late("2026-01-01T12:00:00.000Z");
+    const size = fs.statSync(f).size;
+    const tmp = f + ".new";
+    fs.writeFileSync(tmp, line + "\n".repeat(Math.max(0, size - line.length)));
+    fs.renameSync(tmp, f);
+    assert.notEqual(fs.statSync(f).ino, ino);
+    assert.ok(fs.statSync(f).size >= size);
+    const idx = refreshIndex(root, "s-1", [f]);
+    assert.deepEqual(Object.keys(idx.writes), ["/w/repo/late.ts"]);
+    assert.equal(idx.last_item_at, "2026-01-01T12:00:00.000Z");
+  }));
+
+  it("takes last_item_at from the newest entry", () => withStore((root) => {
+    const f = copy(root);
+    const sub = path.join(root, "proj", "sess", "subagents", "agent-x.jsonl");
+    fs.mkdirSync(path.dirname(sub), { recursive: true });
+    fs.writeFileSync(sub, late("2026-01-01T11:00:00.000Z"));
+    const idx = refreshIndex(root, "s-1", [f, sub]);
+    assert.equal(idx.last_item_at, "2026-01-01T11:00:00.000Z");
+    assert.equal(idx.writes["/w/repo/late.ts"].count, 1);
+  }));
+
+  it("saves and reads back", () => withStore((root) => {
+    assert.equal(readIndex(root, "s-1"), null);
+    const idx = refreshIndex(root, "s-1", [copy(root)]);
+    assert.deepEqual(readIndex(root, "s-1"), idx);
+    assert.ok(fs.existsSync(path.join(root, ".state", "session-index", "s-1.json")));
+  }));
+});
+
+describe("subagent records", () => {
+  const MAIN = path.join(ROOT, "tests/fixtures/transcripts/claude-subagents.jsonl");
+  const SUB = path.join(ROOT, "tests/fixtures/transcripts/claude-subagents/subagents/agent-abg1.jsonl");
+  // The session's transcript and its subagent transcript; `lines` keeps only the first lines of the transcript.
+  const copy = (root: string, lines?: number) => {
+    const f = path.join(root, "proj", "sess.jsonl");
+    const sub = path.join(root, "proj", "sess", "subagents", "agent-abg1.jsonl");
+    fs.mkdirSync(path.dirname(sub), { recursive: true });
+    const text = fs.readFileSync(MAIN, "utf8");
+    fs.writeFileSync(f, lines === undefined ? text : text.split("\n").slice(0, lines).join("\n") + "\n");
+    fs.copyFileSync(SUB, sub);
+    return [f, sub];
+  };
+  const rec = (root: string, id: string) => refreshIndex(root, "s-1", copy(root)).subagents.find((r) => r.id === id);
+
+  it("pairs a foreground subagent", () => withStore((root) => {
+    assert.deepEqual(rec(root, "toolu_fg1"), {
+      id: "toolu_fg1", description: "Search the fake repo", type: "Explore", background: false,
+      started_at: "2026-02-01T10:00:00.000Z", ended_at: "2026-02-01T10:00:30.000Z", state: "done", result_chars: 224,
+    });
+  }));
+
+  it("pairs a background subagent with its later result", () => withStore((root) => {
+    const [f, sub] = copy(root);
+    // The first pass reads only the start and the launch acknowledgement.
+    const ackEnd = fs.readFileSync(f, "utf8").split("\n").slice(0, 4).join("\n").length + 1;
+    let idx = refreshIndex(root, "s-1", [f, sub], { left: ackEnd });
+    let bg = idx.subagents.find((r) => r.id === "toolu_bg1")!;
+    assert.equal(bg.background, true);
+    assert.equal(bg.ended_at, null);
+    assert.equal(bg.result_chars, null);
+    assert.equal(readSubagent(root, "s-1", "toolu_bg1", "working")!.record.state, "running");
+    idx = refreshIndex(root, "s-1", [f, sub]);
+    bg = idx.subagents.find((r) => r.id === "toolu_bg1")!;
+    assert.deepEqual(bg, {
+      id: "toolu_bg1", description: "Build the fake part", type: "general-purpose", background: true,
+      started_at: "2026-02-01T10:01:00.000Z", ended_at: "2026-02-01T10:05:02.000Z", state: "done", result_chars: 23,
+    });
+    assert.deepEqual(readSubagent(root, "s-1", "toolu_bg1", "ended")!.result, "The fake part is built.");
+    // A start in a subagent transcript pairs with its result in the session transcript.
+    const nested = idx.subagents.find((r) => r.id === "toolu_nest1")!;
+    assert.equal(nested.ended_at, "2026-02-01T10:06:00.000Z");
+    // A file read again from the start adds no second record.
+    fs.writeFileSync(f, fs.readFileSync(f, "utf8").split("\n").slice(0, 2).join("\n") + "\n");
+    idx = refreshIndex(root, "s-1", [f, sub]);
+    assert.equal(idx.subagents.find((r) => r.id === "toolu_bg1"), undefined);
+    fs.writeFileSync(f, fs.readFileSync(MAIN, "utf8"));
+    idx = refreshIndex(root, "s-1", [f, sub]);
+    assert.deepEqual(idx.subagents.map((r) => r.id), ["toolu_fg1", "toolu_bg1", "toolu_nest1", "toolu_err1", "toolu_bg2"]);
+  }));
+
+  it("marks an error result failed", () => withStore((root) => {
+    assert.equal(rec(root, "toolu_err1")!.state, "failed");
+    assert.equal(readSubagent(root, "s-1", "toolu_err1", null)!.result, "Agent type 'nope' not found.");
+    assert.equal(rec(root, "toolu_nest1")!.state, "failed");
+  }));
+
+  it("keeps the full result text", () => withStore((root) => {
+    refreshIndex(root, "s-1", copy(root));
+    const got = readSubagent(root, "s-1", "toolu_fg1", "ended")!;
+    assert.equal(got.result, "Summary of the fake search. ".repeat(8));
+    assert.equal(got.result!.length, 224);
+    assert.ok(fs.existsSync(path.join(root, ".state", "session-index", "s-1.subagents", "toolu_fg1.txt")));
+    assert.equal(readSubagent(root, "s-1", "toolu_nope", "ended"), null);
+    assert.equal(readSubagent(root, "s-2", "toolu_fg1", "ended"), null);
+    assert.equal(readSubagent(root, "s-1", "../s-1", "ended"), null);
+    const listed = listSubagents(root, "s-1", "ended", resultFirstLine);
+    assert.equal(listed.find((r) => r.id === "toolu_fg1")!.first_line, "Summary of the fake search. ".repeat(8).trim());
+    assert.deepEqual(listSubagents(root, "s-2", "ended", resultFirstLine), []);
+  }));
+
+  it("reads a result file for its first line again only when the file changed", (t) => withStore((root) => {
+    refreshIndex(root, "s-1", copy(root));
+    const lineOf = () => listSubagents(root, "s-1", "ended", resultFirstLine).find((r) => r.id === "toolu_fg1")!.first_line;
+    lineOf();
+    const reads = t.mock.method(fs, "readFileSync");
+    const textReads = () => reads.mock.calls.filter((c) => String(c.arguments[0]).endsWith(".txt")).length;
+    lineOf();
+    assert.equal(textReads(), 0);
+    fs.writeFileSync(path.join(root, ".state", "session-index", "s-1.subagents", "toolu_fg1.txt"), "A new report.\nMore.");
+    assert.equal(lineOf(), "A new report.");
+    assert.equal(textReads(), 1);
+  }));
+
+  it("unknown when the session ended with no result", () => withStore((root) => {
+    // Before the notifications: the background subagent has no result yet.
+    refreshIndex(root, "s-1", copy(root, 8));
+    assert.equal(readSubagent(root, "s-1", "toolu_bg1", "waiting")!.record.state, "running");
+    assert.equal(readSubagent(root, "s-1", "toolu_bg1", "ended")!.record.state, "unknown");
+    assert.equal(readSubagent(root, "s-1", "toolu_bg1", null)!.record.state, "unknown");
+    assert.equal(readSubagent(root, "s-1", "toolu_bg1", "ended")!.result, null);
+    // A launch answer in a subagent transcript has no structured fields; it is still not the result.
+    assert.equal(readSubagent(root, "s-1", "toolu_nest1", "working")!.record.state, "running");
+  }));
+
+  it("marks a stopped subagent failed", () => withStore((root) => {
+    // It ended without finishing, so it is failed, not running, even while the session works.
+    refreshIndex(root, "s-1", copy(root));
+    const bg2 = readSubagent(root, "s-1", "toolu_bg2", "working")!;
+    assert.equal(bg2.record.state, "failed");
+    assert.equal(bg2.record.ended_at, "2026-02-01T10:06:30.000Z");
+  }));
+
+  it("keeps a result that names only its agent", () => withStore((root) => {
+    // The notification names only the agent, and it is read before the subagent
+    // transcript that ties the agent to its tool call.
+    const f = path.join(root, "proj", "sess.jsonl");
+    const sub = path.join(root, "proj", "sess", "subagents", "agent-ap1.jsonl");
+    fs.mkdirSync(path.dirname(sub), { recursive: true });
+    fs.writeFileSync(f, JSON.stringify({ type: "queue-operation", operation: "enqueue", timestamp: "2026-02-01T10:09:00.000Z",
+      content: "<task-notification>\n<task-id>ach1</task-id>\n<status>completed</status>\n<result>The child fake is done.</result>\n</task-notification>" }) + "\n");
+    fs.writeFileSync(sub, [
+      JSON.stringify({ type: "assistant", timestamp: "2026-02-01T10:08:00.000Z", message: { role: "assistant",
+        content: [{ type: "tool_use", id: "toolu_ch1", name: "Agent", input: { description: "Child fake", prompt: "x" } }] } }),
+      JSON.stringify({ type: "user", timestamp: "2026-02-01T10:08:01.000Z", message: { role: "user",
+        content: [{ type: "tool_result", tool_use_id: "toolu_ch1", content: [{ type: "text", text: "Async agent launched successfully.\nagentId: ach1" }] }] } }),
+    ].join("\n") + "\n");
+    refreshIndex(root, "s-1", [f, sub]);
+    const got = readSubagent(root, "s-1", "toolu_ch1", "ended")!;
+    assert.equal(got.record.state, "done");
+    assert.equal(got.record.background, true);
+    assert.equal(got.result, "The child fake is done.");
+    assert.ok(fs.existsSync(path.join(root, ".state", "session-index", "s-1.subagents", "agent-ach1.txt")));
+  }));
+});
+
+describe("worktrees of written paths", () => {
+  // A center-like tree: code/r/main, code/r/a, code/r/a-2, and a symlink to code.
+  const tree = (root: string) => {
+    const code = path.join(root, "projects", "p", "code", "r");
+    for (const n of ["main", "a", "a-2"]) fs.mkdirSync(path.join(code, n, "src"), { recursive: true });
+    fs.symlinkSync(path.join(root, "projects", "p", "code"), path.join(root, "link"));
+    return [
+      { id: "p/r/main", path: path.join(code, "main"), is_main: true },
+      { id: "p/r/a", path: path.join(code, "a") },
+      { id: "p/r/a-2", path: path.join(code, "a-2") },
+    ];
+  };
+
+  it("maps an absolute path to the worktree that holds it", () => withStore((root) => {
+    const wts = tree(root);
+    fs.writeFileSync(path.join(wts[1].path, "src", "x.ts"), "");
+    assert.equal(worktreeOf(path.join(wts[1].path, "src", "x.ts"), wts), "p/r/a");
+    assert.equal(worktreeOf(wts[2].path, wts), "p/r/a-2");
+  }));
+
+  it("maps a path through a symlinked parent", () => withStore((root) => {
+    const wts = tree(root);
+    fs.writeFileSync(path.join(wts[2].path, "y.ts"), "");
+    assert.equal(worktreeOf(path.join(root, "link", "r", "a-2", "y.ts"), wts), "p/r/a-2");
+  }));
+
+  it("maps a deleted file by its nearest existing parent", () => withStore((root) => {
+    const wts = tree(root);
+    assert.equal(worktreeOf(path.join(wts[1].path, "gone", "deeper", "z.ts"), wts), "p/r/a");
+    assert.equal(worktreeOf(path.join(root, "link", "r", "a", "$W", "progress.md"), wts), "p/r/a");
+  }));
+
+  it("gives null in a main checkout and outside every worktree", () => withStore((root) => {
+    const wts = tree(root);
+    assert.equal(worktreeOf(path.join(wts[0].path, "src", "m.ts"), wts), null);
+    assert.equal(worktreeOf(path.join(root, "projects", "p", "notes", "n.md"), wts), null);
+    assert.equal(worktreeOf("/elsewhere/file.ts", wts), null);
+  }));
+
+  it("puts a session's written worktrees in the snapshot, and a goal's other ones in session_worktrees", async () => {
+    const root = tmpStore();
+    try {
+      const pdir = path.join(root, "projects", "p");
+      const code = path.join(pdir, "code", "r");
+      for (const n of ["main", "a", "b"]) fs.mkdirSync(path.join(code, n), { recursive: true });
+      fs.mkdirSync(path.join(pdir, "goals"), { recursive: true });
+      fs.writeFileSync(path.join(pdir, "PROJECT.md"), "---\nslug: p\n---\n");
+      fs.writeFileSync(path.join(pdir, "goals", "t.md"), "---\nstatus: active\nworktrees:\n  - code/r/a\n---\n");
+      const wt = (name: string) => ({ id: `p/r/${name}`, project: "p", repo: "r", name, path: path.join(code, name), is_main: name === "main", missing: false });
+      const wts = [wt("main"), wt("a"), wt("b")];
+      const write = (at: string, file: string) => JSON.stringify({ type: "assistant", timestamp: at, cwd: code, message: { role: "assistant",
+        content: [{ type: "tool_use", id: `toolu_${at.slice(17, 19)}`, name: "Write", input: { file_path: file, content: "x" } }] } });
+      const transcript = path.join(root, "proj", "s-1.jsonl");
+      fs.mkdirSync(path.dirname(transcript), { recursive: true });
+      fs.writeFileSync(transcript, [
+        write("2026-12-22T10:00:01.000Z", path.join(code, "a", "x.ts")),
+        write("2026-12-22T10:00:02.000Z", path.join(code, "main", "m.ts")),
+        write("2026-12-22T10:00:03.000Z", path.join(code, "b", "new", "y.ts")),
+        write("2026-12-22T10:00:04.000Z", path.join(code, "a", "x.ts")),
+        write("2026-12-22T10:00:05.000Z", path.join(code, "b", "z.ts")),
+      ].join("\n") + "\n");
+      fs.mkdirSync(path.join(root, ".state", "harness-sessions"), { recursive: true });
+      const at = new Date().toISOString();
+      fs.writeFileSync(path.join(root, ".state", "harness-sessions", "s-1.json"), JSON.stringify({
+        version: 1, session_id: "s-1", agent: "claude", mode: "interactive", goal: "p/t", state: "waiting", cwd: path.join(code, "a"),
+        started_at: at, last_activity: at, first_prompt: "Do it", turns: 1, transcript_path: transcript,
+      }));
+      storeChat(root, "s-1");
+      updateChat(root, "s-1", (m) => { m.events.push({ type: "attach", goal: "p/t", by: "user", at }); });
+      const c = new Center(root);
+      const rows = await c.sessions(wts, []);
+      const row = rows.find((r) => r.id === "s-1")!;
+      assert.deepEqual(row.writes, [
+        { worktree_id: "p/r/b", count: 2, last_at: "2026-12-22T10:00:05.000Z" },
+        { worktree_id: "p/r/a", count: 2, last_at: "2026-12-22T10:00:04.000Z" },
+      ]);
+      assert.equal(row.last_item_at, "2026-12-22T10:00:05.000Z");
+      const chats = c.chats(rows);
+      const chat = chats.find((x) => x.id === "s-1")!;
+      assert.deepEqual(chat.worktrees, ["p/r/b", "p/r/a"]);
+      assert.equal(chat.last_item_at, "2026-12-22T10:00:05.000Z");
+      const goals = c.goals([{ slug: "p", dir: pdir, status: "active", tracker: null }], wts, rows, chats);
+      const goal = goals.find((g) => g.id === "p/t")!;
+      assert.deepEqual(goal.worktree_ids, ["p/r/a"]);
+      assert.deepEqual(goal.session_worktrees, ["p/r/b"]);
+      // The scan does not read the index again when nothing changed.
+      const again = (await c.sessions(wts, [])).find((r) => r.id === "s-1")!;
+      assert.deepEqual(again.writes, row.writes);
+      // Detached: the session's worktrees leave session_worktrees, though its record still names the goal.
+      updateChat(root, "s-1", (m) => { m.events.push({ type: "detach", goal: "p/t", by: "user", at: new Date().toISOString() }); });
+      const rows2 = await c.sessions(wts, []);
+      const detached = c.goals([{ slug: "p", dir: pdir, status: "active", tracker: null }], wts, rows2, c.chats(rows2));
+      assert.deepEqual(detached.find((g) => g.id === "p/t")!.session_worktrees, []);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+test("a session whose index the pass did not read to the end takes last_item_at from its transcript's mtime", async () => {
+  const root = tmpStore();
+  try {
+    const transcript = path.join(root, "proj", "s-2.jsonl");
+    fs.mkdirSync(path.dirname(transcript), { recursive: true });
+    const line = (i: number) => JSON.stringify({ type: "user", timestamp: `2026-12-22T10:00:0${i}.000Z`, message: { role: "user", content: "x".repeat(200) } });
+    fs.writeFileSync(transcript, [1, 2, 3, 4].map(line).join("\n") + "\n");
+    const mt = new Date("2026-12-22T11:30:00.000Z");
+    fs.utimesSync(transcript, mt, mt);
+    fs.mkdirSync(path.join(root, ".state", "harness-sessions"), { recursive: true });
+    const at = new Date().toISOString();
+    fs.writeFileSync(path.join(root, ".state", "harness-sessions", "s-2.json"), JSON.stringify({
+      version: 1, session_id: "s-2", agent: "claude", mode: "interactive", goal: null, state: "working", cwd: root,
+      started_at: at, last_activity: at, turns: 1, transcript_path: transcript,
+    }));
+    const c = new Center(root);
+    c.indexBytesPerPass = 300; // about one line of the four
+    const row = (await c.sessions([], [])).find((r) => r.id === "s-2")!;
+    const idx = readIndex(root, "s-2")!;
+    assert.equal(idx.complete, false);
+    assert.equal(idx.last_item_at, "2026-12-22T10:00:01.000Z");
+    assert.equal(row.last_item_at, "2026-12-22T11:30:00.000Z");
+    // Read to the end: the index's own time again.
+    c.indexBytesPerPass = 1 << 20;
+    const done = (await c.sessions([], [])).find((r) => r.id === "s-2")!;
+    assert.equal(readIndex(root, "s-2")!.complete, true);
+    assert.equal(done.last_item_at, "2026-12-22T10:00:04.000Z");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("working_item_at takes the log time only from the harness sessions that work now", async () => {
+  const root = tmpStore();
+  try {
+    const at = new Date().toISOString();
+    const transcript = (sid: string) => {
+      const f = path.join(root, "proj", `${sid}.jsonl`);
+      fs.mkdirSync(path.dirname(f), { recursive: true });
+      fs.writeFileSync(f, JSON.stringify({ type: "user", timestamp: "2026-12-22T10:00:05.000Z", message: { role: "user", content: "x" } }) + "\n");
+      return f;
+    };
+    const record = (sid: string) => {
+      fs.mkdirSync(path.join(root, ".state", "harness-sessions"), { recursive: true });
+      fs.writeFileSync(path.join(root, ".state", "harness-sessions", `${sid}.json`), JSON.stringify({
+        version: 1, session_id: sid, agent: "claude", mode: "dispatched", goal: null, state: "waiting", cwd: root,
+        started_at: at, last_activity: at, turns: 1, transcript_path: transcript(sid),
+      }));
+    };
+    const c = new Center(root);
+    const chatNow = async () => {
+      const chats = c.chats(await c.sessions([], []));
+      return chats.find((x) => x.id === chat.chat_id)!;
+    };
+    const chat = createChat(root, "p", "Two agents");
+    // A finished Claude turn with a log time.
+    createDispatch(root, { ...metaFor(ID_A), chat_id: chat.chat_id, agent: "claude", session_id: "sess-old", created_at: at });
+    appendItems(root, ID_A, [{ type: "user", text: "a", at }, { type: "turn_end", at, ok: true, exit_code: 0, tokens: null }]);
+    record("sess-old");
+    // A Codex turn that runs: it has no log time.
+    createDispatch(root, { ...metaFor(ID_B), chat_id: chat.chat_id, agent: "codex", session_id: "sess-codex", created_at: at });
+    assert.ok(takeLock(root, ID_B, process.pid));
+    let got = await chatNow();
+    assert.equal(got.state, "working");
+    assert.equal(got.last_item_at, "2026-12-22T10:00:05.000Z");
+    assert.deepEqual(got.working_item_at, {});
+    releaseLock(root, ID_B);
+    // A Claude turn that no record names yet.
+    createDispatch(root, { ...metaFor(ID_C), chat_id: chat.chat_id, agent: "claude", session_id: "sess-new", created_at: at });
+    assert.ok(takeLock(root, ID_C, process.pid));
+    got = await chatNow();
+    assert.equal(got.state, "working");
+    assert.deepEqual(got.working_item_at, {});
+    // Its record arrives: the time is that session's, under its dispatch.
+    record("sess-new");
+    assert.deepEqual((await chatNow()).working_item_at, { [ID_C]: "2026-12-22T10:00:05.000Z" });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("working_item_at is never earlier than the start of the current turn", async () => {
+  const root = tmpStore();
+  try {
+    const now = Date.now();
+    const iso = (ms: number) => new Date(ms).toISOString();
+    const quiet = iso(now - 15 * 60_000);
+    const start = iso(now);
+    const record = (sid: string, over: Record<string, unknown>) => {
+      const f = path.join(root, "proj", `${sid}.jsonl`);
+      fs.mkdirSync(path.dirname(f), { recursive: true });
+      fs.writeFileSync(f, JSON.stringify({ type: "user", timestamp: quiet, message: { role: "user", content: "x" } }) + "\n");
+      fs.mkdirSync(path.join(root, ".state", "harness-sessions"), { recursive: true });
+      fs.writeFileSync(path.join(root, ".state", "harness-sessions", `${sid}.json`), JSON.stringify({
+        version: 1, session_id: sid, agent: "claude", goal: null, cwd: root, started_at: quiet, last_activity: start,
+        turns: 1, transcript_path: f, ...over,
+      }));
+    };
+    const c = new Center(root);
+    const timesOf = async (id: string) => c.chats(await c.sessions([], [])).find((x) => x.id === id)!.working_item_at;
+    // A turn of the page: its record still has the last turn; the dispatch has the new user item.
+    const page = createChat(root, "p", "Page");
+    createDispatch(root, { ...metaFor(ID_A), chat_id: page.chat_id, agent: "claude", session_id: "sess-page", created_at: quiet });
+    record("sess-page", { mode: "dispatched", state: "waiting", turn_started: quiet });
+    appendItems(root, ID_A, [{ type: "user", text: "a", at: quiet }, { type: "turn_end", at: quiet, ok: true, exit_code: 0, tokens: null },
+      { type: "user", text: "b", at: start }]);
+    assert.ok(takeLock(root, ID_A, process.pid));
+    assert.deepEqual(await timesOf(page.chat_id), { [ID_A]: start });
+    // A turn typed in a terminal: the record has turn_started.
+    const term = createChat(root, "p", "Terminal");
+    createDispatch(root, { ...metaFor(ID_B), chat_id: term.chat_id, agent: "claude", session_id: "sess-term", created_at: quiet });
+    record("sess-term", { mode: "interactive", state: "working", turn_started: start });
+    assert.deepEqual(await timesOf(term.chat_id), { [ID_B]: start });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("unansweredCount counts unresolved threads that end with someone else's comment", () => {
+  const thread = (isResolved: boolean, ...authors: (string | null)[]) => ({ isResolved, comments: authors.map((author) => ({ author })) });
+  assert.equal(unansweredCount([thread(true, "rev")], "me"), 0);
+  assert.equal(unansweredCount([thread(false, "rev", "me")], "me"), 0);
+  assert.equal(unansweredCount([thread(false, "me", "rev")], "me"), 1);
+  assert.equal(unansweredCount([thread(false, null)], "me"), 1); // a deleted account is not the author
+  assert.equal(unansweredCount([thread(false)], "me"), 0);
+  assert.equal(unansweredCount([], "me"), 0);
+});
+
+// ---- goal and project summaries ----
+
+test("parseGroupSummary keeps the first two sentences, at most 300 characters", async () => {
+  const { parseGroupSummary } = await import("../dashboard/server/group-summaries.ts");
+  assert.equal(parseGroupSummary("  The page lists goals.\nTests pass in scan.ts! Review is next. "), "The page lists goals. Tests pass in scan.ts!");
+  assert.equal(parseGroupSummary("x".repeat(400))!.length, 300);
+  assert.equal(parseGroupSummary(" \n "), null);
+});
+
+test("needsSummary runs for a changed goal text or newer session activity", async () => {
+  const { needsSummary } = await import("../dashboard/server/group-summaries.ts");
+  const stored = { activity_at: 100, body_hash: "a", ran_at: 1000 };
+  const due = (activityAt: number | null, hash: string) => needsSummary(stored, { activityAt, hash }, 0, 5000);
+  assert.equal(needsSummary(null, { activityAt: null, hash: "a" }, 900, 5000), true);
+  assert.equal(due(100, "a"), false, "nothing changed, whatever the file time is");
+  assert.equal(due(null, "a"), false);
+  assert.equal(due(99, "a"), false);
+  assert.equal(due(101, "a"), true);
+  assert.equal(due(100, "b"), true);
+});
+
+test("needsSummary waits out the minimum interval between runs", async () => {
+  const { needsSummary, GOAL_INTERVAL, PROJECT_INTERVAL } = await import("../dashboard/server/group-summaries.ts");
+  assert.deepEqual([GOAL_INTERVAL, PROJECT_INTERVAL], [15 * 60, 30 * 60]);
+  const stored = { activity_at: 100, body_hash: "a", ran_at: 1000 };
+  const changed = { activityAt: 200, hash: "b" };
+  assert.equal(needsSummary(stored, changed, GOAL_INTERVAL, 1000 + GOAL_INTERVAL - 1), false);
+  assert.equal(needsSummary(stored, changed, GOAL_INTERVAL, 1000 + GOAL_INTERVAL), true);
+});
+
+test("isActive: only an active status gets a new summary", async () => {
+  const { isActive } = await import("../dashboard/server/group-summaries.ts");
+  assert.deepEqual(["active", "paused", "done", "abandoned", "none"].map((status) => isActive({ status })), [true, false, false, false, false]);
+});
+
+/** A center with one project and one goal, and the stored summaries of both when asked. */
+function summaryCenter(root: string, stored: boolean) {
+  const w = (rel: string, text: string) => {
+    fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+    fs.writeFileSync(path.join(root, rel), text);
+  };
+  w("projects/p/PROJECT.md", "---\nslug: p\n---\n## Goal\nShip the page.\n");
+  w("projects/p/goals/t.md", "---\nstatus: active\n---\n# Goal view\nAdd the view.\n");
+  if (!stored) return;
+  w(".state/goal-summaries/p__t.json", JSON.stringify({ text: "Goal line.", at: "2026-12-20T10:00:00Z", activity_at: 1 }));
+  w(".state/project-summaries/p.json", JSON.stringify({ text: "Project line.", at: "2026-12-20T11:00:00Z", activity_at: 1 }));
+}
+
+const assembleBare = (root: string) =>
+  new Center(root).assemble({ projects: [], repos: [], worktrees: [], errors: [], at: "2026-12-20T12:00:00Z", seconds: 0 });
+
+test("the snapshot carries the stored goal and project summaries", async () => {
+  const tmp = path.join(ROOT, ".tmp");
+  fs.mkdirSync(tmp, { recursive: true });
+  const root = fs.mkdtempSync(path.join(tmp, "summaries-"));
+  try {
+    summaryCenter(root, false);
+    let snap = await assembleBare(root);
+    assert.deepEqual([snap.goals[0].summary, snap.projects[0].summary], [null, null]);
+    summaryCenter(root, true);
+    snap = await assembleBare(root);
+    assert.deepEqual(snap.goals[0].summary, { text: "Goal line.", at: "2026-12-20T10:00:00Z" });
+    assert.deepEqual(snap.projects[0].summary, { text: "Project line.", at: "2026-12-20T11:00:00Z" });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("group summaries run the command once per change, goals before their project", async () => {
+  const { considerGroups } = await import("../dashboard/server/group-summaries.ts");
+  const { Summarizer, setSummarizer } = await import("../dashboard/server/summarizer.ts");
+  const tmp = path.join(ROOT, ".tmp");
+  fs.mkdirSync(tmp, { recursive: true });
+  const root = fs.mkdtempSync(path.join(tmp, "summaries-"));
+  try {
+    summaryCenter(root, false);
+    const snap = await assembleBare(root);
+    let done = 0;
+    const s = new Summarizer(root, () => { done++; });
+    const idle = async (n: number) => {
+      const deadline = Date.now() + 10000;
+      while (done < n) {
+        if (Date.now() > deadline) assert.fail(`only ${done} of ${n} runs finished`);
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    };
+    const stored = (rel: string) => path.join(root, ".state", rel);
+
+    setSummarizer(root, { enabled: false, command: "echo Never." });
+    considerGroups(s, snap);
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(done, 0);
+    assert.equal(fs.existsSync(stored("goal-summaries")), false);
+
+    // The reply names what the command read.
+    setSummarizer(root, { enabled: true, command: `in="$(cat)"; case "$in" in *"Goal summary: Saw the goal."*) echo 'Saw the project.' ;; *"Add the view."*) echo 'Saw the goal.' ;; *) exit 1 ;; esac` });
+    considerGroups(s, snap);
+    considerGroups(s, snap); // the same job is running: not queued again
+    await idle(1);
+    considerGroups(s, snap);
+    await idle(2);
+    considerGroups(s, snap);
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(done, 2);
+    assert.equal(JSON.parse(fs.readFileSync(stored("goal-summaries/p__t.json"), "utf8")).text, "Saw the goal.");
+    assert.equal(JSON.parse(fs.readFileSync(stored("project-summaries/p.json"), "utf8")).text, "Saw the project.");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a new goal summary makes its project due, also when the project already read the old one", async () => {
+  const { considerGroups } = await import("../dashboard/server/group-summaries.ts");
+  const { Summarizer, setSummarizer } = await import("../dashboard/server/summarizer.ts");
+  const tmp = path.join(ROOT, ".tmp");
+  fs.mkdirSync(tmp, { recursive: true });
+  const root = fs.mkdtempSync(path.join(tmp, "summaries-"));
+  try {
+    summaryCenter(root, false);
+    const snap = await assembleBare(root);
+    const goalStore = path.join(root, ".state", "goal-summaries", "p__t.json");
+    const projectStore = path.join(root, ".state", "project-summaries", "p.json");
+    const read = (f: string) => JSON.parse(fs.readFileSync(f, "utf8"));
+    const write = (f: string, v: object) => {
+      fs.mkdirSync(path.dirname(f), { recursive: true });
+      fs.writeFileSync(f, JSON.stringify(v));
+    };
+    let done = 0;
+    const s = new Summarizer(root, () => { done++; });
+    const run = async () => {
+      const want = done + 1;
+      considerGroups(s, snap);
+      const deadline = Date.now() + 10000;
+      while (done < want) {
+        if (Date.now() > deadline) assert.fail("no run finished");
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    };
+    setSummarizer(root, { command: "echo Line." });
+    // The goal changed but ran just now, so the project does not wait for it.
+    const goal = { text: "Old.", at: "2026-12-20T10:00:00Z", activity_at: 0, body_hash: "old", ran_at: Date.now() / 1000 };
+    write(goalStore, goal);
+    await run();
+    assert.equal(done, 1);
+    const first = read(projectStore);
+    // The goal's next run ends; the project's interval is over.
+    write(goalStore, { ...goal, text: "New.", at: "2026-12-20T10:15:00Z" });
+    write(projectStore, { ...first, ran_at: 0 });
+    await run(); // the goal is still inside its interval, so this run is the project's
+    assert.notEqual(read(projectStore).body_hash, first.body_hash);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("session summaries run before group jobs, and the contexts hold what they should", async () => {
+  const { considerGroups } = await import("../dashboard/server/group-summaries.ts");
+  const { Summarizer, setSummarizer, contextFile, summaryFile } = await import("../dashboard/server/summarizer.ts");
+  const tmp = path.join(ROOT, ".tmp");
+  fs.mkdirSync(tmp, { recursive: true });
+  const root = fs.mkdtempSync(path.join(tmp, "summaries-"));
+  try {
+    summaryCenter(root, false);
+    const w = (file: string, text: string) => {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, text);
+    };
+    const goals = path.join(root, "projects", "p", "goals");
+    w(path.join(goals, "t.md"), `---\nstatus: active\n---\n${"b".repeat(4000)}CUT\n`);
+    w(path.join(goals, "old.md"), "---\nstatus: done\n---\n# Old goal\n");
+    w(path.join(root, ".state", "goal-summaries", "p__old.json"), JSON.stringify({ text: "Finished line.", at: "2026-12-20T10:00:00Z" }));
+    for (const [id, doing] of [["older", "Old work"], ["newer", "New work"]]) w(summaryFile(root, id), JSON.stringify({ doing, source: 0 }));
+    w(contextFile(root, "wait"), "User: hi");
+    const snap = await assembleBare(root);
+    snap.sessions = [{ id: "c", goals: ["p/t"], last_at: "2026-12-20T12:00:00Z" }];
+    snap.harness_sessions = [
+      { id: "older", chat_id: "c", last_activity: "2026-12-20T10:00:00Z" },
+      { id: "newer", chat_id: "c", last_activity: "2026-12-20T11:00:00Z" },
+    ];
+    const log = path.join(root, "stdin.log");
+    setSummarizer(root, { command: `cat >>'${log}'; echo '====' >>'${log}'; echo 'Doing: A.'` });
+    let done = 0;
+    const s = new Summarizer(root, () => { done++; });
+    let release = () => {};
+    s.queueLater("first", () => new Promise<void>((r) => { release = r; }));
+    considerGroups(s, snap);
+    s.consider([{ id: "wait", state: "waiting" }]);
+    release();
+    const deadline = Date.now() + 10000;
+    while (done < 3) {
+      if (Date.now() > deadline) assert.fail(`only ${done} of 3 runs finished`);
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    const [session, goal] = fs.readFileSync(log, "utf8").split("====\n");
+    assert.match(session, /User: hi/);
+    assert.match(goal, /- Doing: New work\./);
+    assert.doesNotMatch(goal, /Old work|CUT|status: active/);
+    // The project waited for its goal; now it runs, without the finished goal.
+    considerGroups(s, snap);
+    while (done < 4) {
+      if (Date.now() > deadline) assert.fail("the project did not run");
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    const project = fs.readFileSync(log, "utf8").split("====\n")[2];
+    assert.match(project, /Goal summary: Doing: A\./);
+    assert.doesNotMatch(project, /Finished line/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

@@ -30,10 +30,14 @@ export interface Goal {
   worktree_keys?: string[]
   /** The listed worktrees found on this machine, in the listed order (an orphan row: its own). */
   worktree_ids: string[]
+  /** Worktrees that the goal's sessions wrote to and that are not in worktree_ids, newest write first. Its sessions: those attached to the goal now. */
+  session_worktrees: string[]
   updated?: string | null
   last_activity: string | null
   sessions: string[]
   goal_rel?: string
+  /** At most two sentences from the summarizer; null before the first run. */
+  summary: { text: string; at: string } | null
 }
 
 export interface PullRequest {
@@ -45,6 +49,8 @@ export interface PullRequest {
   isDraft: boolean
   mergedAt: string | null
   reviewDecision: string | null
+  /** Open PRs: review threads not resolved, last comment not by the PR author. Null when unknown. */
+  unanswered: number | null
   headRefOid: string
   mergeCommit: string | null
   stale?: boolean
@@ -127,7 +133,7 @@ export interface HarnessSession {
   /** The agent's last reply before it stopped, shortened. */
   last_message?: string | null
   /** Written by the configured summarizer command while the session waits; see Settings. */
-  summary?: { doing: string | null; needs_you: string | null; at: string | null; error: string | null } | null
+  summary?: { doing: string | null; needs_you: string | null; asks: boolean | null; at: string | null; error: string | null } | null
   compactions: number
   turns: number
   /** When the current turn started (the last prompt you sent); missing in records from before. */
@@ -141,6 +147,28 @@ export interface HarnessSession {
   dispatch?: { id: string; running: boolean; failed: boolean; tokens: Tokens; agent?: string; isolated?: boolean; chat_id?: string | null } | null
   /** Set when a session's session runs in a terminal now (mode is then interactive). */
   terminal?: { pid: number }
+  /**
+   * When its log last got an item. While the server has not read the whole
+   * transcript, the newest change time of its transcript files when that is newer.
+   * Null when the agent keeps no transcript index (Codex) or none is built yet.
+   */
+  last_item_at: string | null
+  /** The worktrees it wrote files in (main checkouts not counted), newest write first. */
+  writes: { worktree_id: string; count: number; last_at: string }[]
+  /** How many subagents it started; 0 when the agent keeps no transcript index (Codex). */
+  subagents?: number
+}
+
+/** One subagent a harness session started (server transcript-index.ts). */
+export interface SubagentRecord {
+  id: string
+  description: string | null
+  type: string | null
+  background: boolean
+  started_at: string
+  ended_at: string | null
+  state: "running" | "done" | "failed" | "unknown"
+  result_chars: number | null
 }
 
 /** Token counts of a dispatched session, summed over its turns. */
@@ -167,18 +195,17 @@ export interface DispatchLog {
   stale: boolean
 }
 
-/** GET /api/session/dir: one entry of a worktree folder. */
-export interface DirEntry { name: string; dir: boolean }
-
 /** GET /api/session/files?id=: what a session can open. Every path is relative to the center root. */
 export interface SessionFiles {
-  /** Files the session's agents read or edited, newest first. */
-  recent: { path: string; action: "read" | "edit"; agent: string; at: string }[]
+  /** The files the session changed: its worktrees in stage order, then the project's files (worktree null). */
+  groups: FileGroup[]
   /** Attached goals' goal files, the project's notes (newest first), PROJECT.md. */
   docs: string[]
-  /** id: "project/repo/name". dirty: changed files, untracked not counted. */
-  worktrees: { id: string; path: string; dirty: number }[]
 }
+
+/** Lines against the last commit; null for a binary file or one git does not count. */
+export interface ChangedFile { path: string; added: number | null; removed: number | null; deleted?: boolean }
+export interface FileGroup { worktree: string | null; repo: string | null; branch: string | null; files: ChangedFile[] }
 
 /** GET /api/file: one text file, with the mtime a save sends back. */
 /** encoding: how the server read the bytes (server chat-files.ts decodeText); only "utf-8" can be saved. */
@@ -205,12 +232,22 @@ export interface Session {
   /** Finished turns, and their count at the last automatic title run. */
   turns: number
   auto_title_turns: number | null
-  /** You archived it. A new prompt or message takes it out of the archive. */
+  /** You archived it. A later turn takes it out of the archive. */
   archived: boolean
+  /** When the snooze ends; null when not snoozed. A later turn ends the snooze early. */
+  snoozed_until: string | null
+  /** "app": this center ran a turn of the session. "terminal": it did not. */
+  origin: "app" | "terminal"
   /** The command that continues the session in a terminal; null before it has a harness session id. */
   resume: string | null
   /** The harness session that runs in a terminal now: the page does not send until it ends or you take it over. */
   terminal: { session_id: string; agent: string; pid: number; resume: string | null } | null
+  /** The worktrees its harness sessions wrote to, newest write first. */
+  worktrees: string[]
+  /** The newest last_item_at of its harness sessions. */
+  last_item_at: string | null
+  /** By dispatch id, for each harness session that works now: its last_item_at, or its turn's start when newer. None for one without last_item_at. */
+  working_item_at: Record<string, string>
 }
 
 /** An attach or detach, as stored in the session (server chat.ts). */
@@ -252,6 +289,8 @@ export interface Project {
   flags: Reason[]
   size_kb: number | null
   goals: Record<Bucket, number>
+  /** At most two sentences from the summarizer; null before the first run. */
+  summary: { text: string; at: string } | null
 }
 
 export interface Snapshot {

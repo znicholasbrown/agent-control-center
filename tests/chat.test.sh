@@ -252,6 +252,18 @@ check "archive takes many chats; an unknown one exits 2 and does not stop the ot
 run session unarchive "$chat" "$two"
 run session archive 00000000-0000-0000-0000-000000000000
 check "archive of a missing chat exits 2" '[ $rc = 2 ] && one_err'
+iso_in() { jq -nr "now + $1 | floor | todate"; }
+run session snooze --until "$(iso_in 3600)" "$chat"
+check "snooze exits 0 and sets snoozed_until and snoozed_at" \
+  '[ $rc = 0 ] && [ "$(jq -c "[.snoozed_until, .snoozed_at | type]" "$CD/$chat/meta.json")" = "[\"string\",\"string\"]" ]'
+sum="$(cksum <"$CD/$chat/meta.json")"
+run session snooze --until "$(iso_in -3600)" "$chat"
+check "snooze until a past time exits non-zero and leaves the meta" '[ $rc != 0 ] && one_err && [ "$(cksum <"$CD/$chat/meta.json")" = "$sum" ]'
+run session snooze --until junk "$chat"
+check "snooze until junk exits non-zero" '[ $rc != 0 ] && one_err'
+run session unsnooze "$chat"
+check "unsnooze removes snoozed_until and snoozed_at" \
+  '[ $rc = 0 ] && [ "$(jq -c "[has(\"snoozed_until\"), has(\"snoozed_at\")]" "$CD/$chat/meta.json")" = "[false,false]" ]'
 run session archive "$chat"
 reset
 run session send "$chat" --agent codex --wait -- six

@@ -11,6 +11,8 @@ trap '"$D" stop >/dev/null 2>&1; rm -rf "$TMP"' EXIT
 
 "$ROOT/dashboard/ensure-deps.sh" || exit 1   # the page's node modules
 mkdir -p "$C/bin" "$C/projects" "$C/dashboard"
+. "$ROOT/tests/no-summarizer.sh"
+no_summarizer "$C"
 cp -R "$ROOT/dashboard/server" "$ROOT/dashboard/ensure-deps.sh" "$C/dashboard/"
 ln -s "$ROOT/dashboard/web-src" "$C/dashboard/web-src"
 cp "$ROOT/bin/dashboard" "$D"
@@ -46,6 +48,7 @@ kill "$other"; wait "$other" 2>/dev/null
 # without --port: the first free port from 7480, so two checkouts run at once
 C3="$TMP/center3"
 mkdir -p "$C3/bin" "$C3/projects" "$C3/dashboard"
+no_summarizer "$C3"
 cp -R "$C/dashboard/server" "$C/dashboard/ensure-deps.sh" "$C3/dashboard/"
 ln -s "$ROOT/dashboard/web-src" "$C3/dashboard/web-src"
 cp "$D" "$C3/bin/dashboard"
@@ -275,6 +278,16 @@ code="$(post "$TOKEN" /api/session/archive '{"ids":["'"$CID"'"]}')"
 check "chat archive: no archived is 400" "$code" 400
 check "chat archive: no ids is 400" "$(post "$TOKEN" /api/session/archive '{"ids":[],"archived":true}')" 400
 check "chat archive: an id that starts with - is 400" "$(post "$TOKEN" /api/session/archive '{"ids":["--x"],"archived":true}')" 400
+until="$(node -e 'console.log(new Date(Date.now() + 3600e3).toISOString())')"
+code="$(post "$TOKEN" /api/session/snooze '{"ids":["'"$CID"'"],"until":"'"$until"'"}')"
+check "chat snooze answers 200" "$code" 200
+check "chat snooze args"           "$(tail -1 "$C/acc.args")" "session snooze --until $until $CID"
+code="$(post "$TOKEN" /api/session/snooze '{"ids":["'"$CID"'"],"until":null}')"
+check "chat unsnooze answers 200" "$code" 200
+check "chat unsnooze args"         "$(tail -1 "$C/acc.args")" "session unsnooze $CID"
+check "chat snooze: a past time is 400" "$(post "$TOKEN" /api/session/snooze '{"ids":["'"$CID"'"],"until":"2020-01-01T00:00:00Z"}')" 400
+check "chat snooze: an unreadable time is 400" "$(post "$TOKEN" /api/session/snooze '{"ids":["'"$CID"'"],"until":"junk"}')" 400
+check "chat snooze: a refused time runs nothing" "$(tail -1 "$C/acc.args")" "session unsnooze $CID"
 code="$(post "$TOKEN" /api/session/delete '{"id":"dddddddd-0000-0000-0000-0000000000aa"}')"
 check "chat delete answers 200" "$code" 200
 check "chat delete args"           "$(tail -1 "$C/acc.args")" "session rm dddddddd-0000-0000-0000-0000000000aa"
@@ -334,10 +347,9 @@ check "save: a file that is not UTF-8 is 415" "$(post "$TOKEN" /api/file/save "{
 check "save: the file stays as it was" "$(printf 'caf\351\n' | cmp -s - "$C/projects/p/notes/latin.txt" && echo same)" "same"
 check "GET file: unknown chat is 404" "$(get "/api/file?session=dddddddd-0000-0000-0000-0000000000ff&path=projects/p/notes/n.md")" 404
 check "GET chat files: answers 200" "$(get "/api/session/files?id=$CID")" 200
-check "GET chat files: docs"      "$(jq -c '[.docs[0], .docs[-1], (.recent | length), (.worktrees | length)]' "$TMP/resp")" '["projects/p/goals/t.md","projects/p/PROJECT.md",0,0]'
+check "GET chat files: docs"      "$(jq -c '[.docs[0], .docs[-1], (.groups | length)]' "$TMP/resp")" '["projects/p/goals/t.md","projects/p/PROJECT.md",0]'
 check "GET chat search: answers 200" "$(get "/api/session/search?id=$CID&q=NOTES/N.MD")" 200
 check "GET chat search: finds the note" "$(jq -c .paths "$TMP/resp")" '["projects/p/notes/n.md"]'
-check "GET chat search: in a path that is not one of the chat's worktrees is 400" "$(get "/api/session/search?id=$CID&q=&in=projects/p/notes")" 400
 NF=projects/p/notes/n.md
 code="$(post "$TOKEN" /api/file/save "{\"session\":\"$CID\",\"path\":\"$NF\",\"text\":\"two\\n\",\"mtime\":$(node -e 'console.log(require("fs").statSync(process.argv[1]).mtimeMs)' "$C/$NF")}")"
 check "save: answers 200"         "$code" 200
@@ -363,6 +375,7 @@ kill "$srv"; wait "$srv" 2>/dev/null
 # turn: the server strips ACC_AGENT, ACC_CHAT, and ACC_GOAL from the real acc.
 C2="$TMP/center2"
 mkdir -p "$C2/bin" "$C2/dashboard" "$C2/projects/p/goals"
+no_summarizer "$C2"
 cp -R "$ROOT/dashboard/server" "$C2/dashboard/"
 ln -s "$ROOT/dashboard/web-src" "$C2/dashboard/web-src"
 cp "$ROOT/bin/acc" "$C2/bin/acc"
@@ -384,6 +397,7 @@ kill "$srv"; wait "$srv" 2>/dev/null
 # does not read text from stdin; it must not run. Here it writes a marker.
 C5="$TMP/center5"
 mkdir -p "$C5/bin" "$C5/projects/p/goals"
+no_summarizer "$C5"
 printf '#!/usr/bin/env bash\ntouch "$(dirname "$0")/../ran-center-acc"\n' >"$C5/bin/acc"; chmod +x "$C5/bin/acc"
 echo "name=sandbox5" >"$C5/.control-center"
 printf -- '---\nslug: p\n---\n' >"$C5/projects/p/PROJECT.md"
@@ -395,6 +409,15 @@ TOKEN="$(curl -s "http://127.0.0.1:$PORT/" | sed -n 's/.*name="cc-token" content
 check "own acc: rename answers 200" "$(post "$TOKEN" /api/session/rename '{"id":"'"$CID5"'","title":"Fix the slash / bug"}')" 200
 check "own acc: the title arrives, not a dash" "$(jq -r .title "$C5/.state/sessions/$CID5/meta.json")" "Fix the slash / bug"
 check "own acc: the center's acc did not run" "$([ -e "$C5/ran-center-acc" ] && echo ran || echo no)" no
+settings_rule() { curl -s "http://127.0.0.1:$PORT/api/settings" | jq -c .queue.snooze_rule; }
+check "snooze rule: none at first"   "$(settings_rule)" null
+check "snooze rule: POST answers 200" "$(post "$TOKEN" /api/settings/queue '{"snooze_rule":"mon10"}')" 200
+check "snooze rule: GET returns it"  "$(settings_rule)" '"mon10"'
+post "$TOKEN" /api/settings/queue '{"snooze_rule":{"at":"2026-12-28T09:00:00.000Z"}}' >/dev/null
+check "snooze rule: a chosen time round-trips" "$(settings_rule)" '{"at":"2026-12-28T09:00:00.000Z"}'
+check "snooze rule: a bad rule is 400" "$(post "$TOKEN" /api/settings/queue '{"snooze_rule":"2h"}')" 400
+check "snooze rule: no rule is 400"  "$(post "$TOKEN" /api/settings/queue '{}')" 400
+check "snooze rule: a bad body keeps the rule" "$(settings_rule)" '{"at":"2026-12-28T09:00:00.000Z"}'
 kill "$srv"; wait "$srv" 2>/dev/null
 
 [ "$fail" = 0 ] && echo "PASS" || { echo "FAIL"; exit 1; }

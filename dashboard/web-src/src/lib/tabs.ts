@@ -22,6 +22,12 @@ export function withoutTab(t: TabList, id: string): TabList {
   return { open, active: open[Math.min(i, open.length - 1)] ?? null }
 }
 
+/** Where Focus opens: the last active tab, else the first open tab, else the New session screen. */
+export function focusTarget(openTabs: string[], lastActive: string | null): string {
+  const id = lastActive && openTabs.includes(lastActive) ? lastActive : openTabs[0]
+  return id ? `/sessions/${encodeURIComponent(id)}` : "/sessions/new"
+}
+
 /** Move a tab to the place of another tab (drag to reorder). */
 export function moveTab(open: string[], id: string, to: string): string[] {
   const from = open.indexOf(id), at = open.indexOf(to)
@@ -63,4 +69,29 @@ export function startingTabs(chats: Pick<Session, "id" | "state" | "last_at" | "
     .sort((a, b) => (a.last_at < b.last_at ? 1 : a.last_at > b.last_at ? -1 : 0))
     .slice(0, STARTING_TABS)
     .map((c) => c.id)
+}
+
+/** The project filter as stored (lib/session-tabs.ts focusProject): a project that is not listed reads as null, All projects. */
+export function storedProject(raw: string | null, projects: string[]): string | null {
+  return raw && projects.includes(raw) ? raw : null
+}
+
+/** The sessions the New session screen offers to pick up: not archived, newest first, of one project when set. */
+export function pickSessions(sessions: Session[], project: string | null): Session[] {
+  return sessions
+    .filter((s) => !s.archived && (!project || s.project === project))
+    .sort((a, b) => (a.last_at < b.last_at ? 1 : a.last_at > b.last_at ? -1 : 0))
+}
+
+/** Where picking a session goes: its page. An open session switches to its tab; any other gets a new tab. */
+export function pickTarget(id: string, openTabs: string[]): { path: string; newTab: boolean } {
+  return { path: `/sessions/${encodeURIComponent(id)}`, newTab: !openTabs.includes(id) }
+}
+
+/**
+ * The project of the New session box: the project the switcher picks, unless the
+ * box's own is held (you chose it, or a link or a kept draft set it).
+ */
+export function boxProject(focus: string | null, current: string, held: boolean): string {
+  return held || !focus ? current : focus
 }

@@ -3,7 +3,7 @@
 // language over every session, archived ones too, newest activity first. A
 // row: the state glyph, the title, "Open as a tab" when the session has a tab,
 // the text around the first word you typed, the goal or project, the harness,
-// and the time. Opened from the goal list's Search and the command palette. Enter in the field opens the first result.
+// and the time. Opened from the command palette. Enter in the field opens the first result.
 import { computed } from "vue"
 import { RouterLink } from "vue-router"
 import { MessagesSquare } from "@lucide/vue"

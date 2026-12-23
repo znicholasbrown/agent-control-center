@@ -13,8 +13,8 @@ import type { Session, CheckResult, Project, Repo, HarnessSession, Snapshot, Goa
 // Change the key's version when the state's shape changes: the page draws the
 // cached copy before the fresh state arrives, so a copy in the old shape can
 // crash it. The old copies are removed so they do not use up the quota.
-const CACHE_KEY = "acc.snapshot.v4"
-const OLD_CACHE_KEYS = ["acc.snapshot.v1", "acc.snapshot.v2", "acc.snapshot.v3"]   // older key names
+const CACHE_KEY = "acc.snapshot.v6"
+const OLD_CACHE_KEYS = ["acc.snapshot.v1", "acc.snapshot.v2", "acc.snapshot.v3", "acc.snapshot.v4", "acc.snapshot.v5"]   // older key names
 let lastKey = ""
 function readCache(): Snapshot | null {
   try {

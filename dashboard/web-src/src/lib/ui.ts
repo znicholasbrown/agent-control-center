@@ -2,20 +2,23 @@
 // details panel (all in the URL), plus the confirm dialog.
 import { computed, defineComponent, reactive, ref, watch } from "vue"
 import { createRouter, createWebHistory, type LocationQuery } from "vue-router"
+import { tabsState } from "./last-seen"
 import { parse, setProject } from "./query"
+import { sessions, snapshot } from "./store"
+import { focusTarget } from "./tabs"
 
 const Empty = defineComponent({ render: () => null })
 
-export type View = "home" | "goals" | "worktrees" | "releases" | "sessions" | "projects" | "project" | "goal" | "settings" | "session" | "session-new"
-export const VIEWS: View[] = ["home", "goals", "worktrees", "releases", "sessions", "projects", "settings"]
+export type View = "goals" | "worktrees" | "releases" | "focus" | "projects" | "project" | "goal" | "settings" | "session" | "session-new" | "queue"
+export const VIEWS: View[] = ["queue", "focus", "goals", "projects", "worktrees", "releases", "settings"]
 export const VIEW_TITLE: Record<View, string> = {
   project: "Project",
-  home: "Home",
+  queue: "Queue",
   goals: "Goals",
   goal: "Goal",
   worktrees: "Worktrees",
   releases: "Releases",
-  sessions: "Sessions",
+  focus: "Focus",
   projects: "Projects",
   settings: "Settings",
   session: "Session",
@@ -31,12 +34,13 @@ export const TAB_TITLE: Record<GoalTab, string> = { active: "Active", paused: "P
 // link all work:
 //   /<view>  or  /projects/<slug>       the page
 //   /projects/<slug>/goals/<goal>      one goal as a full page (the panel's expand button)
-//   /sessions                              every session, archived ones apart
+//   /queue                                 the sessions that wait for you, one card at a time
+//   /sessions                              Focus: the last session tab, else New session
 //   /sessions/<id>                         one session
 //   /sessions/<id>?goal=<project/goal>     that goal on the session panel's Goal tab
 //   /sessions/new?goal=<project/goal>      the New session screen; ?goal attaches that goal
 //                                       (here ?goal is not the goal panel)
-//   /projects/<slug>/goals|worktrees|sessions   that page for one project. The
+//   /projects/<slug>/goals|worktrees            that page for one project. The
 //                                       path sets the project, so these pages
 //                                       never put a project: chip in the query.
 //   /goals?tab=paused|cleanup|finished  a tab of the Goals page (no tab: Active)
@@ -49,6 +53,8 @@ export const TAB_TITLE: Record<GoalTab, string> = { active: "Active", paused: "P
 // replaces the current one.
 // Links from before the Goals page used /active, /paused, /cleanup, /finished;
 // the routes below redirect them to its tabs.
+// Links from before Focus used /sessions and /projects/<slug>/sessions for a
+// list of sessions; both open Focus.
 // Links from before chats and sessions became one thing used /chats, and
 // ?session=<harness session id> for a details panel; both lead to the session.
 // Links from before the query language used ?project=<slug>; the router
@@ -59,19 +65,36 @@ const legacy = /^#\/([^?]*)(\?.*)?$/.exec(location.hash)
 if (legacy) {
   const [path, qs = ""] = [legacy[1], legacy[2]]
   const m = /^project\/(.+)$/.exec(path)
-  const to = m ? `/projects/${m[1]}` : ([...VIEWS, ...GOAL_TABS] as string[]).includes(path) && path !== "home" && path !== "attention" ? `/${path}` : "/"
+  const to = m ? `/projects/${m[1]}` : ([...VIEWS, ...GOAL_TABS, "sessions"] as string[]).includes(path) ? `/${path}` : "/queue"
   history.replaceState(null, "", to + qs)
 }
 
 /** The pages a project has its own copy of, under /projects/<slug>/. */
-export const SCOPED_VIEWS = ["goals", "worktrees", "sessions"] as const
+export const SCOPED_VIEWS = ["goals", "worktrees"] as const
+
+/** The path Focus opens now, from this browser's tabs. Sessions the page does not know have no tab. */
+function focusPath() {
+  const { open, active } = tabsState.value
+  // With no state yet, the stored tabs are all there is to go on.
+  if (!snapshot.value?.sessions) return focusTarget(open, active)
+  const known = new Set(sessions.value.map((c) => c.id))
+  return focusTarget(open.filter((id) => known.has(id)), active)
+}
+// ?goal= and ?worktree= were panels on the list; on a session page ?goal= means something else.
+const toFocus = (to: { query: LocationQuery }) => {
+  const { goal: _g, worktree: _w, ...query } = to.query
+  return { path: focusPath(), query }
+}
 
 export const router = createRouter({
   history: createWebHistory(),
   routes: [
-    { path: "/", name: "home", component: Empty },
-    { path: "/attention", redirect: "/" },
-    ...VIEWS.filter((v) => v !== "home").map((v) => ({ path: `/${v}`, name: v, component: Empty })),
+    // Links to Home and Needs attention, from before the Queue replaced them.
+    { path: "/", redirect: "/queue" },
+    { path: "/attention", redirect: "/queue" },
+    ...VIEWS.filter((v) => v !== "focus").map((v) => ({ path: `/${v}`, name: v, component: Empty })),
+    { path: "/sessions", redirect: toFocus },
+    { path: "/projects/:slug/sessions", redirect: toFocus },
     { path: "/projects/:slug", name: "project", component: Empty },
     ...SCOPED_VIEWS.map((v) => ({ path: `/projects/:slug/${v}`, name: `project-${v}`, component: Empty, meta: { view: v } })),
     { path: "/projects/:slug/goals/:goal", name: "goal", component: Empty, meta: { view: "goal" } },
@@ -79,7 +102,7 @@ export const router = createRouter({
     { path: "/sessions/:id", name: "session", component: Empty },
     { path: "/chats/:rest(.*)*", redirect: (to: { path: string; query: LocationQuery }) => ({ path: to.path.replace(/^\/chats/, "/sessions"), query: to.query }) },
     ...GOAL_TABS.map((tab) => ({ path: `/${tab}`, redirect: (to: { query: Record<string, unknown> }) => ({ path: "/goals", query: { ...to.query, tab: tab === "active" ? undefined : tab } }) })),
-    { path: "/:rest(.*)*", redirect: "/" },
+    { path: "/:rest(.*)*", redirect: "/queue" },
   ],
   scrollBehavior: (to, from, saved) => saved ?? (to.path !== from.path ? { top: 0 } : false),
 })
@@ -131,7 +154,7 @@ export const tokens = computed(() => parse(query.value))
 const projectTokens = computed(() => tokens.value.filter((t) => t.key === "project"))
 
 export const ui = reactive({
-  get view(): View { return ((route.value.meta.view ?? route.value.name) as View | undefined) ?? "home" },
+  get view(): View { return ((route.value.meta.view ?? route.value.name) as View | undefined) ?? "queue" },
   /** the project shown by the project page */
   get page(): string | null { return route.value.name === "project" ? String(route.value.params.slug) : null },
   /** the project the path limits this page to: the project page and the project's own pages */
@@ -166,7 +189,7 @@ export const ui = reactive({
 })
 
 /** Where a page lives; for links (<RouterLink :to>) and go(). Keeps the filters, closes the panel. */
-export const viewTo = (view: View) => withQuery(pageOnly, view === "home" ? "/" : `/${view}`)
+export const viewTo = (view: View) => withQuery(pageOnly, view === "focus" ? focusPath() : `/${view}`)
 /** A project's own copy of a page. */
 export const scopedTo = (slug: string, view: (typeof SCOPED_VIEWS)[number]) => withQuery(pageOnly, `/projects/${encodeURIComponent(slug)}/${view}`)
 export const projectTo = (slug: string) => withQuery(pageOnly, `/projects/${encodeURIComponent(slug)}`)

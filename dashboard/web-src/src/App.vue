@@ -3,7 +3,6 @@
 // and the dialogs. The page body is the only scroll container, except on the
 // session pages, which fill the window and scroll their conversation.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
-import { RouterLink } from "vue-router"
 import { ConfigProvider } from "reka-ui"
 import { Plus, Search } from "@lucide/vue"
 import { ACTION_ICON, THEME_ICON } from "@/lib/icons"
@@ -13,7 +12,7 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Kbd } from "@/components/ui/kbd"
-import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar"
+import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Toaster } from "@/components/ui/sonner"
 import { TooltipProvider } from "@/components/ui/tooltip"
@@ -29,12 +28,11 @@ import NewGoalDialog from "@/components/app/NewGoalDialog.vue"
 import SelectionBar from "@/components/app/SelectionBar.vue"
 import PageTitle from "@/components/app/PageTitle.vue"
 import CenterFavicon from "@/components/app/CenterFavicon.vue"
-import HomeView from "@/views/HomeView.vue"
+import QueueView from "@/views/QueueView.vue"
 import GoalsView from "@/views/GoalsView.vue"
 import GoalPage from "@/views/GoalPage.vue"
 import WorktreesView from "@/views/WorktreesView.vue"
 import ReleasesView from "@/views/ReleasesView.vue"
-import SessionsView from "@/views/SessionsView.vue"
 import ProjectsView from "@/views/ProjectsView.vue"
 import ProjectView from "@/views/ProjectView.vue"
 import SettingsView from "@/views/SettingsView.vue"
@@ -42,7 +40,7 @@ import SessionPage from "@/views/SessionPage.vue"
 import NewSessionPage from "@/views/NewSessionPage.vue"
 import { ago } from "@/lib/format"
 import { connection, lastGood, now, refreshing, requestRefresh, snapshot, startLive } from "@/lib/store"
-import { newProjectOpen, newSessionTo, openNewGoal, pageSessionId, paletteOpen, ui } from "@/lib/ui"
+import { newProjectOpen, openNewGoal, pageSessionId, paletteOpen, ui } from "@/lib/ui"
 import { useShortcuts } from "@/lib/keyboard"
 import { useSessionTabs } from "@/lib/session-tabs"
 import { mode } from "@/lib/theme"
@@ -62,7 +60,6 @@ useShortcuts(() => (document.getElementById("view-filter") as HTMLInputElement |
 const PLACEHOLDER: Record<string, string> = {
   worktrees: "Filter worktrees, or type repo: or is:",
   releases: "Filter repos, or type project: or is:",
-  sessions: "Filter sessions, or type project: or is:",
   projects: "Filter projects, or type is: or repo:",
   project: "Filter this project, or type is: or has:",
 }
@@ -96,26 +93,25 @@ const openPalette = () => { paletteOpen.value = true }
        or menu locks scrolling. Both together shifted the page by one scrollbar. -->
   <ConfigProvider :scroll-body="false">
   <TooltipProvider :delay-duration="300">
-    <!-- The sidebar holds the icon rail (3rem) and the goal list. -->
-    <SidebarProvider style="--sidebar-width: 24rem">
+    <!-- The sidebar is the icon rail. -->
+    <SidebarProvider>
       <AppSidebar />
-      <SidebarInset class="min-w-0">
+      <!-- The Queue fills the window: its card has one size for the window. -->
+      <SidebarInset class="min-w-0" :class="ui.view === 'queue' && 'h-svh overflow-hidden'">
         <!-- The session pages fill the window with their own header. -->
         <SessionPage v-if="ui.view === 'session'" :key="pageSessionId ?? ''" />
         <NewSessionPage v-else-if="ui.view === 'session-new'" />
         <template v-else>
         <header ref="header" class="sticky top-0 z-20 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80">
           <div class="flex flex-wrap items-center gap-x-4 gap-y-3 px-5 py-4 sm:flex-nowrap md:px-8">
-            <SidebarTrigger class="-ml-1" />
             <!-- The title does not shrink; the filter box gives up width first. -->
             <div class="min-w-0 max-w-full shrink-0">
               <PageTitle />
             </div>
             <div class="ml-auto flex w-full min-w-0 items-center gap-2 sm:w-auto sm:shrink">
-              <QueryInput v-if="ui.view !== 'settings'" :placeholder="placeholder" />
+              <QueryInput v-if="ui.view !== 'settings' && ui.view !== 'queue'" :placeholder="placeholder" />
               <Button v-if="ui.view === 'projects'" @click="newProjectOpen = true"><Plus />New project</Button>
               <Button v-if="ui.view === 'goals'" @click="openNewGoal({ project: ui.scope })"><Plus />New goal</Button>
-              <Button v-if="ui.view === 'sessions'" as-child><RouterLink :to="newSessionTo()"><Plus /><span class="max-sm:sr-only">New session</span></RouterLink></Button>
               <Button variant="outline" :disabled="refreshing || connection === 'down'" :aria-busy="busy" @click="requestRefresh"
                 :title="updated ? `${updated.detail} Click to check again.` : undefined"
                 :aria-label="busy ? 'Checking' : updated ? `Refresh. ${updated.detail}` : 'Refresh'">
@@ -146,7 +142,7 @@ const openPalette = () => { paletteOpen.value = true }
           </div>
         </header>
 
-        <div id="content" class="@container flex-1 px-5 pb-20 md:px-8">
+        <div id="content" class="@container flex-1" :class="ui.view === 'queue' ? 'flex min-h-0 flex-col bg-muted/30' : 'px-5 pb-20 md:px-8'">
           <Alert v-if="connection === 'down'" variant="destructive" class="mt-4">
             <AlertTitle>Server not responding</AlertTitle>
             <AlertDescription>
@@ -166,12 +162,11 @@ const openPalette = () => { paletteOpen.value = true }
           </div>
           <template v-else>
             <SelectionBar />
-            <HomeView v-if="ui.view === 'home'" />
+            <QueueView v-if="ui.view === 'queue'" />
             <GoalsView v-else-if="ui.view === 'goals'" />
             <GoalPage v-else-if="ui.view === 'goal'" />
             <WorktreesView v-else-if="ui.view === 'worktrees'" />
             <ReleasesView v-else-if="ui.view === 'releases'" />
-            <SessionsView v-else-if="ui.view === 'sessions'" />
             <ProjectsView v-else-if="ui.view === 'projects'" />
             <ProjectView v-else-if="ui.view === 'project'" :key="ui.page ?? ''" />
             <SettingsView v-else-if="ui.view === 'settings'" />

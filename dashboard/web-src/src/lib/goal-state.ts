@@ -1,5 +1,5 @@
-// Which sessions a goal has, and what the goal list and the panel's Goal tab
-// show for it: its state glyph (the most urgent of its open sessions), the
+// Which sessions a goal has, and what the panel's Goal tab shows for it: its
+// state glyph (the most urgent of its open sessions), the
 // request of a session that waits for you, and its newest activity. A goal has
 // the sessions attached to it and the ones that ran in its worktrees. Archived
 // sessions do not count.

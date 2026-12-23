@@ -16,10 +16,12 @@ cp "$ROOT/bin/guard-path.sh" "$C/bin/"
 cp "$ROOT/bin/adapters/"*.sh "$C/bin/adapters/"
 echo "name=sandbox" >"$C/.control-center"
 mkdir -p "$C/projects/demo/code/repo/main" "$C/projects/demo/code/repo/task-a" \
-         "$C/projects/other/code/x/task-d"
+         "$C/projects/other/code/x/task-d" "$C/projects/other/code/x/main"
 DEMO="$C/projects/demo"
 WT="$DEMO/code/repo/task-a"
-OTHER_FILE="$C/projects/other/code/x/task-d/f.txt"
+# Another project's main is read-only; its goal worktrees are writable.
+OTHER_FILE="$C/projects/other/code/x/main/f.txt"
+OTHER_WT_FILE="$C/projects/other/code/x/task-d/f.txt"
 
 fail=0
 check() { if eval "$2"; then echo "  ok      $1"; else echo "  FAIL    $1"; fail=1; fi; }
@@ -72,13 +74,16 @@ pre '{"tool_name":"Bash","tool_input":{"command":"ls"}}'
 check "harmless Bash is allowed" '[ $rc = 0 ]'
 patch="$(printf '*** Begin Patch\n*** Update File: %s/code/repo/task-a/a.txt\n@@\n-a\n+b\n*** Update File: %s\n@@\n-a\n+b\n*** End Patch' "$DEMO" "$OTHER_FILE")"
 pre "$(jq -nc --arg p "$patch" '{tool_name:"apply_patch",tool_input:{command:$p}}')"
-check "apply_patch into another project is blocked" '[ $rc = 2 ] && [[ "$err" == "BLOCKED by control-center guard:"* ]]'
+check "apply_patch into another project's main is blocked" '[ $rc = 2 ] && [[ "$err" == "BLOCKED by control-center guard:"* ]]'
 patch="$(printf '*** Begin Patch\n*** Add File: %s/code/repo/task-a/n.txt\n+x\n*** Delete File: %s/code/repo/task-a/a.txt\n*** Update File: code/repo/task-a/b.txt\n*** Move to: %s/code/repo/task-a/c.txt\n*** End Patch' "$DEMO" "$DEMO" "$DEMO")"
 pre "$(jq -nc --arg p "$patch" '{tool_name:"apply_patch",tool_input:{command:$p}}')"
 check "apply_patch inside own worktree is allowed" '[ $rc = 0 ]'
 patch="$(printf '*** Begin Patch\n*** Update File: %s/code/repo/task-a/a.txt\n*** Move to: %s\n*** End Patch' "$DEMO" "$OTHER_FILE")"
 pre "$(jq -nc --arg p "$patch" '{tool_name:"apply_patch",tool_input:{command:$p}}')"
-check "apply_patch Move to another project is blocked" '[ $rc = 2 ]'
+check "apply_patch Move to another project's main is blocked" '[ $rc = 2 ]'
+patch="$(printf '*** Begin Patch\n*** Update File: %s\n@@\n-a\n+b\n*** End Patch' "$OTHER_WT_FILE")"
+pre "$(jq -nc --arg p "$patch" '{tool_name:"apply_patch",tool_input:{command:$p}}')"
+check "apply_patch into another project's worktree is allowed" '[ $rc = 0 ]'
 cmdp="$(printf "apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: %s/code/repo/main/x\n+x\n*** End Patch\nEOF" "$DEMO")"
 pre "$(jq -nc --arg p "$cmdp" '{tool_name:"Bash",tool_input:{command:$p}}')"
 check "Bash heredoc apply_patch into main is blocked" '[ $rc = 2 ] && [[ "$err" == "BLOCKED by control-center guard:"* ]]'

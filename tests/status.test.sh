@@ -18,6 +18,8 @@ trap cleanup EXIT
 
 "$ROOT/dashboard/ensure-deps.sh" || exit 1   # the page's node modules
 mkdir -p "$C/bin/adapters" "$C/projects/demo/goals" "$C/projects/demo/code" "$C/dashboard"
+. "$ROOT/tests/no-summarizer.sh"
+no_summarizer "$C"
 cp -R "$ROOT/dashboard/server" "$C/dashboard/"
 ln -s "$ROOT/dashboard/web-src" "$C/dashboard/web-src"
 cp "$ROOT/bin/status" "$ROOT/bin/acc" "$C/bin/"
@@ -120,6 +122,17 @@ cat >"$C/.state/harness-sessions/dead-1.json" <<EOF
 EOF
 cat >"$C/.state/harness-sessions/codex-1.json" <<EOF
 {"version":1,"session_id":"codex-1","agent":"codex","mode":"interactive","goal":null,"state":"needs-you","cwd":"$C/projects/demo/code/repo/pushed-goal","last_activity":"$now","started_at":"$now","pid":$$,"pid_started":"$(ps -o lstart= -p $$)","resume_command":"codex resume x1"}
+EOF
+# an ended session whose transcript wrote into two worktrees, in a chat attached to multi-goal
+WR="$C/projects/demo/code/repo"
+wr() { jq -cn --arg at "$1" --arg f "$2" '{type:"assistant",timestamp:$at,message:{role:"assistant",content:[{type:"tool_use",id:("toolu_"+$at[17:19]),name:"Write",input:{file_path:$f,content:"x"}}]}}'; }
+{ wr 2026-12-22T10:00:01.000Z "$WR/multi-a/w.txt"; wr 2026-12-22T10:00:02.000Z "$WR/main/m.txt"; wr 2026-12-22T10:00:03.000Z "$WR/pushed-goal/new/w.txt"; } >"$TMP/wr-1.jsonl"
+cat >"$C/.state/harness-sessions/wr-1.json" <<EOF
+{"version":1,"session_id":"wr-1","agent":"claude","mode":"interactive","goal":null,"state":"waiting","cwd":"$C","last_activity":"$now","started_at":"$now","ended_at":"$now","end_reason":"exited","transcript_path":"$TMP/wr-1.jsonl"}
+EOF
+mkdir -p "$C/.state/sessions/wr-1"
+cat >"$C/.state/sessions/wr-1/meta.json" <<EOF
+{"chat_id":"wr-1","project":"demo","title":"Writes","created_at":"$now","events":[{"type":"attach","goal":"demo/multi-goal","by":"user","at":"$now"}]}
 EOF
 # dispatched sessions: a folder per dispatch in .state/dispatch/
 WT="$C/projects/demo/code/repo/pushed-goal"
@@ -283,6 +296,11 @@ check "that row is dispatched"            ".harness_sessions[] | select(.id == \
 check "ordinary session has no dispatch"  ".harness_sessions[] | select(.id == \"live-1\") | .dispatch" null
 check "hook wrote a record"              ".harness_sessions[] | select(.id == \"hook-1\") | .project" demo
 check "hook ignores outside sessions"    "[.harness_sessions[] | select(.id == \"out-1\")] | length" 0
+check "session lists the worktrees it wrote, newest first" ".harness_sessions[] | select(.id == \"wr-1\") | [.writes[] | .worktree_id] | join(\",\")" "demo/repo/pushed-goal,demo/repo/multi-a"
+check "session's last log item"           ".harness_sessions[] | select(.id == \"wr-1\") | .last_item_at" 2026-12-22T10:00:03.000Z
+check "chat lists its sessions' worktrees" ".sessions[] | select(.id == \"wr-1\") | .worktrees | join(\",\")" "demo/repo/pushed-goal,demo/repo/multi-a"
+check "attached goal lists the other worktree" "$(goal multi-goal) | .session_worktrees | join(\",\")" demo/repo/pushed-goal
+check "a goal without sessions lists none" "$(goal pushed-goal) | .session_worktrees | length" 0
 hcheck() {  # name got expected
   if [ "$2" = "$3" ]; then echo "  ok      $1"
   else echo "  FAIL    $1 (expected '$3', got '$2')"; fail=1; fi

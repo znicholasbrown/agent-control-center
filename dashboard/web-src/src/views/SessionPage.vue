@@ -1,8 +1,8 @@
 <script setup lang="ts">
-// One session (/sessions/<id>): the tab bar (TabBar), a header (the glyph and the
-// title; a pencil after a rename, whose tooltip shows the automatic title; the
-// project color and the goal, which opens the panel's Goal tab; the Show filter by
-// harness; the panel toggle; Archive; More actions with the tab menu's items), the conversation
+// One session (/sessions/<id>): the tab bar (TabBar), the header (SessionHeader:
+// the project and goal links; the glyph, the title, and the summary; a pencil
+// after a rename, whose tooltip shows the automatic title; the Show filter by
+// harness; Archive; More actions with the tab menu's items; the panel toggle), the conversation
 // in a centered column, the message box under it, and the panel on the
 // right. The page fills the window: the conversation scrolls, the box stays.
 // The session is fetched from /api/session and fetched again when the snapshot
@@ -14,14 +14,12 @@
 // the box; otherwise the header can copy the resume command. Below 1024px the panel
 // is a sheet over the page instead of a column, and starts closed.
 import { computed, nextTick, ref, watch } from "vue"
-import { RouterLink } from "vue-router"
 import { useMediaQuery } from "@vueuse/core"
 import { Ellipsis, ListEnd, Loader2, PanelRight, Paperclip, Terminal, X } from "@lucide/vue"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import ArchiveButton from "@/components/app/ArchiveButton.vue"
 import ChatComposer from "@/components/app/ChatComposer.vue"
@@ -29,19 +27,19 @@ import SessionMenu, { type MenuSession } from "@/components/app/SessionMenu.vue"
 import SessionPanel from "@/components/app/SessionPanel.vue"
 import ChatThread from "@/components/app/ChatThread.vue"
 import IconTip from "@/components/app/IconTip.vue"
-import StateGlyph from "@/components/app/StateGlyph.vue"
+import SessionHeader from "@/components/app/SessionHeader.vue"
 import TabBar from "@/components/app/TabBar.vue"
-import { AGENTS, agentLabel, findSession, sessionLogTitle, logLoader, recordItems, splitAttachments } from "@/lib/chat"
+import { AGENTS, agentLabel, sessionLogTitle, logLoader, splitAttachments, withRecordItems } from "@/lib/chat"
 import { stopTurn, unqueue } from "@/lib/dispatch"
 import { focusRename, renamingTab } from "@/lib/session-tabs"
 import { fetchSession, sendToSession, takeOverSession, type Attachments } from "@/lib/session-api"
 import { copy } from "@/lib/actions"
 import { ACTION_ICON } from "@/lib/icons"
-import { glyphOf, seeWhileOpen } from "@/lib/last-seen"
-import { openFile, panelFiles } from "@/lib/open-files"
-import { colorVar, projectColor } from "@/lib/projectLook"
-import { sessions, fetchState, projectName, projects, harnessSessions } from "@/lib/store"
-import { open, pageSessionId, panelGoalId, projectTo, router, sessionTo, withQuery } from "@/lib/ui"
+import { seeWhileOpen } from "@/lib/last-seen"
+import { openFile, showTab } from "@/lib/open-files"
+import { newestSummary } from "@/lib/queue"
+import { sessions, fetchState, harnessSessions } from "@/lib/store"
+import { pageSessionId, panelGoalId, router, sessionTo, withQuery } from "@/lib/ui"
 import type { SessionLogs } from "@/lib/types"
 
 const id = computed(() => pageSessionId.value ?? "")
@@ -73,16 +71,27 @@ watch(() => (summary.value ? null : harnessSessions.value.find((r) => r.id === i
 }, { immediate: true })
 watch([id, activity], () => { void reload() }, { immediate: true })
 
-const project = computed(() => {
-  const slug = log.value?.chat.project ?? summary.value?.project
-  return slug ? projects.value.find((p) => p.slug === slug) ?? { slug, name: slug, icon: null, color: null } : null
-})
 const title = computed(() => (log.value ? sessionLogTitle(log.value.chat) : summary.value?.title ?? "Session"))
 // A rename stops automatic titles. The pencil marks it; Use automatic title shows only when there is one to go back to.
 const renamed = computed(() => (log.value?.chat.title_source ?? summary.value?.title_source) === "user")
 const autoTitle = computed(() => (log.value ? log.value.chat.auto_title : summary.value?.auto_title) ?? null)
 const renamedLabel = computed(() => (autoTitle.value ? `Renamed. Automatic title: ${autoTitle.value}` : "Renamed. No automatic title yet"))
-const goal = computed(() => summary.value?.goals[0] ?? log.value?.goals[0]?.goal ?? null)
+// The header's session: the snapshot row, with the loaded session where there is
+// no row. A row's goals win, so a detached goal leaves the header at once.
+const headerSession = computed(() => ({
+  id: id.value,
+  project: log.value?.chat.project ?? summary.value?.project ?? null,
+  title: title.value,
+  goals: summary.value?.goals ?? log.value?.goals.map((a) => a.goal) ?? [],
+  worktrees: summary.value?.worktrees ?? [],
+  last_at: summary.value?.last_at ?? "",
+  terminal: summary.value?.terminal ?? null,
+  state: summary.value?.state,
+}))
+const headerSummary = computed(() => {
+  const s = newestSummary(rows.value)
+  return s?.needs_you ?? s?.doing ?? null
+})
 // The menu's session: the snapshot row, else (a session just made) the loaded session.
 const menuSession = computed<MenuSession | null>(() => summary.value ?? (log.value
   ? { id: id.value, project: log.value.chat.project, goals: log.value.goals.map((a) => a.goal), title_source: renamed.value ? "user" : "auto", auto_title: autoTitle.value, archived: false }
@@ -93,12 +102,7 @@ function onMenuClosed(e: Event) {
   e.preventDefault()
   focusRename()
 }
-// A harness whose transcript the server cannot read has no items in its log;
-// the prompts and the last reply in its record stand in.
-const logs = computed(() => (log.value?.sessions ?? []).map((x) => {
-  const r = x.items.length || x.running ? undefined : findSession(rows.value, x.meta.dispatch_id)
-  return r ? { ...x, items: recordItems(r) } : x
-}))
+const logs = computed(() => withRecordItems(log.value?.sessions ?? [], rows.value))
 const runningIds = computed(() => rows.value.filter((r) => r.dispatch?.running).map((r) => r.dispatch!.id))
 const runningAgents = computed(() => logs.value
   .filter((x) => x.running || runningIds.value.includes(x.meta.dispatch_id))
@@ -113,8 +117,8 @@ const harnesses = computed(() => {
 watch(id, () => { show.value = "all" })
 watch(harnesses, (h) => { if (show.value !== "all" && !h.includes(show.value)) show.value = "all" })
 
-// The panel. At 1024px and up its icon rail always shows, and its content
-// column is open or closed as you left it (kept across visits). Below, it is a sheet over the page: it starts closed
+// The panel. At 1024px and up it is a column, open or closed as you left it
+// (kept across visits). Below, it is a sheet over the page: it starts closed
 // on every load and does not change the kept choice.
 const PANEL_KEY = "acc.chatPanelOpen"
 const wide = useMediaQuery("(min-width: 1024px)")
@@ -126,13 +130,11 @@ const panelOpen = computed({
   get: () => (wide.value ? columnOpen.value : sheetOpen.value),
   set: (v: boolean) => { if (wide.value) columnOpen.value = v; else sheetOpen.value = v },
 })
-// ?goal= (a goal list row, the header's goal chip) opens the panel on its Goal
+// ?goal= (such as Open goal in the panel) opens the panel on its Goal
 // tab. Hiding the panel drops ?goal=, so the same row opens it again.
 watch([panelGoalId, id], ([g]) => {
   if (!g) return
-  const p = panelFiles(id.value)
-  p.tab = "goal"
-  p.active = null
+  showTab(id.value, "goal")
   panelOpen.value = true
 }, { immediate: true })
 watch(panelOpen, (v) => { if (!v && panelGoalId.value) void router.replace(withQuery({ goal: null })) })
@@ -225,6 +227,18 @@ function onDrop(e: DragEvent) {
 }
 const onError = (m: string) => { error.value = m }
 
+// A turn picked in the panel: scroll the conversation to it. The sheet closes
+// first, and a harness filter that hides the turn goes back to All.
+const thread = ref<InstanceType<typeof ChatThread> | null>(null)
+async function onScrollTurn(turn: string) {
+  sheetOpen.value = false
+  atBottom = false
+  if (await thread.value?.scrollToTurn(turn)) return
+  show.value = "all"
+  await nextTick()
+  await thread.value?.scrollToTurn(turn)
+}
+
 // Messages that wait for a running turn, oldest first. Remove takes one out
 // before its turn starts; Stop drops them all and the thread hands their text
 // back to the message box (restore).
@@ -266,68 +280,49 @@ watch(log, async (l, old) => {
 <template>
   <div class="chat-page flex h-svh min-h-0 flex-col">
     <TabBar />
-    <header class="flex h-14 shrink-0 items-center gap-2.5 border-b px-5 md:px-6">
-      <SidebarTrigger class="-ml-1" />
-      <StateGlyph v-if="summary" :glyph="glyphOf(summary)" />
-      <h1 class="min-w-0 truncate text-[15px] font-semibold tracking-tight">{{ title }}</h1>
-      <IconTip v-if="renamed" :icon="ACTION_ICON.rename" :label="renamedLabel" class="shrink-0 text-muted-foreground" />
-      <span v-if="project" class="ml-auto flex min-w-0 items-center gap-2">
+    <SessionHeader :session="headerSession" :summary="headerSummary" heading="h1">
+      <template #mark>
+        <IconTip v-if="renamed" :icon="ACTION_ICON.rename" :label="renamedLabel" class="shrink-0 text-muted-foreground" />
+      </template>
+      <template #actions>
         <Tooltip v-if="resumeCommand">
           <TooltipTrigger as-child>
             <Button variant="outline" size="icon-sm" aria-label="Copy resume command" @click="copy(resumeCommand)"><Terminal /></Button>
           </TooltipTrigger>
           <TooltipContent>Copy resume command</TooltipContent>
         </Tooltip>
+        <span class="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+          <label for="session-show" class="max-sm:sr-only">Show</label>
+          <Select v-model="show">
+            <SelectTrigger id="session-show" variant="ghost" size="sm" class="min-w-20 text-xs"><SelectValue /></SelectTrigger>
+            <SelectContent position="popper" align="end">
+              <SelectItem value="all">All</SelectItem>
+              <SelectItem v-for="a in harnesses" :key="a" :value="a">{{ agentLabel(a) }}</SelectItem>
+            </SelectContent>
+          </Select>
+        </span>
+        <ArchiveButton v-if="summary" :id="id" :title="title" :archived="summary.archived" />
+        <DropdownMenu>
+          <Tooltip>
+            <TooltipTrigger as-child>
+              <DropdownMenuTrigger as-child>
+                <Button variant="ghost" size="icon-sm" aria-label="More actions"><Ellipsis /></Button>
+              </DropdownMenuTrigger>
+            </TooltipTrigger>
+            <TooltipContent>More actions</TooltipContent>
+          </Tooltip>
+          <DropdownMenuContent align="end" class="min-w-52 p-1.5" @close-auto-focus="onMenuClosed">
+            <SessionMenu v-if="menuSession" :session="menuSession" />
+          </DropdownMenuContent>
+        </DropdownMenu>
         <Tooltip>
           <TooltipTrigger as-child>
-            <RouterLink :to="projectTo(project.slug)" :aria-label="projectName(project.slug)"
-              class="size-3 shrink-0 rounded-[3px] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-              :style="{ background: colorVar(projectColor(project)) }" />
+            <Button variant="ghost" size="icon-sm" :aria-label="panelOpen ? 'Hide panel' : 'Show panel'" @click="panelOpen = !panelOpen"><PanelRight /></Button>
           </TooltipTrigger>
-          <TooltipContent>{{ projectName(project.slug) }}</TooltipContent>
+          <TooltipContent>{{ panelOpen ? "Hide panel" : "Show panel" }}</TooltipContent>
         </Tooltip>
-        <Tooltip v-if="goal">
-          <TooltipTrigger as-child>
-            <button type="button" class="min-w-0 truncate rounded-sm bg-muted px-1.5 py-0.5 font-mono text-xs outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
-              @click="open('goal', goal)">{{ goal.slice(goal.indexOf("/") + 1) }}</button>
-          </TooltipTrigger>
-          <TooltipContent>Goal details</TooltipContent>
-        </Tooltip>
-        <RouterLink v-else :to="projectTo(project.slug)" class="truncate text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
-          {{ projectName(project.slug) }}
-        </RouterLink>
-      </span>
-      <span class="flex shrink-0 items-center gap-2 text-xs text-muted-foreground" :class="!project && 'ml-auto'">
-        <label for="session-show">Show</label>
-        <Select v-model="show">
-          <SelectTrigger id="session-show" variant="ghost" size="sm" class="min-w-20 text-xs"><SelectValue /></SelectTrigger>
-          <SelectContent position="popper" align="end">
-            <SelectItem value="all">All</SelectItem>
-            <SelectItem v-for="a in harnesses" :key="a" :value="a">{{ agentLabel(a) }}</SelectItem>
-          </SelectContent>
-        </Select>
-      </span>
-      <Tooltip>
-        <TooltipTrigger as-child>
-          <Button variant="ghost" size="icon-sm" :aria-label="panelOpen ? 'Hide panel' : 'Show panel'" @click="panelOpen = !panelOpen"><PanelRight /></Button>
-        </TooltipTrigger>
-        <TooltipContent>{{ panelOpen ? "Hide panel" : "Show panel" }}</TooltipContent>
-      </Tooltip>
-      <ArchiveButton v-if="summary" :id="id" :title="title" :archived="summary.archived" />
-      <DropdownMenu>
-        <Tooltip>
-          <TooltipTrigger as-child>
-            <DropdownMenuTrigger as-child>
-              <Button variant="ghost" size="icon-sm" aria-label="More actions"><Ellipsis /></Button>
-            </DropdownMenuTrigger>
-          </TooltipTrigger>
-          <TooltipContent>More actions</TooltipContent>
-        </Tooltip>
-        <DropdownMenuContent align="end" class="min-w-52 p-1.5" @close-auto-focus="onMenuClosed">
-          <SessionMenu v-if="menuSession" :session="menuSession" />
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </header>
+      </template>
+    </SessionHeader>
     <div class="flex min-h-0 flex-1">
       <div class="relative flex min-w-0 flex-1 flex-col" @dragenter="onDragEnter" @dragleave="onDragLeave" @dragover="onDragOver" @drop="onDrop">
         <div v-if="dropping" class="pointer-events-none absolute inset-3 z-20 flex items-center justify-center rounded-xl border-2 border-dashed border-ring bg-background/80">
@@ -338,7 +333,7 @@ watch(log, async (l, old) => {
           <div class="mx-auto w-full max-w-[780px] px-5 py-6">
             <p v-if="loadError && !log" class="text-sm text-destructive" role="alert">Could not load this session: {{ loadError }}</p>
             <p v-else-if="!log" class="text-sm text-muted-foreground">Loading…</p>
-            <ChatThread v-else :chat-id="id" :project="log.chat.project ?? ''" :sessions="logs" :events="log.chat.events" :show="show" :running-ids="runningIds" :send="send"
+            <ChatThread v-else ref="thread" :chat-id="id" :project="log.chat.project ?? ''" :sessions="logs" :events="log.chat.events" :show="show" :running-ids="runningIds" :send="send"
               @changed="reload" @error="onError" @open-file="onOpenFile" />
           </div>
         </div>
@@ -384,13 +379,13 @@ watch(log, async (l, old) => {
             :send="send" :stop="stop" :disabled="!log || !!terminal" />
         </div>
       </div>
-      <SessionPanel v-if="wide && log" v-model:open="columnOpen" :log="log" @changed="reload" @error="onError" />
+      <SessionPanel v-if="wide && columnOpen && log" :log="log" @changed="reload" @error="onError" @scroll-turn="onScrollTurn" />
     </div>
     <Sheet v-if="!wide" v-model:open="sheetOpen">
       <SheetContent side="right" class="gap-0 p-0 data-[side=right]:w-[min(480px,calc(100vw-3rem))] data-[side=right]:sm:max-w-none">
         <SheetTitle class="sr-only">Session details</SheetTitle>
         <SheetDescription class="sr-only">The session's goals, harnesses, and files</SheetDescription>
-        <SessionPanel v-if="log" overlay :log="log" @changed="reload" @error="onError" />
+        <SessionPanel v-if="log" overlay :log="log" @changed="reload" @error="onError" @scroll-turn="onScrollTurn" />
       </SheetContent>
     </Sheet>
   </div>

@@ -4,9 +4,14 @@
 // dispatch (lib/dispatch.ts).
 import { getJSON, post } from "./store"
 import type { ModelChoice } from "./chat"
-import type { SessionFiles, SessionLogs, DirEntry, FileText } from "./types"
+import type { ListedSubagent } from "./subagents"
+import type { SessionFiles, SessionLogs, FileText, SubagentRecord } from "./types"
 
 export const fetchSession = (id: string) => getJSON<SessionLogs>(`/api/session?id=${encodeURIComponent(id)}`)
+export const fetchSubagents = (harness: string) =>
+  getJSON<{ subagents: ListedSubagent[] }>(`/api/session/subagents?harness=${encodeURIComponent(harness)}`)
+export const fetchSubagent = (harness: string, id: string) =>
+  getJSON<{ record: SubagentRecord; result: string | null }>(`/api/session/subagent?harness=${encodeURIComponent(harness)}&id=${encodeURIComponent(id)}`)
 
 /**
  * Creates the session and sends the first message; returns the session id. When
@@ -83,6 +88,11 @@ export async function archiveSessions(ids: string[], archived: boolean): Promise
   await post("/api/session/archive", { ids, archived })
 }
 
+/** Snoozes sessions until a time (ISO); null ends the snooze. */
+export async function snoozeSessions(ids: string[], until: string | null): Promise<void> {
+  await post("/api/session/snooze", { ids, until })
+}
+
 /** Deletes the session and its sessions. Refused (409) while a turn runs in it. */
 /** Take over here: stop the terminal process of the session's session. Waits until it exits (up to 10 s). */
 export async function takeOverSession(id: string): Promise<void> {
@@ -96,16 +106,8 @@ export async function deleteSession(id: string): Promise<void> {
 // The session's files (server chat-files.ts): every path is relative to the center root.
 export const fetchSessionFiles = (id: string) => getJSON<SessionFiles>(`/api/session/files?id=${encodeURIComponent(id)}`)
 
-/** within: one worktree's center-relative path, to list only its files (no docs). */
-export async function searchSessionFiles(id: string, q: string, within?: string): Promise<string[]> {
-  const inPart = within === undefined ? "" : `&in=${encodeURIComponent(within)}`
-  return (await getJSON<{ paths: string[] }>(`/api/session/search?id=${encodeURIComponent(id)}&q=${encodeURIComponent(q)}${inPart}`)).paths
-}
-
-/** One folder of a session's worktree (`within`, its center-relative path); dir "" is its top. */
-export async function listSessionDir(id: string, within: string, dir: string): Promise<DirEntry[]> {
-  return (await getJSON<{ entries: DirEntry[] }>(
-    `/api/session/dir?id=${encodeURIComponent(id)}&in=${encodeURIComponent(within)}&dir=${encodeURIComponent(dir)}`)).entries
+export async function searchSessionFiles(id: string, q: string): Promise<string[]> {
+  return (await getJSON<{ paths: string[] }>(`/api/session/search?id=${encodeURIComponent(id)}&q=${encodeURIComponent(q)}`)).paths
 }
 
 /** The URL of a project file's bytes: an image shows; any other file downloads (server /api/file/raw). */

@@ -15,10 +15,14 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Obj } from "./util.ts";
 import { readSummary } from "./summarizer.ts";
+import { goalSummary, projectSummary } from "./group-summaries.ts";
 import { readSessionRecord } from "./session-record.ts";
+import { indexFile, readIndex, refreshIndex } from "./transcript-index.ts";
+import { type WorktreeRef, worktreeLookup } from "./worktree-of.ts";
 import { readRecord, resumeCommand } from "./terminal.ts";
 import { attachedGoals, displayTitle, listChats, recordTitle } from "./chat.ts";
 import { type DispatchView, dispatchIds, listDispatches, readMeta } from "./dispatch.ts";
+import { archivedNow, snoozedUntil, turnAfter } from "./queue-state.ts";
 import {
   attachClone, cacheAttached, cachePath, ensureCache, fetchCache, lastCacheFetch, listCaches, updateFromCache,
 } from "./git-cache.ts";
@@ -33,6 +37,9 @@ import {
 export const STALE_DAYS = 14;          // an active goal untouched this long needs cleanup
 export const SESSION_KEEP_DAYS = 14;   // sessions older than this are dropped from views
 export const ENDED_KEEP_DAYS = 3;      // ended sessions stay visible this long
+// Transcript bytes one scan pass may read for the session indexes. A first
+// build of many indexes is spread over passes so a pass never blocks the server for long.
+const INDEX_BYTES_PER_PASS = 4 << 20;
 
 export const ARCHIVED = new Set(["done", "abandoned", "closed", "merged", "superseded", "cancelled", "canceled", "finished"]);
 export const PAUSED = new Set(["paused", "planned", "blocked", "parked", "on-hold", "hold", "waiting", "queued", "backlog"]);
@@ -48,6 +55,42 @@ const BUCKETS = ["inflight", "paused", "dangling", "archived"];
 /** Bound the squash-merge check to branches of a reasonable size. */
 export function okToCompareFiles(trunk: Obj | null): boolean {
   return truthy(trunk) && (trunk!.behind || 0) <= 3000 && (trunk!.ahead || 0) <= 200;
+}
+
+/** Review threads that wait on the PR author: not resolved, and someone else wrote the last comment. */
+export function unansweredCount(
+  threads: { isResolved: boolean; comments: { author: string | null }[] }[], prAuthor: string,
+): number {
+  return threads.filter((t) => {
+    const last = t.comments[t.comments.length - 1];
+    return !t.isResolved && !!last && last.author !== prAuthor;
+  }).length;
+}
+
+/** One query for the review threads of several PRs of one repo, each under the alias pr<number>. */
+async function reviewCounts(slug: string, numbers: number[]): Promise<[Map<number, number>, string | null]> {
+  const [owner, name] = slug.split("/");
+  const fields = "author { login } reviewThreads(first: 100) " +
+    "{ nodes { isResolved comments(last: 1) { nodes { author { login } } } } }";
+  const query = "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { " +
+    numbers.map((n) => `pr${n}: pullRequest(number: ${n}) { ${fields} }`).join(" ") + " } }";
+  const counts = new Map<number, number>();
+  const [ok, out] = await gh(["api", "graphql", "-f", `query=${query}`, "-f", `owner=${owner}`, "-f", `name=${name}`], 60);
+  if (!ok) return [counts, pySlice(out, 160)];
+  try {
+    const found: Obj = JSON.parse(out).data.repository;
+    for (const n of numbers) {
+      const p = found[`pr${n}`];
+      if (!p) continue;
+      const threads = p.reviewThreads.nodes.map((t: Obj) => ({
+        isResolved: t.isResolved, comments: t.comments.nodes.map((c: Obj) => ({ author: c.author?.login ?? null })),
+      }));
+      counts.set(n, unansweredCount(threads, p.author?.login ?? ""));
+    }
+  } catch {
+    return [counts, pySlice(out, 160)];
+  }
+  return [counts, null];
 }
 
 /** Seconds between network passes, and the age at which a cache counts as stale. */
@@ -99,12 +142,28 @@ export function goalTitle(text: string, slug: string): string {
 const dispatchState = (v: DispatchView): string => v.running ? "working" : v.failed ? "needs-you"
   : v.turns === 0 && v.meta.adopted_at && !v.meta.taken_at ? "ended" : "waiting";
 
+/** The worktree ids that the sessions wrote to (their `writes`), newest write first. */
+function writtenWorktrees(sessions: Obj[]): string[] {
+  const at = new Map<string, string>();
+  for (const s of sessions) {
+    for (const w of s.writes ?? []) if ((at.get(w.worktree_id) ?? "") < w.last_at) at.set(w.worktree_id, w.last_at);
+  }
+  return [...at].sort((a, b) => cmpStr(b[1], a[1])).map(([id]) => id);
+}
+
 export class Center {
   root: string;
   net = new NetState();
   private maintRunning = false;
   private memo = new Map<string, Promise<any>>();
   private squash = new Map<string, Promise<boolean | null>>(); // never stale: keyed by both shas
+  private indexed = new Map<string, string>(); // harness id -> names, sizes and times of its transcripts when last read to the end
+  // harness id -> its writes by worktree, for one state of its index file and one list of worktrees
+  private writesOf = new Map<string, { key: string; writes: Obj[]; last_item_at: string | null; subagents: number }>();
+  // The path lookup of one list of worktrees; kept across scans so that each written path is resolved once.
+  private lookupOf: { key: string; fn: (p: string) => WorktreeRef | null } | null = null;
+  /** Transcript bytes one scan pass may read for the session indexes; tests set a small value. */
+  indexBytesPerPass = INDEX_BYTES_PER_PASS;
 
   constructor(root: string) {
     this.root = realpath(root);
@@ -309,6 +368,20 @@ export class Center {
           const [ok, out] = await gh(["pr", "list", "-R", slug, "--state", "all", "--head", b,
             "--limit", "3", "--json", PR_FIELDS], 60);
           if (ok) for (const p of JSON.parse(out || "[]")) found.set(p.number, p);
+        }
+        // Only a PR on a worktree's branch is shown, so only those are asked about.
+        const local = branches.get(slug);
+        const open = [...found.values()].filter((p) => p.state === "OPEN" && local?.has(p.headRefName))
+          .map((p) => p.number).slice(0, 100);
+        let counts = new Map<number, number>();
+        if (open.length) {
+          const [got, err] = await reviewCounts(slug, open);
+          counts = got;
+          if (err !== null) errs.push(`gh api graphql ${slug}: ${err}`);
+        }
+        const before = new Map((this.net.prs[slug] ?? []).map((p) => [p.number, p.unanswered ?? null]));
+        for (const p of found.values()) {
+          p.unanswered = p.state === "OPEN" ? counts.get(p.number) ?? before.get(p.number) ?? null : null;
         }
         let rel: Obj | null = null;
         const [ok, out] = await gh(["release", "list", "-R", slug, "--limit", "1", "--exclude-drafts",
@@ -643,7 +716,7 @@ export class Center {
     // An archived chat asks for nothing: its sessions do not count as waiting or lost.
     const archived = new Set(chats.filter((c) => c.archived).map((c) => c.id));
     for (const s of sessions) s.archived = archived.has(s.chat_id);
-    const goals = this.goals(projects, worktrees, sessions);
+    const goals = this.goals(projects, worktrees, sessions, chats);
     this.attachGoals(worktrees, goals);
 
     const projectReports = this.projectReports(projects, worktrees, goals);
@@ -725,7 +798,7 @@ export class Center {
     }
     if (pr) {
       w.pr = {};
-      for (const k of ["number", "title", "state", "baseRefName", "url", "isDraft", "mergedAt", "reviewDecision", "headRefOid"]) {
+      for (const k of ["number", "title", "state", "baseRefName", "url", "isDraft", "mergedAt", "reviewDecision", "headRefOid", "unanswered"]) {
         w.pr[k] = get(pr, k);
       }
       w.pr.mergeCommit = get(or(get(pr, "mergeCommit"), {}), "oid");
@@ -894,10 +967,80 @@ export class Center {
   }
 
   // ---- sessions --------------------------------------------------------------
+  /**
+   * Refreshes the transcript index of each Claude session whose files changed
+   * since they were last read to the end. Newest transcripts go first, so live
+   * sessions are current at once; the rest go on in later passes.
+   * Returns, for each session whose index is not current, the newest mtime
+   * of its transcript files in ms.
+   */
+  private refreshIndexes(sessions: { id: string; transcript: string | null }[]): Map<string, number> {
+    const todo: { id: string; files: string[]; sig: string; newest: number }[] = [];
+    for (const { id, transcript } of sessions) {
+      if (!transcript?.endsWith(".jsonl")) continue;
+      const sub = path.join(transcript.slice(0, -".jsonl".length), "subagents");
+      const files = [transcript, ...(isDir(sub) ? listDir(sub).filter((n) => n.endsWith(".jsonl")).map((n) => path.join(sub, n)) : [])];
+      let newest = 0;
+      const sig = files.map((f) => {
+        const st = fs.statSync(f, { throwIfNoEntry: false });
+        newest = Math.max(newest, st?.mtimeMs ?? 0);
+        return `${f}:${st?.size}:${st?.mtimeMs}`;
+      }).join("\n");
+      if (this.indexed.get(id) !== sig) todo.push({ id, files, sig, newest });
+    }
+    todo.sort((a, b) => b.newest - a.newest);
+    const budget = { left: this.indexBytesPerPass };
+    for (const t of todo) {
+      if (budget.left <= 0) break;
+      try {
+        if (refreshIndex(this.root, t.id, t.files, budget).complete) this.indexed.set(t.id, t.sig);
+      } catch {
+        // unreadable now: the next pass tries again
+      }
+    }
+    return new Map(todo.filter((t) => this.indexed.get(t.id) !== t.sig).map((t) => [t.id, t.newest]));
+  }
+
+  /**
+   * The writes of a session's index by worktree, newest write first, and the
+   * time of its last log item. `behind`: the newest mtime of its transcript
+   * files when the index has not read them to the end; then that time is the
+   * last item's when it is newer, so a session that is still being read does
+   * not look stuck.
+   */
+  private indexFacts(id: string, lookup: (p: string) => WorktreeRef | null, wtKey: string, behind: number | undefined):
+    { writes: Obj[]; last_item_at: string | null; subagents: number } {
+    const st = fs.statSync(indexFile(this.root, id), { throwIfNoEntry: false });
+    const key = st ? `${st.size}:${st.mtimeMs}\n${wtKey}` : "";
+    let hit = this.writesOf.get(id);
+    if (!hit || hit.key !== key) {
+      const idx = st ? readIndex(this.root, id) : null;
+      const by = new Map<string, { worktree_id: string; count: number; last_at: string }>();
+      for (const [p, w] of Object.entries(idx?.writes ?? {})) {
+        const wt = lookup(p);
+        if (!wt || truthy(wt.is_main)) continue;
+        const sum = by.get(wt.id);
+        if (!sum) by.set(wt.id, { worktree_id: wt.id, count: w.count, last_at: w.last_at });
+        else {
+          sum.count += w.count;
+          if (w.last_at > sum.last_at) sum.last_at = w.last_at;
+        }
+      }
+      const writes = [...by.values()].sort((a, b) => cmpStr(b.last_at, a.last_at));
+      hit = { key, writes, last_item_at: idx?.last_item_at ?? null, subagents: idx?.subagents?.length ?? 0 };
+      if (st) this.writesOf.set(id, hit);
+    }
+    let last = hit.last_item_at;
+    if (behind && behind > (last ? Date.parse(last) : 0)) last = new Date(behind).toISOString();
+    return { writes: hit.writes, last_item_at: last, subagents: hit.subagents };
+  }
+
   async sessions(worktrees: Obj[], _projects: Obj[]): Promise<Obj[]> {
     const sdir = harnessSessionsDir(this.root);
-    const wtPaths: [string, Obj][] = worktrees.filter((w) => !w.missing).map((w) => [realpath(w.path), w]);
-    wtPaths.sort((a, b) => b[0].length - a[0].length);
+    const present = worktrees.filter((w) => !w.missing) as (Obj & WorktreeRef)[];
+    const wtKey = present.map((w) => `${w.id}\t${w.path}`).sort().join("\n");
+    if (this.lookupOf?.key !== wtKey) this.lookupOf = { key: wtKey, fn: worktreeLookup(present) };
+    const lookup = this.lookupOf.fn;
     const cutoff = now() - SESSION_KEEP_DAYS * DAY;
     const projRe = new RegExp("^" + escapeRe(path.join(this.root, "projects")) + "/([^/]+)");
     // Dispatched chats: their folders are the truth for state; a session record may lag or be missing.
@@ -911,12 +1054,11 @@ export class Center {
     const dispatchField = (v: DispatchView) => ({ id: v.id, running: v.running, failed: v.failed, tokens: v.tokens,
       agent: v.meta.agent, isolated: v.meta.isolated === true, chat_id: v.meta.chat_id ?? null });
     const where = (cwdRaw: string) => {
-      const cwd = realpath(cwdRaw);
-      const hit = wtPaths.find(([p]) => cwd === p || cwd.startsWith(p + path.sep));
-      const m = projRe.exec(cwd);
-      return { wt: hit ? hit[1] : null, project: m ? m[1] : null };
+      const m = projRe.exec(realpath(cwdRaw));
+      return { wt: lookup(cwdRaw), project: m ? m[1] : null };
     };
     const files = isDir(sdir) ? listDir(sdir).filter((n) => n.endsWith(".json")).map((n) => path.join(sdir, n)) : [];
+    const toIndex: { id: string; transcript: string | null }[] = [];
     const rows = await Promise.all(files.map(async (f): Promise<Obj | null> => {
       let raw: unknown;
       try {
@@ -937,6 +1079,7 @@ export class Center {
       const held = dv !== null && !dv.running && s.mode === "interactive" && (recLast ?? 0) >= heldFrom;
       const ended = dv && !held ? null : parseTime(s.ended_at);
       if (!dv && ended !== null && ended < now() - ENDED_KEEP_DAYS * DAY) return null;
+      if (s.agent === "claude") toIndex.push({ id: s.session_id, transcript: s.transcript_path ?? dv?.meta.transcript_path ?? null });
       let alive: boolean | null = null;
       if ((!dv || s.mode === "interactive") && s.ended_at === null && s.pid !== null) {
         const pp = await runRaw(["ps", "-o", "lstart=", "-p", String(s.pid)], { timeout: 5, env: process.env, limit: gitLimit });
@@ -970,6 +1113,7 @@ export class Center {
         ...(terminal ? { terminal: { pid: s.pid } } : {}),
       };
     }));
+    const behind = this.refreshIndexes(toIndex);
     const out = rows.filter((r): r is Obj => r !== null);
     // A dispatch no record names (yet): show it from its folder alone.
     const named = new Set(out.map((r) => r.id));
@@ -991,6 +1135,8 @@ export class Center {
         resume: null, dispatch: dispatchField(v),
       });
     }
+    // writes, last_item_at, and the subagent count: from the session's transcript index (Claude sessions only; others have none)
+    for (const r of out) Object.assign(r, this.indexFacts(String(r.id), lookup, wtKey, behind.get(r.id)));
     const order: Record<string, number> = { "needs-you": 0, waiting: 1, working: 2, idle: 3, lost: 4, ended: 5 };
     const key = (s: Obj) => [order[s.state] ?? 9, -(parseTime(s.last_activity) ?? now())];
     out.sort((a, b) => cmpTuple(key(a), key(b)));
@@ -1003,8 +1149,13 @@ export class Center {
    * the user did not act on yet). state: the most urgent of its sessions'
    * states. terminal: the session that runs in a terminal now, or null.
    * resume: the command that continues the newest session in a terminal.
-   * archived: the user archived the chat, and typed nothing in its terminal
-   * since. Stored chats are not cut off by age, as session rows are.
+   * archived: the user archived the chat, with no new turn since.
+   * snoozed_until: see queue-state.ts. origin: "app" when a dispatch of this center ran the chat.
+   * worktrees: the worktrees its sessions wrote to, newest write first.
+   * last_item_at: the newest log item of its sessions.
+   * working_item_at: by dispatch id, the newest log item of each session that works now, or the start of
+   * its turn when that is newer; no entry for one without a log time (Codex, or not indexed yet).
+   * Stored chats are not cut off by age, as session rows are.
    */
   chats(sessions: Obj[] = []): Obj[] {
     const byChat = new Map<string, DispatchView[]>();
@@ -1024,6 +1175,19 @@ export class Center {
       return v.stale ? "lost" : dispatchState(v);
     };
     const URGENT = ["working", "lost", "needs-you", "waiting", "idle", "ended"];
+    const written = (rows: Obj[], views: DispatchView[]) => {
+      const worktrees = writtenWorktrees(rows);
+      const lasts = rows.map((r) => r.last_item_at).filter(Boolean).sort();
+      // Only the sessions that work now, each under its dispatch: an older session's log time says nothing about them.
+      // Never before the turn's start: a session that was quiet for long is not stuck as its new turn begins.
+      const working_item_at = Object.fromEntries(rows.flatMap((r) => {
+        if (r.state !== "working" || !r.dispatch || !r.last_item_at) return [];
+        const view = views.find((v) => v.id === r.dispatch.id && v.running);
+        const times = [r.last_item_at, r.turn_started, view?.turn_at].filter((t) => parseTime(t) !== null);
+        return [[r.dispatch.id, times.sort((a, b) => parseTime(b)! - parseTime(a)!)[0]]];
+      }));
+      return { worktrees, last_item_at: lasts.length ? lasts[lasts.length - 1] : null, working_item_at };
+    };
     const stored = listChats(this.root).map((m) => {
       const views = byChat.get(m.chat_id) ?? [];
       const rows = rowsOf.get(m.chat_id) ?? [];
@@ -1037,15 +1201,15 @@ export class Center {
       const rec = newest?.meta.session_id ? readRecord(this.root, newest.meta.session_id) : null;
       const resume = terminal ? terminal.resume : newest ? resumeCommand(newest.meta, rec) : null;
       const agents = [...new Set(views.slice().reverse().map((v) => v.meta.agent))];
-      const archivedAt = parseTime(m.archived_at);
-      const typedSince = rows.some((r) => r.mode === "interactive" && r.state !== "ended" && r.state !== "lost"
-        && (parseTime(r.turn_started) ?? 0) > (archivedAt ?? 0));
+      const hadTurn = turnAfter(views.map((v) => v.last_end_at), rows);
       // title: the one to show (displayTitle). turns and auto_title_turns: for the titler (chat-title.ts).
       return { id: m.chat_id, project: m.project, title: displayTitle(m), created_at: m.created_at, last_at, state,
         goals: attachedGoals(m).map((t) => t.goal), agents,
         auto_title: m.auto_title ?? null, title_source: m.title_source === "user" ? "user" : "auto",
         turns: views.reduce((n, v) => n + v.turns, 0), auto_title_turns: m.auto_title_turns ?? null,
-        archived: archivedAt !== null && !typedSince, resume, terminal };
+        archived: archivedNow(parseTime(m.archived_at), hadTurn),
+        snoozed_until: snoozedUntil(m, hadTurn, now()),
+        origin: views.length ? "app" : "terminal", resume, terminal, ...written(rows, views) };
     });
     const known = new Set(stored.map((c) => c.id));
     const derived = [...rowsOf].filter(([id]) => !known.has(id)).map(([id, rows]) => {
@@ -1054,13 +1218,18 @@ export class Center {
         created_at: r.started_at ?? r.last_activity, last_at: r.last_activity ?? r.started_at, state: r.state,
         goals: r.goal && r.project === r.goal.split("/")[0] ? [r.goal] : [], agents: [r.agent],
         auto_title: null, title_source: "auto", turns: 0, auto_title_turns: null,
-        archived: false, resume: r.resume, terminal: terminalOf(rows) };
+        archived: false, snoozed_until: null, origin: "terminal", resume: r.resume, terminal: terminalOf(rows), ...written(rows, byChat.get(id) ?? []) };
     });
     return [...stored, ...derived].sort((a, b) => cmpStr(b.last_at ?? "", a.last_at ?? ""));
   }
 
   // ---- goals -------------------------------------------------------------------
-  goals(projects: Obj[], worktrees: Obj[], sessions: Obj[]): Obj[] {
+  /** chats: from chats(); their attached goals pick which sessions' writes go in session_worktrees. */
+  goals(projects: Obj[], worktrees: Obj[], sessions: Obj[], chats: Obj[] = []): Obj[] {
+    // A goal's sessions for its session_worktrees: those of the chats it is attached to now. A session
+    // started for a goal has an attach event from its start; a record's own goal stays after a detach.
+    const goalChats = new Map<string, Set<string>>();
+    for (const c of chats) for (const g of c.goals ?? []) goalChats.set(g, (goalChats.get(g) ?? new Set()).add(c.id));
     const byPath = new Map<string, Obj>();
     for (const w of worktrees) byPath.set(realpath(w.path), w);
     const byBranch = new Map<string, Obj>();
@@ -1116,7 +1285,10 @@ export class Center {
           worktree_keys: wtKeys, worktree_ids: wts.map((w) => w.id),
           updated: get(fm, "updated"), last_activity: iso(last),
           sessions: ss.map((s) => s.id),
+          session_worktrees: writtenWorktrees(sessions.filter((s) => goalChats.get(tid)?.has(s.chat_id)))
+            .filter((id) => !ids.has(id)),
           goal_path: f, goal_rel: `projects/${pr.slug}/goals/${path.basename(f)}`,
+          summary: goalSummary(this.root, pr.slug, stem(f)),
         };
         [t.bucket, t.reasons] = this.classify(t, pr, wts, missing, ss);
         out.push(t);
@@ -1132,8 +1304,8 @@ export class Center {
         id: `${w.project}/~${w.repo}/${w.name}`, project: w.project, goal: null,
         kind: "orphan-worktree", title: `${w.repo}/${w.name}`,
         status: "none", status_raw: "", bucket: "dangling", reasons,
-        repo: w.repo, branch: get(w, "branch"), worktree_ids: [w.id],
-        last_activity: get(w, "last_activity"), sessions: [],
+        repo: w.repo, branch: get(w, "branch"), worktree_ids: [w.id], session_worktrees: [],
+        last_activity: get(w, "last_activity"), sessions: [], summary: null,
       });
     }
     const order: Record<string, number> = { dangling: 0, inflight: 1, paused: 2, archived: 3 };
@@ -1235,6 +1407,7 @@ export class Center {
         ...rest, clones, flags: pflags,
         size_kb: sizes.length && !sizes.includes(null) ? sizes.reduce((a, b) => a + b, 0) : null,
         goals: goalCounts,
+        summary: projectSummary(this.root, pr.slug),
       });
     }
     return out;
@@ -1273,9 +1446,9 @@ export function cmpTuple(a: unknown[], b: unknown[]): number {
   return a.length - b.length;
 }
 
-/** The page's view of a session summary: the two lines, when, and the last error. */
+/** The page's view of a session summary: the two lines, whether the agent asks, when, and the last error. */
 function summaryOf(root: string, id: string): Obj | null {
   const s = readSummary(root, id);
   if (!s || (!s.doing && !s.needs_you && !s.error)) return null;
-  return { doing: s.doing ?? null, needs_you: s.needs_you ?? null, at: s.at ?? null, error: s.error ?? null };
+  return { doing: s.doing ?? null, needs_you: s.needs_you ?? null, asks: s.asks ?? null, at: s.at ?? null, error: s.error ?? null };
 }

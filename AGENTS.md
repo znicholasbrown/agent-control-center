@@ -27,18 +27,32 @@ agent-control-center/
 
 ## Workspace discipline
 
-Cross-project mistakes waste time and tokens. Follow these rules:
+Mistakes in the wrong checkout waste time and tokens. Follow these rules:
 
-- Your writable workspace is the current project — every worktree under
-  the `projects/<slug>/` you are working in (any repo, any goal). You do
-  not need to launch inside a specific worktree; being anywhere in your
-  project is enough. The guard derives the project from your session's
-  working directory.
-- Never read or write inside another project's `code/` tree, or another
-  control center. A guard hook enforces this; if it blocks you, correct
-  your path — do not work around the guard.
+- You may read and write in any goal worktree, in any project of this
+  center (`projects/<slug>/code/<repo>/<goal>`). Work often spans
+  projects, so the guard does not limit you to the project your session
+  started in.
+- Other sessions may work in the same worktrees. Coordinate merges
+  between worktrees yourself: before you merge one goal's branch into
+  another worktree, check that worktree's goal file and `git status`, so
+  you do not overwrite work in progress.
+- Never read or write inside another control center (a directory with
+  its own `.control-center` file). Its rules, goals, and sessions are
+  separate from this center's. A guard hook enforces this; if it blocks
+  you, correct your path. Do not work around the guard.
 - `code/<repo>/main` is a read-only reference. You may read it from any
-  project. Never edit it.
+  project. Never edit it, because every goal worktree branches from it
+  and other sessions read it as the current upstream state. Exception:
+  disposable dependency and cache folders (`node_modules`, `.venv`,
+  `__pycache__`, and similar) may be installed or deleted in `main`.
+  The guard allows exactly that set.
+- Do not write at the `code/` or `code/<repo>/` level. Use `bin/wt-new`
+  and `bin/wt-prune` to add and remove worktrees, so the goal files stay
+  in step with the disk.
+- The guard follows `cd`, `pushd`, and `git -C` inside one command, so
+  a relative path after `cd code/<repo>/main` counts as a path in
+  `main`.
 - In goal files, notes, and memory, store repo-relative paths, never
   absolute paths into a specific worktree. Absolute paths go stale when
   worktrees change and cause the next agent to work in the wrong tree.
@@ -61,7 +75,7 @@ Cross-project mistakes waste time and tokens. Follow these rules:
   create goals the same way from the status page (New goal).
 - Reuse the goal's existing worktree for follow-up work on the same
   branch or PR.
-- One session may work across all of its project's worktrees; you do not
+- One session may work across worktrees in any project; you do not
   need a separate session per worktree.
 - Do not create a worktree for read-only exploration. Read `main`.
   Each worktree is a full checkout that someone must prune later.

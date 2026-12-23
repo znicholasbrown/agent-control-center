@@ -7,7 +7,8 @@ import RefBadge from "./RefBadge.vue"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { Goal } from "@/lib/types"
 
-const props = defineProps<{ goal: Goal }>()
+// bare: nothing for a goal with no ticket (the goal page header, where no label says "Ticket").
+const props = defineProps<{ goal: Goal; bare?: boolean }>()
 const TRACKER: Record<string, string> = { linear: "Linear", github: "GitHub", jira: "Jira" }
 type Link = NonNullable<Goal["ticket_links"]>[number]
 const links = computed<Link[]>(() => {
@@ -32,5 +33,5 @@ const tip = (l: Link) => {
       <TooltipContent>{{ tip(l) }}</TooltipContent>
     </Tooltip>
   </span>
-  <span v-else class="text-muted-foreground">None</span>
+  <span v-else-if="!bare" class="text-muted-foreground">None</span>
 </template>

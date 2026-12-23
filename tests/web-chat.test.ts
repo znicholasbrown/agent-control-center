@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { STALE_ERROR, agentLabel, sessionLogTitle, pendingGoalStep, chatEntries, chatTurns, findSession, lastSent, logLoader, logTurns, modelSuggestions, newestDispatch, recordItems, sessionTokens, showTurns, targetSession, goalChat, signInKeys } from "../dashboard/web-src/src/lib/chat.ts";
 import { SESSION_GLYPH, isUnread, sessionGlyph } from "../dashboard/web-src/src/lib/session-state.ts";
-import { STAGE_LABEL, asksOnRow, sessionsByGoal, filterPicksBucket, goalGlyph, listedByDefault, newest, worktreeGroups } from "../dashboard/web-src/src/lib/goal-list.ts";
+import { asksOnRow, sessionsByGoal, goalGlyph, newest } from "../dashboard/web-src/src/lib/goal-list.ts";
 import { matchItem, parse } from "../dashboard/web-src/src/lib/query.ts";
 import { SEARCH_PAGE, SESSION, excerptOf, freeWords, markWords, sessionFacts, wantedWords } from "../dashboard/web-src/src/lib/session-search.ts";
 import { centerPath, fileKind, locate, openTab, splitMatch } from "../dashboard/web-src/src/lib/files.ts";
@@ -458,20 +458,6 @@ test("the goal row shows a request for a permission prompt or a waiting terminal
   assert.equal(asksOnRow({ state: "working", mode: "interactive" }), false);
 });
 
-test("only a positive is: brings other goals than the active ones into the list", () => {
-  assert.equal(filterPicksBucket(parse("project:x fix")), false);
-  assert.equal(filterPicksBucket(parse("-is:paused")), false);
-  assert.equal(filterPicksBucket(parse("is:paused")), true);
-});
-
-test("the list shows active goals by default, also one that needs cleanup", () => {
-  assert.equal(listedByDefault({ bucket: "inflight", goal: "x", status: "active" }), true);
-  assert.equal(listedByDefault({ bucket: "dangling", goal: "x", status: "active" }), true);
-  assert.equal(listedByDefault({ bucket: "dangling", goal: "x", status: "done" }), false);
-  assert.equal(listedByDefault({ bucket: "dangling", goal: null, status: "none" }), false);
-  assert.equal(listedByDefault({ bucket: "paused", goal: "x", status: "paused" }), false);
-});
-
 test("newest picks the latest time and skips missing ones", () => {
   assert.equal(newest([null, "2026-12-01T00:00:00Z", undefined, "2026-12-03T00:00:00Z", "2026-12-02T00:00:00Z"]), "2026-12-03T00:00:00Z");
   assert.equal(newest([null, undefined]), null);
@@ -482,18 +468,6 @@ test("sessionsByGoal lists each chat under every goal it has, in order", () => {
   assert.deepEqual(m.get("p/x")?.map((c) => c.id), ["a", "b"]);
   assert.deepEqual(m.get("p/y")?.map((c) => c.id), ["b"]);
   assert.equal(m.size, 2);
-});
-
-test("worktreeGroups makes one group per repo with a count per stage, stage 0 last", () => {
-  const ws = [
-    { repo: "ui", s: 2 }, { repo: "api", s: 1 }, { repo: "ui", s: 2 }, { repo: "ui", s: 0 }, { repo: "ui", s: 4 },
-  ];
-  const gs = worktreeGroups(ws, (w) => w.s);
-  assert.deepEqual(gs.map((g) => g.repo), ["ui", "api"]);
-  assert.equal(gs[0].worktrees.length, 4);
-  assert.deepEqual(gs[0].counts, [{ stage: 4, count: 1 }, { stage: 2, count: 2 }, { stage: 0, count: 1 }]);
-  assert.deepEqual(gs[1].counts, [{ stage: 1, count: 1 }]);
-  assert.equal(STAGE_LABEL.length, 6);
 });
 
 test("a chat's tab is added at the end once and becomes active", () => {

@@ -170,5 +170,16 @@ if [ "$event" = "start" ]; then
   find "$dir" -name '*.json' -mtime +30 -delete 2>/dev/null
   find "$CC_ROOT/.state/session-context" "$CC_ROOT/.state/session-summaries" \
     -type f -mtime +30 -delete 2>/dev/null
+  # A transcript index is saved only when its transcript grows, so an old one
+  # can still belong to a live record: keep those.
+  # A .tmp file is a save that did not finish.
+  find "$CC_ROOT/.state/session-index" \( -name '*.json' -o -name '*.tmp' \) -mtime +30 2>/dev/null \
+    | while IFS= read -r f; do
+        [ -e "$dir/$(basename "$f")" ] || rm -f "$f"
+      done
+  # Subagent result texts go with their index.
+  for d in "$CC_ROOT/.state/session-index"/*.subagents; do
+    [ -d "$d" ] && [ ! -e "${d%.subagents}.json" ] && rm -rf "$d"
+  done
 fi
 exit 0

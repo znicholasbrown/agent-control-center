@@ -6,10 +6,12 @@ import { Button } from "@/components/ui/button"
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 
 // icon: from lib/icons.ts, so each status and action looks the same everywhere.
 export interface MenuItem { label: string; run: () => void; icon?: Component; danger?: boolean; separatorBefore?: boolean; disabled?: boolean }
-const props = defineProps<{ items: MenuItem[]; label: string; heading?: string }>()
+// tip: a tooltip on the button, for a menu that stands alone (a page header) rather than in a row.
+const props = defineProps<{ items: MenuItem[]; label: string; heading?: string; tip?: string }>()
 // Destructive actions always go last, after one separator, whatever order the
 // caller gives: they are rare, and the bottom keeps them out of the way.
 const ordered = computed(() => {
@@ -24,7 +26,15 @@ const ordered = computed(() => {
 
 <template>
   <DropdownMenu>
-    <DropdownMenuTrigger as-child>
+    <Tooltip v-if="tip">
+      <TooltipTrigger as-child>
+        <DropdownMenuTrigger as-child>
+          <Button variant="ghost" size="icon-sm" :aria-label="label"><Ellipsis /></Button>
+        </DropdownMenuTrigger>
+      </TooltipTrigger>
+      <TooltipContent>{{ tip }}</TooltipContent>
+    </Tooltip>
+    <DropdownMenuTrigger v-else as-child>
       <Button variant="ghost" size="icon-sm" :aria-label="label"><Ellipsis /></Button>
     </DropdownMenuTrigger>
     <DropdownMenuContent align="end" class="min-w-52 p-1.5">

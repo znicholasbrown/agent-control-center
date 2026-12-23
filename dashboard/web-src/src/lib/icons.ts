@@ -1,7 +1,7 @@
 // One icon per goal status and per action, used by every menu, tab, button,
 // and status control, so a status looks the same wherever it appears.
 import type { Component } from "vue"
-import { Activity, Archive, ArchiveRestore, MessageSquareText, Settings, Bell, Bot, Broom, CircleCheck, CirclePause, CircleQuestionMark, Copy, FilePen, House, FolderGit2, Keyboard, KeyRound, Monitor, Moon, RefreshCw, Sun, FolderKanban, FolderPlus, Folders, ListPlus, ListTodo, MessageSquare, MessageSquarePlus, PanelRight, Pencil, Tag, Trash2, Undo2, Link, Search, Unlink, X } from "@lucide/vue"
+import { Activity, Archive, ArchiveRestore, MessageCircle, MessageSquareText, Settings, Bell, Bot, Broom, CircleCheck, CirclePause, CircleQuestionMark, Copy, FilePen, FolderGit2, Keyboard, KeyRound, Layers, Monitor, Moon, RefreshCw, Sun, FolderKanban, FolderPlus, Folders, ListPlus, ListTodo, MessageSquare, MessageSquarePlus, PanelRight, Pencil, Tag, Trash2, Undo2, Link, Search, Unlink, X } from "@lucide/vue"
 import CircleCheckSolid from "@/components/icons/CircleCheckSolid.vue"
 import TriangleAlertSolid from "@/components/icons/TriangleAlertSolid.vue"
 
@@ -27,7 +27,7 @@ export const BUCKET_ICON: Record<string, Component> = {
 export const WORKTREE_ICON = { unsaved: FilePen, progress: Activity, ready: Broom } satisfies Record<string, Component>
 /** The theme menu: light, dark, or follow the system. */
 export const THEME_ICON = { light: Sun, dark: Moon, auto: Monitor } satisfies Record<string, Component>
-/** A session's state, as the Sessions page groups name it. */
+/** A session's state, as menus and lists show it. */
 export const SESSION_ICON: Record<string, Component> = {
   "needs-you": Bell, waiting: Bell, working: Activity, idle: CirclePause, lost: CircleQuestionMark, ended: CircleCheck,
 }
@@ -41,7 +41,7 @@ export const ACTION_ICON = {
 
 /** Each page's icon: the sidebar and the page title both use it. */
 export const VIEW_ICON: Record<string, Component> = {
-  home: House, attention: TriangleAlertSolid, goals: ListTodo, worktrees: FolderGit2, releases: Tag, sessions: Bot, projects: Folders, settings: Settings,
+  queue: Layers, attention: TriangleAlertSolid, goals: ListTodo, worktrees: FolderGit2, releases: Tag, focus: MessageCircle, projects: Folders, settings: Settings,
   session: Bot, "session-new": MessageSquarePlus,
 }
 /** Sections of the Settings page. */

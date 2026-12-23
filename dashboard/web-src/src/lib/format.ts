@@ -9,7 +9,7 @@ export const BUCKET: Record<Bucket, { label: string; mark: string; text: string 
   archived: { label: "Finished", mark: "bg-state-finished", text: "text-muted-foreground" },
 }
 
-/** A session's state: the dot the sidebar and the Sessions page show, and its words. */
+/** A session's state: the dot the session rows show, and its words. */
 export const CHAT_STATE: Record<string, { mark: string; label: string }> = {
   working: { mark: "bg-session-working", label: "Working" },
   "needs-you": { mark: "bg-session-permission", label: "Needs you" },
@@ -129,6 +129,20 @@ export function trackModel(w: Worktree, repo?: Repo): TrackModel {
   return { steps, reached: n, label, full }
 }
 
+/**
+ * A worktree's stage in words, for the session card's worktree popover:
+ * "Has changes" when it has uncommitted files, else the track's words
+ * (trackModel), else the server's label (the reference checkout), with the
+ * commits not pushed when the track's words leave them out.
+ */
+export function stageWords(w: Worktree, repo?: Repo): string {
+  if (w.dirty || w.untracked) return "Has changes"
+  const label = trackModel(w, repo).label || w.merge?.label || "Unknown"
+  const lo = localOnly(w)
+  // A merged branch with commits not pushed counts as local changes (spec 8.2): say so.
+  return lo && !label.includes("not pushed") && w.merge?.state !== "local" ? `${label}, ${plural(lo, "commit")} not pushed` : label
+}
+
 // The one reason a worktree cannot be removed, in two words.
 export function removeBlocker(w: Worktree): string {
   if (w.dirty || w.untracked) return "Has changes"
@@ -168,13 +182,20 @@ export function lastEvent(
 export const END_REASON: Record<string, string> = {
   exited: "exited", cleared: "cleared", "logged-out": "logged out", other: "",
 }
+/** A PR's review decision in words ("approved", "changes requested", "review required"), as PrState says it. */
+export const reviewWords = (decision: string | null | undefined) => (decision ? decision.toLowerCase().replace(/_/g, " ") : "")
 export const lowerFirst = (s?: string) => (s ? s.charAt(0).toLowerCase() + s.slice(1) : "")
 // A worktree's local state, only what is there: "Clean" when nothing is uncommitted or unpushed.
 export function localState(w: Worktree) {
   if (w.dirty == null) return "Not checked"
+  const parts = localParts(w)
+  return parts.length ? parts.join(", ") : "Clean"
+}
+/** What a worktree holds that is not on the remote, one phrase per kind: changed files, untracked files, unpushed commits. */
+export function localParts(w: Worktree): string[] {
   const parts = []
   if (w.dirty) parts.push(plural(w.dirty, "changed file"))
   if (w.untracked) parts.push(plural(w.untracked, "untracked file"))
   if (localOnly(w)) parts.push(plural(localOnly(w), "unpushed commit"))
-  return parts.length ? parts.join(", ") : "Clean"
+  return parts
 }

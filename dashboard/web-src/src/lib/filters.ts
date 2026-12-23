@@ -1,15 +1,11 @@
 // What the filter query can test on each kind of row, and which kinds each
 // page lists. The query language itself is in query.ts.
 import { computed, reactive } from "vue"
-import { useLocalStorage } from "@vueuse/core"
 import { hasLocalWork } from "./format"
 import { now, projectName, projects, repos, sessions, goals, worktrees } from "./store"
-import { matchItem, parse, suggest, type Facts, type Item, type Key, type Kind, type Page, type Section, type Token } from "./query"
+import { matchItem, suggest, type Facts, type Item, type Key, type Kind, type Page, type Section, type Token } from "./query"
 import { tokens, ui, type View } from "./ui"
-import { filterPicksBucket, listedByDefault } from "./goal-list"
 import { SESSION } from "./session-search"
-import { goalsOf } from "./goal-state"
-import { isOpen } from "./sessions"
 import { sessionFactsHere } from "./session-find"
 import type { Project, Repo, Session, Goal, Worktree } from "./types"
 
@@ -85,17 +81,17 @@ export const facts = {
 }
 
 const PAGES: Record<View, Page> = {
-  home: { kinds: [GOAL, WORKTREE, SESSION, REPO] },
   goals: { kinds: [GOAL] },
   goal: { kinds: [GOAL] },
   worktrees: { kinds: [WORKTREE] },
   releases: { kinds: [REPO] },
-  sessions: { kinds: [SESSION] },
+  focus: { kinds: [] },
   projects: { kinds: [PROJECT] },
   project: { kinds: [GOAL, WORKTREE, SESSION], scoped: true },
   settings: { kinds: [] },
   session: { kinds: [] },
   "session-new": { kinds: [] },
+  queue: { kinds: [] },
 }
 // A project's own pages (and the project page) are scoped: project: does not apply there.
 export const page = computed<Page>(() => (ui.scope ? { ...PAGES[ui.view], scoped: true } : PAGES[ui.view]))
@@ -131,7 +127,7 @@ export const suggestFor = (draft: string) => suggest(draft, tokens.value, pageIt
 
 /**
  * What a filter field (components/app/QueryInput.vue) reads and writes: the
- * page's filter in ?q, or the goal list's own.
+ * page's filter in ?q, or the session search's own.
  */
 export interface FilterField {
   query: string
@@ -148,31 +144,3 @@ export const pageFilter: FilterField = reactive({
   get page() { return page.value },
   suggest: suggestFor,
 })
-
-// The goal list in the sidebar has its own filter, kept per browser, so it
-// stays the same on every page.
-// Without an is: value, it lists the active goals only (listedByDefault).
-const listQuery = useLocalStorage("acc.goalListFilter", "")
-const listTokens = computed(() => parse(listQuery.value))
-/** The sessions of no goal. */
-export const looseSessions = computed(() => sessions.value.filter((s) => !goalsOf(s).length))
-const LIST_PAGE: Page = { kinds: [GOAL, SESSION] }
-const listItems = computed(() => [
-  ...goals.value.map((t) => ({ kind: GOAL, facts: facts.goal(t), byDefault: listedByDefault(t) })),
-  ...looseSessions.value.map((c) => ({ kind: SESSION, facts: facts.session(c), byDefault: isOpen(c) })),
-])
-const listMatch = (q: Token[], f: Facts, kind: Kind, byDefault: boolean) =>
-  (byDefault || filterPicksBucket(q)) && matchItem(q, f, kind, LIST_PAGE, now.value)
-export const goalListFilter: FilterField = reactive({
-  get query() { return listQuery.value },
-  set query(v: string) { listQuery.value = v },
-  get tokens() { return listTokens.value },
-  page: LIST_PAGE,
-  suggest: (draft: string) => suggest(draft, listTokens.value, listItems.value, LIST_PAGE, now.value, valueName, (q, i) => listMatch(q, i.facts, i.kind, i.byDefault)),
-})
-/**
- * Whether a goal, or a session with no goal, is in the goal list. Like paused
- * goals, archived and ended sessions show only when the filter asks with is:.
- */
-export const keepListGoal = (t: Goal) => listMatch(listTokens.value, facts.goal(t), GOAL, listedByDefault(t))
-export const keepListSession = (c: Session) => listMatch(listTokens.value, facts.session(c), SESSION, isOpen(c))

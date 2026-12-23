@@ -3,16 +3,21 @@
 // order and the active one. Opening a session page shows its tab. Close hides a
 // tab and never archives the session. A browser with no tabs at page load opens
 // the newest working and needs-you sessions. The tab hotkeys work on every page,
-// also in the message box. The session writes the tab menu makes are here too.
+// also in the message box. The session writes the tab menu makes are here too,
+// and the project filter beside the tabs (components/app/ProjectSwitcher.vue).
 import { computed, ref, watch } from "vue"
+import { useLocalStorage } from "@vueuse/core"
 import { toast } from "vue-sonner"
 import { pending } from "./feedback"
 import { archiveSessions, deleteSession } from "./session-api"
 import { overlayOpen } from "./keyboard"
 import { tabsState } from "./last-seen"
-import { sessions, fetchState, lastGood, snapshot } from "./store"
-import { moveTab, startingTabs, stepTab, tabHotkey, withTab, withoutTab, type TabList } from "./tabs"
+import { forgetPanel } from "./open-files"
+import { sessions, projects, fetchState, lastGood, snapshot } from "./store"
+import { moveTab, startingTabs, stepTab, storedProject, tabHotkey, withTab, withoutTab, type TabList } from "./tabs"
 import { sessionTo, confirm, newSessionTo, pageSessionId, router } from "./ui"
+
+export { boxProject, focusTarget, pickSessions, pickTarget, storedProject } from "./tabs"
 
 function save(t: TabList) {
   tabsState.value = { ...tabsState.value, open: t.open, active: t.active }
@@ -29,6 +34,20 @@ export const openTabs = computed(() => {
 })
 /** The tab of the session on the page, else the tab last active on this browser. */
 const activeTab = computed(() => pageSessionId.value ?? tabsState.value.active)
+
+/** The projects the switcher lists. */
+export const activeProjects = computed(() => projects.value.filter((p) => p.status === "active"))
+
+const focusStored = useLocalStorage<string | null>("acc.focus.project", null)
+/**
+ * The project whose sessions the New session screen shows, and where its box starts; null is All projects.
+ * A stored project that is not listed reads as null and stays stored, as the
+ * list is empty until the first snapshot.
+ */
+export const focusProject = computed<string | null>({
+  get: () => storedProject(focusStored.value, activeProjects.value.map((p) => p.slug)),
+  set: (slug) => { focusStored.value = slug },
+})
 
 /** The session whose tab shows its title box (rename in place). */
 export const renamingTab = ref<string | null>(null)
@@ -103,8 +122,10 @@ export async function removeSessions(ids: string[]): Promise<boolean> {
   if (!r.ok) return false
   let ok = true
   for (const id of ids) {
-    if (await sessionWrite(() => deleteSession(id))) closeTab(id)
-    else ok = false
+    if (await sessionWrite(() => deleteSession(id))) {
+      closeTab(id)
+      forgetPanel(id)
+    } else ok = false
   }
   return ok
 }

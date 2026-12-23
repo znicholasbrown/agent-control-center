@@ -12,7 +12,7 @@ opencode, Codex, and Gemini CLI.
 | Without a control center | With a control center |
 |---|---|
 | 🧠 Each session starts from zero. You explain the task again. | Each goal has a **goal file** with its state, decisions, and next steps. The next session reads it first. |
-| 💥 Two agents edit the same checkout and break each other's work. | Each goal gets its own **Git worktree**. A guard blocks writes to other projects. |
+| 💥 Two agents edit the same checkout and break each other's work. | Each goal gets its own **Git worktree**. A guard keeps the reference checkout read-only. |
 | 💻 Context stays on one laptop or inside one agent CLI. | Goal files and notes are **Markdown in Git**. They sync to every machine, and every agent CLI can read them. |
 | 📜 Each tool has its own rules, and the rules drift apart. | One **`AGENTS.md`** and one set of guidelines apply to every session. |
 
@@ -104,8 +104,10 @@ automatically yet.
 
 ### Where agents can write
 
-Each project keeps its code in its own folder. An agent can write only
-inside the project where its session runs.
+Each project keeps its code in its own folder. An agent can read and
+write in any goal worktree, in any project. The `main` checkout of each
+repo is read-only. Agents cannot read or write in another control center
+on the machine. The agents coordinate merges between worktrees themselves.
 
 ```text
 projects/
@@ -119,7 +121,10 @@ projects/
 │           ├── fix-retry-logic/  ✏️  worktree for session A
 │           └── add-csv-export/   ✏️  worktree for session B
 └── docs-site/
-    └── code/                     🚫 blocked: another project
+    └── code/
+        └── site/
+            ├── main/             🔒 read-only reference checkout
+            └── new-nav/          ✏️  open to sessions A and B too
 ```
 
 ### Trackers (optional)
@@ -235,7 +240,6 @@ archived session asks for no attention and has no tab. To archive:
 
 - Click the archive button on a session, wherever it shows.
 - Press `E` on a session row, on a selection, or on an open session.
-- Click `Archive all` on a group of the Sessions page.
 
 `Undo` in the message brings the sessions back. So does a new message,
 or a new prompt in the session's terminal.
@@ -281,8 +285,8 @@ turns since this agent's last message, or that run a turn now, with the
 path to each log. The user item in `turns.jsonl` stores the note and the
 model of the turn. An agent with `--isolate <id> on` gets no note.
 
-On the status page, the sidebar lists the recent sessions, and
-`New session` starts one. A goal row and the goal panel also have
+On the status page, `New session` in the icon bar starts a session.
+A goal row and the goal panel also have
 `New session`, which starts a session with that goal attached. A session
 page shows the conversation, a `Stop` button while a turn runs, a `Show`
 filter for one harness, and the message box with a harness and model
@@ -301,20 +305,29 @@ Remove a preview, or delete every `[Image #n]` from the text, to remove
 the image. When you send, the message ends with one line per image
 with its file path, and the agent opens each file with its file tools.
 
-Next to the conversation is a panel with these tabs. The tab row does
-not scroll: the file tabs share its width.
+Next to the conversation is a panel with text tabs. `Files`, `Context`,
+`Goal`, and `Subagents` (with a count) come first and stay in view. A
+Codex-only session has no `Subagents` tab. The tabs that you open (files,
+diffs, and subagent results) come after them. Each one has a close
+button, and they scroll sideways.
 
+- `Files`: a search over the worktrees and the project docs, then the
+  files the session changed, grouped by worktree with added and removed
+  line counts, then the goal files and notes. The line counts open the
+  diff. A file in another project's worktree opens read only.
 - `Context`: the attached goal, the session's agents, related sessions,
   and the goal's worktrees. Each agent shows its token totals and a
   `Notes about other sessions` switch that turns its notes on or off.
-- `Files`: a search over the attached goal's worktrees and the project
-  docs, the files the session's agents read or edited, the goal files and
-  notes, and the worktrees with their files.
-- One tab for each open file, at most 5. A file shows as rendered
-  Markdown in `Preview`. `Edit` opens an editor, and `Save` (or Cmd+S)
-  writes the file. If the file changed on disk since you opened it, the
-  save stops and `Reload` reads it again. Files in a `code/<repo>/main`
-  reference checkout or a `.git` folder cannot be saved.
+  The tab also lists the session's turns, each with its subagent count,
+  duration, and date. Select a turn to scroll the conversation to it.
+- `Goal`: the goal's status and summary.
+- `Subagents`: the subagents grouped by turn, newest turn first. Select
+  one to open its full result as a tab.
+- File tabs: at most 5. A file shows as rendered Markdown in `Preview`.
+  `Edit` opens an editor, and `Save` (or Cmd+S) writes the file. If the
+  file changed on disk since you opened it, the save stops and `Reload`
+  reads it again. Files in a `code/<repo>/main` reference checkout or a
+  `.git` folder cannot be saved.
 
 In the conversation, each reply shows in full. The agent's work before
 the reply (its progress notes and tool calls, in order) folds into one
@@ -391,15 +404,19 @@ details panel has its own URL, so Back, Forward, reload, and copied
 links work. Press `⌘K` to jump to a view, project, goal, worktree,
 session, or repo, and `?` for the keyboard shortcuts.
 
+The icon bar at the left has, from top to bottom: the control center's
+icon, New session, Queue, Focus, Goals, Projects, Worktrees,
+Releases, and Settings. The page opens on the Queue.
+
 | View | What it shows |
 |---|---|
-| Needs attention | Goals that need cleanup, grouped by cause, with a fix for each. Also, sessions that wait on you. |
-| Active, Paused, Needs cleanup, Finished | Goals by goal file `status:` and project status. |
+| Queue | The sessions from the status page that wait for your reply, one card at a time: questions first, then the longest wait. |
+| Focus | The session tabs. Opens the last tab you used, or a New session tab. |
+| Goals | Goals by goal file `status:` and project status: Active, Paused, Needs cleanup, and Finished. |
+| Projects | A card per project: status, disk use, and clones that no worktree or open goal uses. Finished projects have their own tab. |
 | Worktrees | Each worktree's progress from local commit to release. Removes worktrees that hold finished work. |
 | Releases | Each repository's latest release, and which of your merged changes it does not include yet. |
-| Sessions | Every session, grouped by state: waiting on you, working, idle, lost (ended without saving), ended, and archived. |
-| Projects | A card per project: status, disk use, and clones that no worktree or open goal uses. Finished projects have their own tab. |
-| A project | One project's page, from the sidebar: its Goal section, what needs attention, goals, worktrees, sessions, and clones. |
+| A project | One project's page: its Goal section, what needs attention, goals, worktrees, sessions, and clones. |
 
 To filter a page, press `/` and type. Plain words match names, branches,
 and prompts. Qualifiers narrow the page further; the field shows each
@@ -418,8 +435,8 @@ A leading `-` excludes (`-is:merged`). Repeat `project:`, `repo:`, or
 copied link keeps it. A qualifier that a page cannot use shows as a
 dashed chip and does not filter.
 
-To search sessions, click `Search sessions` in the goal list header, or
-pick it in the command palette (`Cmd+K`). The search lists every
+To search sessions, pick `Search sessions` in the command palette
+(`Cmd+K`). The search lists every
 session, also the archived ones, newest activity first. Plain words
 match a session's title and the text of its messages; each result shows
 the text around the first word. The same qualifiers work. A session also

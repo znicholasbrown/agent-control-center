@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // The page heading, with the page's sidebar icon. On a project's pages it
 // starts with the project's icon,
-// which opens the icon and color picker. A project's own Goals, Worktrees,
-// and Sessions pages show a breadcrumb: the project (a link to its page),
+// which opens the icon and color picker. A project's own Goals and Worktrees
+// pages show a breadcrumb: the project (a link to its page),
 // then the page.
 import RefBadge from "@/components/app/RefBadge.vue"
 import { computed } from "vue"
