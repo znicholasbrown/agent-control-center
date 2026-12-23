@@ -22,6 +22,7 @@ import {
 } from "../dashboard/server/chat-files.ts";
 import { chatPrompt, HARNESSES } from "../dashboard/server/harness.ts";
 import { archivedNow, snoozedUntil, snoozeTime, turnAfter } from "../dashboard/server/queue-state.ts";
+import { credentialVar, loginError, loginPrompt } from "../dashboard/server/login.ts";
 import { Center, unansweredCount } from "../dashboard/server/scan.ts";
 import { readSessionRecord } from "../dashboard/server/session-record.ts";
 import { migrateStateDirs } from "../dashboard/server/state-dirs.ts";
@@ -621,6 +622,53 @@ test("codex parser handles failures, started items, and other item types", () =>
   })).items, [{ type: "tool", name: "Edit", summary: "a.ts, b.ts", paths: ["a.ts", "b.ts"], action: "edit" }]);
   assert.deepEqual(h.parseLine(JSON.stringify({ type: "item.completed", item: { type: "web_search" } })).items,
     [{ type: "tool", name: "web_search", summary: "" }]);
+});
+
+test("claude parser marks an authentication failure, and no other error", () => {
+  const kind = (o: object) => HARNESSES.claude.parseLine(JSON.stringify(o)).errorKind;
+  const result = { type: "result", is_error: true, result: "x" };
+  assert.equal(kind({ ...result, api_error: "no_credential", api_error_status: null }), "auth");
+  assert.equal(kind({ ...result, api_error_status: 401, api_error_type: "authentication_error" }), "auth");
+  assert.equal(kind({ type: "assistant", error: "authentication_failed", message: { content: [] } }), "auth");
+  assert.equal(kind({ ...result, api_error_status: 529, api_error_type: "overloaded_error" }), undefined);
+  assert.equal(kind({ ...result, result: "The test for the 401 page: not logged in" }), undefined);
+  assert.equal(kind({ type: "result", is_error: false, result: "ok" }), undefined);
+});
+
+test("codex tells an authentication failure from other errors", () => {
+  const auth = (t: string) => HARNESSES.codex.isAuthError(t);
+  assert.equal(auth("Reading additional input from stdin...\nError: Not logged in. Run `codex login` or set CODEX_API_KEY."), true);
+  assert.equal(auth("unexpected status 401 Unauthorized: Incorrect API key provided: invalid."), true);
+  assert.equal(auth("Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again."), true);
+  assert.equal(auth("Your authentication session could not be refreshed automatically. Please log out and sign in again."), true);
+  assert.equal(auth("unexpected status 429 Too Many Requests"), false);
+  assert.equal(auth("boom"), false);
+});
+
+test("claude parser drops the reply that only says to run /login", () => {
+  assert.deepEqual(parseAll("claude", "claude-signed-out.jsonl").items, []);
+});
+
+const loginOutput = (agent: string) => fs.readFileSync(path.join(ROOT, "tests", "fixtures", "login", `${agent}.txt`), "utf8");
+
+test("the login output gives the link, and the one-time code of Codex", () => {
+  assert.deepEqual(loginPrompt("claude", loginOutput("claude")), { url: "https://claude.ai/oauth/authorize?z-EXAMPLE", code: null });
+  assert.deepEqual(loginPrompt("codex", loginOutput("codex")), { url: "https://auth.openai.com/codex/device", code: "ABCD-12345" });
+  assert.deepEqual(loginPrompt("claude", "Opening browser"), { url: null, code: null });
+  // The output arrives in pieces: a link or code that is not complete yet does not count.
+  assert.deepEqual(loginPrompt("codex", "1. Open\n   https://auth.openai.com/co"), { url: null, code: null });
+  assert.deepEqual(loginPrompt("codex", "   https://auth.openai.com/codex/device\n   ABCD-12"), { url: "https://auth.openai.com/codex/device", code: null });
+});
+
+test("a failed login gives its last line as the error", () => {
+  assert.equal(loginError(loginOutput("claude") + "Couldn't log in: That code wasn't accepted.\n"), "Couldn't log in: That code wasn't accepted.");
+  assert.equal(loginError(""), null);
+});
+
+test("a credential in the environment is named, and an empty one does not count", () => {
+  assert.equal(credentialVar("claude", { CLAUDE_CODE_OAUTH_TOKEN: "x" }), "CLAUDE_CODE_OAUTH_TOKEN");
+  assert.equal(credentialVar("codex", { CODEX_API_KEY: "x" }), "CODEX_API_KEY");
+  assert.equal(credentialVar("codex", { CLAUDE_CODE_OAUTH_TOKEN: "x", CODEX_API_KEY: "" }), null);
 });
 
 test("claude parser records paths and action on file tools", () => {

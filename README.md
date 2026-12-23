@@ -342,6 +342,25 @@ message box. Claude Code and the Codex app server can also take a
 message in the middle of a turn; the control center does not use that
 yet, because its runner starts one harness process per turn.
 
+When a turn fails because the agent CLI has no valid login, the failed
+turn shows `Sign in`. The page then runs the CLI's own login command:
+
+- Claude Code (`claude auth login`) opens its sign-in page in your
+  browser. If no page opens, use `Open sign-in page` and enter the code
+  that the page gives you.
+- Codex (`codex login --device-auth`) shows a one-time code. Enter it on
+  the page that `Open sign-in page` opens.
+
+`Send again` sends the failed message again. Queued messages wait and
+run after that turn. A sign-in that is not finished stops after 15
+minutes, or when the status page server stops. The CLI stores the
+login; the control center does not read it, and keeps the link and
+codes out of its logs. If an environment variable such as
+`ANTHROPIC_API_KEY` or `CODEX_API_KEY` supplies the login, the page
+names the variable instead, because a sign-in does not replace it.
+Settings has the same sign-in under `Agent sign-in`. It shows what each
+CLI has stored, so an expired login can still show as signed in.
+
 The message box keeps your draft in the browser for each session, so a
 reload or a visit to another session does not lose it. A send clears it.
 

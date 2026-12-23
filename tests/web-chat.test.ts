@@ -2,7 +2,7 @@
 // Run: tests/web-chat.test.sh (node --test tests/web-chat.test.ts)
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { STALE_ERROR, agentLabel, sessionLogTitle, pendingGoalStep, chatEntries, chatTurns, findSession, lastSent, logLoader, logTurns, modelSuggestions, newestDispatch, recordItems, sessionTokens, showTurns, targetSession, goalChat } from "../dashboard/web-src/src/lib/chat.ts";
+import { STALE_ERROR, agentLabel, sessionLogTitle, pendingGoalStep, chatEntries, chatTurns, findSession, lastSent, logLoader, logTurns, modelSuggestions, newestDispatch, recordItems, sessionTokens, showTurns, targetSession, goalChat, signInKeys } from "../dashboard/web-src/src/lib/chat.ts";
 import { SESSION_GLYPH, isUnread, sessionGlyph } from "../dashboard/web-src/src/lib/session-state.ts";
 import { asksOnRow, sessionsByGoal, goalGlyph, newest } from "../dashboard/web-src/src/lib/goal-list.ts";
 import { matchItem, parse } from "../dashboard/web-src/src/lib/query.ts";
@@ -180,6 +180,21 @@ test("goalChat shows the model the harness reports for a running turn", () => {
   // meta.turn_model of an older turn does not name this one
   const older = { ...running, meta: { ...running.meta, turn_model: { at: "2026-12-15T09:00:00Z", model: "claude-haiku-5-5" } } };
   assert.equal(goalChat([older])[0].model, null);
+});
+
+test("the newest turn of a harness that failed on login offers sign-in, with the message as it was sent", () => {
+  const authEnd = (t: string): ChatItem => ({ type: "turn_end", at: t, ok: false, exit_code: 1, tokens: null, error: "Not logged in", error_kind: "auth", model: "claude-opus-5-5" });
+  const s = { meta: meta("c5", "claude", "2026-12-15T09:00:00Z"), running: false, stale: false, items: [
+    u("one", "2026-12-15T09:00:00Z"), authEnd("2026-12-15T09:00:02Z"),
+    u("two\n\n[Image #1]: /i/a.png", "2026-12-15T09:01:00Z", { model: null }), authEnd("2026-12-15T09:01:02Z"),
+  ] };
+  const turns = goalChat([s, codex]);
+  assert.deepEqual([...signInKeys(turns)], ["c5:1"]);
+  const last = turns.find((t) => t.key === "c5:1")!;
+  // Send again repeats the picked model (here the default), not the one the harness reported.
+  assert.deepEqual([last.user, last.picked, last.model], ["two\n\n[Image #1]: /i/a.png", null, "claude-opus-5-5"]);
+  const retried = goalChat([{ ...s, running: true, items: [...s.items, u("two", "2026-12-15T09:02:00Z")] }]);
+  assert.equal(signInKeys(retried).size, 0);
 });
 
 test("goalChat fails an open last turn only in the session that is not running", () => {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// Settings for this machine: session summaries, and how to run the status
+// Settings for this machine: session summaries, sign-in to each agent CLI, and how to run the status
 // page server. The server stores the settings in .state/settings.json
 // (dashboard/server/summarizer.ts). Two columns, packed like masonry.
 import { computed, onMounted, ref, watch } from "vue"
@@ -10,10 +10,14 @@ import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import AgentSignIn from "@/components/app/AgentSignIn.vue"
+import HarnessMark from "@/components/app/HarnessMark.vue"
 import RefBadge from "@/components/app/RefBadge.vue"
 import { copy } from "@/lib/actions"
 import { getJSON, post } from "@/lib/store"
+import { agentLabel } from "@/lib/chat"
 import { ago } from "@/lib/format"
+import { loginStatuses, type LoginStatus } from "@/lib/login"
 import { SETTINGS_ICON } from "@/lib/icons"
 
 interface Known { name: string; bin: string; command: string; auto: boolean; found: boolean }
@@ -58,6 +62,27 @@ async function load() {
   }
 }
 onMounted(load)
+
+// The CLIs report what they have stored; an expired login can still show as signed in.
+const logins = ref<LoginStatus[] | null>(null)
+const loginsError = ref<string | null>(null)
+// Logins that ended before this time are not news: the rows then show Sign in again, not the result.
+const loginsAt = ref(new Date().toISOString())
+async function loadLogins() {
+  try {
+    logins.value = await loginStatuses()
+    loginsError.value = null
+  } catch (e) {
+    loginsError.value = (e as Error).message
+  }
+}
+onMounted(loadLogins)
+async function onSignedIn(agent: string) {
+  toast.success(`Signed in to ${agentLabel(agent)}`)
+  loginsAt.value = new Date().toISOString()
+  await loadLogins()
+}
+const loginText = (l: LoginStatus) => (!l.installed ? "Not installed" : l.signed_in ? "Signed in" : "Not signed in")
 
 // Picking a CLI fills in its command. The choice is kept in this browser.
 watch(cli, (v) => {
@@ -158,6 +183,25 @@ const short = (cmd: string) => (settings.value ? cmd.split(settings.value.server
           <template v-else>Last summary failed {{ ago(sum.last.at) }}: <span class="font-mono">{{ sum.last.error }}</span></template>
         </p>
       </div>
+    </section>
+
+    <section class="mb-6 break-inside-avoid rounded-xl border bg-card text-sm" aria-labelledby="sign-in-h">
+      <header class="flex items-start gap-3 p-5">
+        <component :is="SETTINGS_ICON.signIn" class="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <div class="min-w-0 flex-1">
+          <h2 id="sign-in-h" class="font-semibold">Agent sign-in</h2>
+          <p class="mt-1 text-muted-foreground">The login that each agent CLI has on this machine.</p>
+        </div>
+      </header>
+      <p v-if="loginsError" class="border-t px-5 py-4 text-destructive">Could not read the logins: {{ loginsError }}</p>
+      <p v-else-if="!logins" class="border-t px-5 py-4 text-muted-foreground">Loading…</p>
+      <ul v-else class="flex flex-col divide-y border-t">
+        <li v-for="l in logins" :key="l.agent" class="flex flex-col gap-3 px-5 py-4">
+          <p class="flex items-center gap-2"><HarnessMark :agent="l.agent" /><span class="font-medium">{{ agentLabel(l.agent) }}</span>
+            <span class="ml-auto text-muted-foreground">{{ loginText(l) }}</span></p>
+          <AgentSignIn v-if="l.installed" :agent="l.agent" :since="loginsAt" :signed-in="l.signed_in" @signed-in="onSignedIn(l.agent)" />
+        </li>
+      </ul>
     </section>
 
     <section class="mb-6 break-inside-avoid rounded-xl border bg-card text-sm" aria-labelledby="server-h">

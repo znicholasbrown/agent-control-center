@@ -5,7 +5,7 @@ import type { ChatEvent, ChatItem, HarnessSession, SessionLogs, Goal, Tokens } f
 
 export const STALE_ERROR = "The turn stopped without finishing"
 
-export interface TurnEnd { ok: boolean; error: string | null; tokens: Tokens | null; /** The model the harness reported it ran. */ model?: string }
+export interface TurnEnd { ok: boolean; error: string | null; tokens: Tokens | null; /** The model the harness reported it ran. */ model?: string; /** "auth": the harness has no valid login. */ error_kind?: "auth" }
 /** One part of a turn's work, in the order the agent did it: a text it wrote, or a tool it ran. */
 export type WorkItem = { kind: "text"; text: string } | { kind: "tool"; name: string; summary: string }
 
@@ -43,7 +43,7 @@ function grouped(items: ChatItem[], stale: boolean): { turn: ChatTurn; first: Ch
       if (i.action === "edit") for (const p of i.paths ?? []) if (!t.edits.includes(p)) t.edits.push(p)
     }
     else if (i.type === "stopped") current(i).end = "stopped"
-    else current(i).end = { ok: i.ok, error: i.error ?? null, tokens: i.tokens, ...(i.model ? { model: i.model } : {}) }
+    else current(i).end = { ok: i.ok, error: i.error ?? null, tokens: i.tokens, ...(i.model ? { model: i.model } : {}), ...(i.error_kind ? { error_kind: i.error_kind } : {}) }
     out[out.length - 1].last = i
   }
   const last = out[out.length - 1]?.turn
@@ -131,6 +131,8 @@ export interface GoalTurn extends ChatTurn {
   cwd: string
   /** The model the turn ran with: the one the harness reported at the end, else the one picked; null: the harness default, not known yet. */
   model: string | null
+  /** The model picked for the message; null: the harness default. */
+  picked: string | null
   /** The notes about other sessions that went to the agent; null: none. */
   note: string | null
   /** Stable across refetches: the dispatch id and the turn's number in its session. */
@@ -165,7 +167,7 @@ export function goalChat(sessions: SessionLog[]): GoalTurn[] {
       const user = first.type === "user" ? first : null
       all.push({
         turn: {
-          ...turn, harness: s.meta.agent, dispatchId: s.meta.dispatch_id, cwd: s.meta.cwd ?? "", model: turnModel(s, turn, first), note: user?.note ?? null,
+          ...turn, harness: s.meta.agent, dispatchId: s.meta.dispatch_id, cwd: s.meta.cwd ?? "", model: turnModel(s, turn, first), picked: user?.model ?? null, note: user?.note ?? null,
           key: `${s.meta.dispatch_id}:${n}`, at: first.at, until: last.at, terminal: user?.from === "terminal",
         },
         at: first.at,
@@ -174,6 +176,12 @@ export function goalChat(sessions: SessionLog[]): GoalTurn[] {
   }
   // A stable sort: turns at the same time keep the session order.
   return all.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0)).map((x) => x.turn)
+}
+
+/** The keys of the turns that offer sign-in: the newest turn of each harness, when it failed because the harness has no valid login. */
+export function signInKeys(turns: GoalTurn[]): Set<string> {
+  const newest = new Map(turns.map((t) => [t.dispatchId, t]))
+  return new Set([...newest.values()].filter((t) => t.end && t.end !== "stopped" && t.end.error_kind === "auth").map((t) => t.key))
 }
 
 /** The turns the session filter shows: "all", or one harness. */

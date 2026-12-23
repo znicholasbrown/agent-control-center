@@ -107,7 +107,7 @@ defineExpose({ focusReply: () => root.value?.querySelector("textarea")?.focus() 
         <p v-if="loadError && !log" class="text-sm text-destructive" role="alert">Could not load this session: {{ loadError }}</p>
         <p v-else-if="!log" class="text-sm text-muted-foreground">Loading…</p>
         <ChatThread v-else fold-earlier :chat-id="session.id" :project="log.chat.project ?? ''" :sessions="logs" :events="log.chat.events" show="all"
-          :running-ids="runningIds" :stuck-minutes="stuck" @changed="reload" @error="(m) => (error = m)" @open-file="onOpenFile" />
+          :running-ids="runningIds" :stuck-minutes="stuck" :send="send" @changed="reload" @error="(m) => (error = m)" @open-file="onOpenFile" />
         <div v-if="sending !== null" class="flex items-end justify-end gap-2">
           <IconTip :icon="LoaderCircle" label="Sending" icon-class="size-4 animate-spin" class="text-muted-foreground" />
           <p class="max-w-[85%] rounded-2xl rounded-br-md bg-muted px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">{{ sendingText }}</p>

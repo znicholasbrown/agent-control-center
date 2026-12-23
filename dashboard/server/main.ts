@@ -85,3 +85,5 @@ server.on("listening", () => {
 });
 server.listen(port, "127.0.0.1");
 process.on("SIGINT", () => process.exit(0));
+// Without this, a stop runs no exit handlers, and a login that runs would stay (login.ts).
+process.on("SIGTERM", () => process.exit(0));

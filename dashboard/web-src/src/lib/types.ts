@@ -183,7 +183,7 @@ export type ChatItem =
   | { type: "agent"; text: string; at: string }
   // paths and action: the files a Read or edit tool touched (other tools have neither).
   | { type: "tool"; name: string; summary: string; at: string; paths?: string[]; action?: "read" | "edit" }
-  | { type: "turn_end"; at: string; ok: boolean; exit_code: number | null; tokens: Tokens | null; error?: string; model?: string }
+  | { type: "turn_end"; at: string; ok: boolean; exit_code: number | null; tokens: Tokens | null; error?: string; error_kind?: "auth"; model?: string }
   | { type: "stopped"; at: string }
 
 /** GET /api/dispatch/log: the session of one dispatch. */

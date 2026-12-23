@@ -19,7 +19,7 @@ import {
   readItems, readLock, readMeta, releaseLock, setIsolated, takeLock, updateMeta, viewDispatch, writeLock,
   clearQueue, enqueueIfRunning, finishTurn,
 } from "./dispatch.ts";
-import type { ChatItem, Tokens } from "./dispatch-types.ts";
+import type { ChatItem, ErrorKind, Tokens } from "./dispatch-types.ts";
 import { chatPrompt, codexHooksTrusted, HARNESSES, goalPrompt } from "./harness.ts";
 import { Center } from "./scan.ts";
 import { SNOOZE_MAX_DAYS, snoozeTime } from "./queue-state.ts";
@@ -591,6 +591,7 @@ async function turnMain(root: string, id: string): Promise<number> {
         }
         await new Promise<void>((resolve, reject) => {
           let error: string | undefined;
+          let errorKind: ErrorKind | undefined;
           // An exception in a stream handler stops the harness and fails the turn.
           let failure: unknown;
           let tokens: Tokens | null = null;
@@ -661,6 +662,7 @@ async function turnMain(root: string, id: string): Promise<number> {
             learn(u.model);
             lookUp(false);
             if (u.error) error = u.error;
+            if (u.errorKind) errorKind = u.errorKind;
           }));
           const endErr = eachLine(child.stderr!, guard((line: string) => {
             errLines.push(line);
@@ -684,7 +686,10 @@ async function turnMain(root: string, id: string): Promise<number> {
             lookUp(true);
             const ok = code === 0 && error === undefined;
             const end: ChatItem = { type: "turn_end", at: stamp(), ok, exit_code: code, tokens, ...(ranModel ? { model: ranModel } : {}) };
-            if (!ok) end.error = error ?? (errLines.join("\n") || `${argv[0]} exited with code ${code}`);
+            if (!ok) {
+              end.error = error ?? (errLines.join("\n") || `${argv[0]} exited with code ${code}`);
+              if (errorKind || harness.isAuthError(end.error)) end.error_kind = errorKind ?? "auth";
+            }
             finish(end);
           };
           // 'close' waits for every process that holds the pipes. A child that
@@ -714,7 +719,9 @@ async function turnMain(root: string, id: string): Promise<number> {
         process.stderr.write("acc: sync push failed; run 'acc sync push' to retry\n");
       }
       if (stopping) break;
-      next = finishTurn(root, id, process.pid);
+      // With no valid login, the queued messages would fail the same way.
+      const last = readItems(root, id).at(-1);
+      next = finishTurn(root, id, process.pid, last?.type === "turn_end" && last.error_kind === "auth");
     }
   } finally {
     // finishTurn released the lock already when the queue was empty; this is

@@ -44,6 +44,7 @@ case "$agent \$*" in
   *" resume "*) fixture="$FIX/codex-resume.jsonl" ;;
   *) fixture="$FIX/codex-turn.jsonl" ;;
 esac
+[ -n "\${STUB_FIXTURE-}" ] && fixture="\$STUB_FIXTURE"
 if [ -n "\${STUB_SLEEP-}" ]; then
   sleep "\$STUB_SLEEP" </dev/null >/dev/null 2>&1 &
   wait \$!
@@ -314,6 +315,15 @@ run dispatch --stop "$busy"
 check "stop drops the queued messages" '[ $rc = 0 ] && [ ! -e "$DD/$busy/queue.jsonl" ]'
 "$ACC" dispatch --wait-idle "$busy" >/dev/null 2>&1
 check "a stopped turn runs no queued message" '! grep -q "\"five\"" "$DD/$busy/turns.jsonl"'
+# A login failure would fail every queued message too, so they wait for the next turn that has a login.
+STUB_SLEEP=2 STUB_FIXTURE="$FIX/claude-signed-out.jsonl" run session send "$two" --agent claude -- six
+run session send "$two" --agent claude -- seven
+"$ACC" dispatch --wait-idle "$busy" >/dev/null 2>&1
+check "a turn that fails on login keeps the queued messages" \
+  '[ "$(last_user "$busy" text)" = six ] && [ "$(wc -l <"$DD/$busy/queue.jsonl" | tr -d " ")" = 1 ] && [ ! -e "$DD/$busy/turn.lock" ]'
+run session send "$two" --agent claude -- six
+"$ACC" dispatch --wait-idle "$busy" >/dev/null 2>&1
+check "the kept messages run after the next turn" '[ "$(last_user "$busy" text)" = seven ] && [ ! -e "$DD/$busy/queue.jsonl" ]'
 before="$(ndisp)"
 run session send "$two" --agent nope -- hi
 check "an unknown agent exits 2 and creates no dispatch" '[ $rc = 2 ] && one_err && grep -q "unknown agent" "$TMP/err" && [ "$(ndisp)" = "$before" ]'

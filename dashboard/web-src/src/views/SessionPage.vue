@@ -333,7 +333,7 @@ watch(log, async (l, old) => {
           <div class="mx-auto w-full max-w-[780px] px-5 py-6">
             <p v-if="loadError && !log" class="text-sm text-destructive" role="alert">Could not load this session: {{ loadError }}</p>
             <p v-else-if="!log" class="text-sm text-muted-foreground">Loading…</p>
-            <ChatThread v-else ref="thread" :chat-id="id" :project="log.chat.project ?? ''" :sessions="logs" :events="log.chat.events" :show="show" :running-ids="runningIds"
+            <ChatThread v-else ref="thread" :chat-id="id" :project="log.chat.project ?? ''" :sessions="logs" :events="log.chat.events" :show="show" :running-ids="runningIds" :send="send"
               @changed="reload" @error="onError" @open-file="onOpenFile" />
           </div>
         </div>
