@@ -18,7 +18,7 @@ import {
   attachedGoals, chatDir, createChat, deleteChat, listChats, loadChat, migrateDispatches, readChat, storeChat, updateChat,
 } from "../dashboard/server/chat.ts";
 import {
-  chatWorktrees, decodeText, fileDiff, imageType, listDir, projectDocs, recentFiles, resolveChatPath, resolveProjectPath, searchFiles,
+  changedFiles, decodeText, fileDiff, imageType, projectDocs, resolveChatPath, resolveProjectPath, searchFiles, sessionRoots,
 } from "../dashboard/server/chat-files.ts";
 import { chatPrompt, HARNESSES } from "../dashboard/server/harness.ts";
 import { archivedNow, snoozedUntil, snoozeTime, turnAfter } from "../dashboard/server/queue-state.ts";
@@ -1428,27 +1428,7 @@ test("resolveProjectPath refuses case variants of main, code, and .git on a writ
   assert.equal(fs.readFileSync(path.join(root, "projects/demo/code/r/main/f.md"), "utf8"), "main file");
 });
 
-test("recentFiles keeps the newest action per path, newest first, inside the project", () => {
-  const { root, wt } = filesCenter();
-  const chat = createChat(root, "demo", "c");
-  const d = "aaaaaaaa-0000-0000-0000-000000000001";
-  createDispatch(root, { dispatch_id: d, agent: "claude", model: null, cwd: wt, session_id: null, created_at: "2026-12-15T09:00:00Z", chat_id: chat.chat_id });
-  const rel = path.join(root, "projects/demo/goals/t1.md");
-  appendItems(root, d, [
-    { type: "tool", name: "Read", summary: "r", at: "2026-12-15T09:01:00Z", paths: [rel], action: "read" },
-    { type: "tool", name: "Edit", summary: "e", at: "2026-12-15T09:02:00Z", paths: ["README.md"], action: "edit" },
-    { type: "tool", name: "Edit", summary: "e", at: "2026-12-15T09:03:00Z", paths: [rel], action: "edit" },
-    { type: "tool", name: "Read", summary: "r", at: "2026-12-15T09:04:00Z", paths: [path.join(root, "projects/other/secret.md"), "/etc/hosts"], action: "read" },
-    { type: "tool", name: "Bash", summary: "ls", at: "2026-12-15T09:05:00Z" },
-  ]);
-  assert.deepEqual(recentFiles(root, chat.chat_id), [
-    { path: "projects/demo/goals/t1.md", action: "edit", agent: "claude", at: "2026-12-15T09:03:00Z" },
-    { path: "projects/demo/code/r/t1/README.md", action: "edit", agent: "claude", at: "2026-12-15T09:02:00Z" },
-  ]);
-  assert.deepEqual(recentFiles(root, "00000000-0000-0000-0000-000000000000"), []);
-});
-
-test("projectDocs, searchFiles, and chatWorktrees follow the attached goals", () => {
+test("projectDocs and searchFiles follow the attached goals", () => {
   const { root } = filesCenter();
   const chat = updateChat(root, createChat(root, "demo", "c").chat_id, (m) => {
     m.events.push({ type: "attach", goal: "demo/t1", by: "user", at: "1" }, { type: "attach", goal: "demo/t2", by: "user", at: "2" });
@@ -1462,47 +1442,8 @@ test("projectDocs, searchFiles, and chatWorktrees follow the attached goals", ()
   assert.equal(searchFiles(root, chat, "").length <= 50, true);
   fs.writeFileSync(path.join(root, "projects/demo/code/r/t1/src/Fresh.vue"), "new");
   assert.deepEqual(searchFiles(root, chat, "fresh"), ["projects/demo/code/r/t1/src/Fresh.vue"]);
-  assert.deepEqual(chatWorktrees(root, chat), [{ id: "demo/r/t1", path: "projects/demo/code/r/t1", dirty: 2 }]);
 });
 
-test("searchFiles within a worktree lists only its files, whatever the docs and other worktrees hold", () => {
-  const { root } = filesCenter();
-  for (let i = 0; i < 60; i++) fs.writeFileSync(path.join(root, `projects/demo/notes/n${i}.md`), "n");
-  fs.writeFileSync(path.join(root, "projects/demo/goals/t3.md"), "---\nstatus: active\nworktrees:\n  - code/r/t3\n---\n");
-  const wt3 = path.join(root, "projects/demo/code/r/t3");
-  fs.mkdirSync(path.join(wt3, "lib"), { recursive: true });
-  spawnSync("git", ["init", "-q"], { cwd: wt3 });
-  fs.writeFileSync(path.join(wt3, "lib/a.ts"), "a");
-  fs.writeFileSync(path.join(wt3, "b.md"), "b");
-  const chat = updateChat(root, createChat(root, "demo", "c").chat_id, (m) => {
-    m.events.push({ type: "attach", goal: "demo/t1", by: "user", at: "1" }, { type: "attach", goal: "demo/t3", by: "user", at: "2" });
-  });
-  const all = searchFiles(root, chat, "");
-  assert.equal(all.length, 50);
-  assert.ok(!all.some((p) => p.startsWith("projects/demo/code/r/t3/")));
-  assert.deepEqual(searchFiles(root, chat, "", "projects/demo/code/r/t3").sort(), ["projects/demo/code/r/t3/b.md", "projects/demo/code/r/t3/lib/a.ts"]);
-  assert.deepEqual(searchFiles(root, chat, "LIB", "projects/demo/code/r/t3"), ["projects/demo/code/r/t3/lib/a.ts"]);
-  assert.deepEqual(searchFiles(root, chat, "", "projects/demo/code/r/nope"), []);
-});
-
-test("listDir lists one folder of a chat's worktree, folders first", () => {
-  const { root, wt } = filesCenter();
-  const chat = updateChat(root, createChat(root, "demo", "c").chat_id, (m) => {
-    m.events.push({ type: "attach", goal: "demo/t1", by: "user", at: "1" });
-  });
-  fs.writeFileSync(path.join(wt, ".gitignore"), "dist/\n");
-  fs.mkdirSync(path.join(wt, "dist"));
-  fs.writeFileSync(path.join(wt, "dist/out.js"), "x");
-  fs.writeFileSync(path.join(wt, "src/new.ts"), "x");
-  const ls = (dir: string, within = "projects/demo/code/r/t1") => listDir(root, chat, within, dir);
-  assert.deepEqual(ls(""), [{ name: "src", dir: true }, { name: ".gitignore", dir: false }, { name: "README.md", dir: false }], "ignored folders are left out");
-  assert.deepEqual(ls("src"), [{ name: "new.ts", dir: false }, { name: "Widget.vue", dir: false }], "new files too");
-  fs.rmSync(path.join(wt, "src/Widget.vue"));
-  assert.deepEqual(ls("src"), [{ name: "new.ts", dir: false }], "a deleted tracked file is left out");
-  assert.equal(ls("../t1"), null);
-  assert.equal(ls("/etc"), null);
-  assert.equal(ls("", "projects/demo/code/r/main"), null, "not a worktree of the chat");
-});
 test("resolveChatPath finds the project file a path in the chat names", () => {
   const { root, wt } = filesCenter();
   const chat = updateChat(root, createChat(root, "demo", "c").chat_id, (m) => {
@@ -1535,6 +1476,96 @@ test("fileDiff shows a file's changes against the last commit", () => {
   assert.match(fileDiff(root, "demo", "projects/demo/code/r/t1/src/New.ts") ?? "", /^@@ -0,0 \+1,2 @@\n\+a\n\+b$/m, "untracked: all added");
   assert.equal(fileDiff(root, "demo", "projects/demo/notes/new.md"), null, "not in git");
   assert.equal(fileDiff(root, "demo", "projects/other/secret.md"), null, "outside the project");
+});
+
+/** filesCenter plus a committed worktree in demo and one in another project, both written by one chat's session. */
+function writtenCenter() {
+  const { root, wt } = filesCenter();
+  const other = path.join(root, "projects/other/code/s/u1");
+  const loose = path.join(root, "projects/other/code/s/u2");
+  const run = (cwd: string, ...a: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd, encoding: "utf8" });
+  const w = (f: string, text: string | Buffer) => {
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, text);
+  };
+  for (const dir of [other, loose]) {
+    w(path.join(dir, "a.txt"), "1\n2\n3\n");
+    w(path.join(dir, "gone.txt"), "g\n");
+    w(path.join(dir, "bin.dat"), Buffer.from([0, 1, 2]));
+    run(dir, "init", "-q");
+    run(dir, "add", ".");
+    run(dir, "commit", "-qm", "base");
+  }
+  run(wt, "commit", "-qm", "base");
+  w(path.join(other, "a.txt"), "1\ntwo\n3\nfour\n");
+  w(path.join(other, "bin.dat"), Buffer.from([0, 9, 9]));
+  w(path.join(other, "new.txt"), "x\ny");
+  fs.rmSync(path.join(other, "gone.txt"));
+  const chat = createChat(root, "demo", "c");
+  const harness = "bbbbbbbb-0000-0000-0000-000000000001";
+  const written = [
+    ...["a.txt", "bin.dat", "new.txt", "gone.txt", "never-made.txt"].map((f) => path.join(other, f)),
+    path.join(wt, "README.md"), path.join(root, "projects/demo/notes/new.md"), path.join(root, "projects/other/secret.md"), "/etc/hosts",
+  ];
+  w(path.join(root, ".state/session-index", `${harness}.json`), JSON.stringify({
+    v: 2, files: {}, last_item_at: null, subagents: [], complete: true,
+    writes: Object.fromEntries(written.map((f) => [f, { count: 1, last_at: "2026-12-15T09:00:00Z" }])),
+  }));
+  const row = (id: string, dir: string, repo: string, branch: string, more: object = {}) =>
+    ({ id, path: dir, repo, branch, is_main: false, missing: false, dirty: 0, untracked: 0, pr: null, merge: { state: "pushed" }, ...more });
+  const snap = {
+    sessions: [{ id: chat.chat_id, worktrees: ["demo/r/t1", "other/s/u1", "demo/r/main"] }],
+    harness_sessions: [{ id: harness, chat_id: chat.chat_id }],
+    worktrees: [
+      row("demo/r/t1", wt, "r", "t1"),
+      row("other/s/u1", other, "s", "u1", { dirty: 3 }),
+      row("other/s/u2", loose, "s", "u2"),
+      row("demo/r/main", path.join(root, "projects/demo/code/r/main"), "r", "main", { is_main: true }),
+    ],
+  };
+  return { root, wt, other, loose, chat, snap, harness };
+}
+
+test("changedFiles groups a session's writes by worktree, in stage order, then the project's files", () => {
+  const { root, chat, snap } = writtenCenter();
+  assert.deepEqual(changedFiles(root, chat, snap), [
+    // local changes sort before pushed (spec 8.2)
+    { worktree: "other/s/u1", repo: "s", branch: "u1", files: [
+      { path: "projects/other/code/s/u1/a.txt", added: 2, removed: 1 },
+      { path: "projects/other/code/s/u1/bin.dat", added: null, removed: null },
+      { path: "projects/other/code/s/u1/gone.txt", added: 0, removed: 1, deleted: true },
+      { path: "projects/other/code/s/u1/new.txt", added: 2, removed: 0 },
+    ] },
+    { worktree: "demo/r/t1", repo: "r", branch: "t1", files: [{ path: "projects/demo/code/r/t1/README.md", added: 1, removed: 1 }] },
+    { worktree: null, repo: null, branch: null, files: [{ path: "projects/demo/notes/new.md", added: null, removed: null }] },
+  ]);
+});
+
+test("changedFiles of a session with no writes is empty", () => {
+  const { root, chat, snap, harness } = writtenCenter();
+  fs.rmSync(path.join(root, ".state/session-index", `${harness}.json`));
+  assert.deepEqual(changedFiles(root, chat, snap), []);
+});
+
+test("a session's worktrees are read roots; other paths of another project are refused", () => {
+  const { root, other, loose, chat, snap } = writtenCenter();
+  const roots = sessionRoots(root, snap, chat.chat_id);
+  assert.deepEqual(roots.sort(), [path.join(root, "projects/demo/code/r/t1"), other].sort(), "never a main checkout");
+  const ok = (rel: string, write = false) => resolveProjectPath(root, "demo", rel, write, roots);
+  assert.equal(ok("projects/other/code/s/u1/a.txt"), path.join(other, "a.txt"));
+  assert.equal(ok("projects/other/code/s/u2/a.txt"), null, "a worktree the session did not write to");
+  assert.equal(ok("projects/other/secret.md"), null);
+  assert.equal(ok("projects/other/code/s/u1/../u2/a.txt"), null);
+  assert.equal(ok("projects/other/code/s/u1/../../../secret.md"), null);
+  fs.symlinkSync(path.join(loose, "a.txt"), path.join(other, "out.txt"));
+  assert.equal(ok("projects/other/code/s/u1/out.txt"), null, "a symlink out of the worktree");
+  assert.equal(ok("projects/other/code/s/u1/a.txt", true), null, "no save outside the project");
+  assert.equal(resolveProjectPath(root, null, "projects/other/code/s/u1/a.txt", false, roots), path.join(other, "a.txt"));
+  assert.ok(searchFiles(root, chat, "new.txt", roots).includes("projects/other/code/s/u1/new.txt"));
+  assert.match(fileDiff(root, "demo", "projects/other/code/s/u1/a.txt", roots) ?? "", /^\+four$/m);
+  assert.match(fileDiff(root, "demo", "projects/other/code/s/u1/gone.txt", roots) ?? "", /^-g$/m, "a deleted file has a diff");
+  assert.equal(fileDiff(root, "demo", "projects/other/code/s/u2/gone.txt", roots), null);
+  assert.equal(resolveChatPath(root, chat, path.join(other, "a.txt"), roots), "projects/other/code/s/u1/a.txt");
 });
 
 test("joinQueued numbers each message's attachments after the ones before and lists every line at the end", async () => {

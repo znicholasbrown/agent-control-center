@@ -65,7 +65,8 @@ export interface FilePlace { repo: string | null; worktree: string | null; rel: 
 export function locate(path: string, project: string): FilePlace {
   const prefix = `projects/${project}/`
   const rel = path.startsWith(prefix) ? path.slice(prefix.length) : path
-  const m = /^code\/([^/]+)\/([^/]+)\/(.+)$/.exec(rel)
+  // A session's worktree may be in another project.
+  const m = /^(?:projects\/[^/]+\/)?code\/([^/]+)\/([^/]+)\/(.+)$/.exec(rel)
   return m ? { repo: m[1], worktree: m[2], rel: m[3] } : { repo: null, worktree: null, rel }
 }
 

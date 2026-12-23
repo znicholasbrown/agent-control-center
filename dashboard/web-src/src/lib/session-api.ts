@@ -4,7 +4,7 @@
 // dispatch (lib/dispatch.ts).
 import { getJSON, post } from "./store"
 import type { ModelChoice } from "./chat"
-import type { SessionFiles, SessionLogs, DirEntry, FileText, SubagentRecord } from "./types"
+import type { SessionFiles, SessionLogs, FileText, SubagentRecord } from "./types"
 
 export const fetchSession = (id: string) => getJSON<SessionLogs>(`/api/session?id=${encodeURIComponent(id)}`)
 export const fetchSubagent = (harness: string, id: string) =>
@@ -103,16 +103,8 @@ export async function deleteSession(id: string): Promise<void> {
 // The session's files (server chat-files.ts): every path is relative to the center root.
 export const fetchSessionFiles = (id: string) => getJSON<SessionFiles>(`/api/session/files?id=${encodeURIComponent(id)}`)
 
-/** within: one worktree's center-relative path, to list only its files (no docs). */
-export async function searchSessionFiles(id: string, q: string, within?: string): Promise<string[]> {
-  const inPart = within === undefined ? "" : `&in=${encodeURIComponent(within)}`
-  return (await getJSON<{ paths: string[] }>(`/api/session/search?id=${encodeURIComponent(id)}&q=${encodeURIComponent(q)}${inPart}`)).paths
-}
-
-/** One folder of a session's worktree (`within`, its center-relative path); dir "" is its top. */
-export async function listSessionDir(id: string, within: string, dir: string): Promise<DirEntry[]> {
-  return (await getJSON<{ entries: DirEntry[] }>(
-    `/api/session/dir?id=${encodeURIComponent(id)}&in=${encodeURIComponent(within)}&dir=${encodeURIComponent(dir)}`)).entries
+export async function searchSessionFiles(id: string, q: string): Promise<string[]> {
+  return (await getJSON<{ paths: string[] }>(`/api/session/search?id=${encodeURIComponent(id)}&q=${encodeURIComponent(q)}`)).paths
 }
 
 /** The URL of a project file's bytes: an image shows; any other file downloads (server /api/file/raw). */

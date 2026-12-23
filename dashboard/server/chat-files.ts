@@ -1,15 +1,18 @@
-// Files for a chat: which project files the agents touched, which ones to
-// offer, and safe read and save paths. Every path here is relative to the
+// Files for a chat: which files its sessions wrote (by worktree, with line
+// counts), which ones to offer, and safe read and save paths. Every path here is relative to the
 // center root, for example projects/demo/goals/t1.md. A path is usable
 // only when its real location (symlinks resolved) is inside the chat's
-// project, so neither ".." nor a symlink can reach another project.
+// project or, for a read, inside a worktree the chat's sessions wrote to
+// (sessionRoots), so neither ".." nor a symlink can reach anything else.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { attachedGoals, loadChat } from "./chat.ts";
 import type { ChatMeta } from "./chat.ts";
-import { readItems } from "./dispatch.ts";
+import { readIndex } from "./transcript-index.ts";
 import { goalWorktrees, isDir, isFile, parseFrontmatter, realpath } from "./util.ts";
+import type { Obj } from "./util.ts";
+import { orderWorktrees, stageOf } from "../web-src/src/lib/worktree-stage.ts";
 
 const SLUG = /^[a-z0-9][a-z0-9._-]*$/i;
 const MAX_RESULTS = 50;
@@ -26,18 +29,56 @@ function projectDir(root: string, project: string | null): string | null {
   }
 }
 
-/**
- * The real path of a file in the project, or null. `rel` is relative to the
- * center root. A write also needs an existing regular file that is not in a
- * code/<repo>/main reference checkout and not in a .git folder.
- */
-export function resolveProjectPath(root: string, project: string | null, rel: string, forWrite: boolean): string | null {
+/** The snapshot's records of the worktrees the chat's sessions wrote to (Session.worktrees), never a main checkout. */
+function writtenRecords(root: string, snap: Obj | null, chatId: string): { dir: string; w: Obj }[] {
+  const ids: string[] = snap?.sessions?.find((c: Obj) => c.id === chatId)?.worktrees ?? [];
+  const byId = new Map<string, Obj>((snap?.worktrees ?? []).map((w: Obj) => [w.id, w]));
+  const out: { dir: string; w: Obj }[] = [];
+  for (const id of ids) {
+    const w = byId.get(id);
+    if (!w || w.is_main || w.missing) continue;
+    let dir: string;
+    try {
+      dir = fs.realpathSync.native(w.path);
+    } catch {
+      continue;
+    }
+    // Only projects/<project>/code/<repo>/<worktree> of this center.
+    const parts = path.relative(fs.realpathSync.native(root), dir).split(path.sep);
+    if (parts.length !== 5 || parts[0] !== "projects" || parts[2] !== "code" || parts[4].toLowerCase() === "main" || !isDir(dir)) continue;
+    out.push({ dir, w });
+  }
+  return out;
+}
+
+/** The read roots a chat has beyond its project: its sessions' worktrees, in any project. */
+export function sessionRoots(root: string, snap: Obj | null, chatId: string): string[] {
+  return writtenRecords(root, snap, chatId).map((r) => r.dir);
+}
+
+/** Whether a real path is inside the project, or inside one of the read roots. */
+function readable(proj: string | null, roots: string[], real: string): boolean {
+  return [...(proj ? [proj] : []), ...roots].some((d) => real !== d && inside(d, real));
+}
+
+/** `rel` split into its parts, or null unless it is a relative path under projects/ without "..". */
+function relParts(rel: string): string[] | null {
   if (typeof rel !== "string" || !rel || rel.includes("\0") || path.isAbsolute(rel)) return null;
   const parts = rel.split(/[\\/]+/);
-  if (parts.includes("..")) return null;
-  if (parts[0] !== "projects" || parts[1] !== project) return null;
+  return parts.includes("..") || parts[0] !== "projects" ? null : parts;
+}
+
+/**
+ * The real path of a file the chat may use, or null. `rel` is relative to the
+ * center root. A read may be in the project or in one of `roots`
+ * (sessionRoots). A write must be in the project, and also needs a file that
+ * is not in a code/<repo>/main reference checkout and not in a .git folder.
+ */
+export function resolveProjectPath(root: string, project: string | null, rel: string, forWrite: boolean, roots: string[] = []): string | null {
+  const parts = relParts(rel);
+  if (!parts) return null;
   const proj = projectDir(root, project);
-  if (!proj) return null;
+  if (forWrite && (!proj || parts[1] !== project)) return null;
   let real: string;
   try {
     // native: on a case-insensitive disk it returns the on-disk letter case
@@ -45,15 +86,28 @@ export function resolveProjectPath(root: string, project: string | null, rel: st
   } catch {
     return null;
   }
-  if (!inside(proj, real) || real === proj) return null;
-  if (!isFile(real)) return null;
+  // By name, a path is under the chat's project or under a root; by real location too.
+  const byName = parts[1] === project || roots.some((d) => inside(d, path.join(fs.realpathSync.native(root), ...parts)));
+  if (!byName || !readable(proj, forWrite ? [] : roots, real) || !isFile(real)) return null;
   if (forWrite) {
-    const within = path.relative(proj, real).split(path.sep);
+    const within = path.relative(proj!, real).split(path.sep);
     const lower = within.map((x) => x.toLowerCase());
     if (lower[0] === "code" && lower[2] === "main") return null;
     if (lower.includes(".git")) return null;
   }
   return real;
+}
+
+/** Like resolveProjectPath for a read, but also for a file that was deleted: its diff shows what it held. */
+function resolveDiffPath(root: string, project: string | null, rel: string, roots: string[]): string | null {
+  const found = resolveProjectPath(root, project, rel, false, roots);
+  if (found) return found;
+  const parts = relParts(rel);
+  if (!parts) return null;
+  const full = path.join(root, ...parts);
+  if (fs.lstatSync(full, { throwIfNoEntry: false })) return null;
+  const real = realpath(full);
+  return readable(projectDir(root, project), roots, real) ? real : null;
 }
 
 const toRel = (root: string, f: string): string => path.relative(root, f).split(path.sep).join("/");
@@ -67,32 +121,12 @@ function projectRel(root: string, project: string | null, f: string): string | n
   return real.startsWith(prefix) ? real : null;
 }
 
-export interface RecentFile { path: string; action: "read" | "edit"; agent: string; at: string }
-
-/** Files the chat's agents read or edited: newest first, the newest action per path, at most 50. */
-export function recentFiles(root: string, chatId: string): RecentFile[] {
-  const found = loadChat(root, chatId);
-  if (!found) return [];
-  const rows: RecentFile[] = [];
-  for (const view of found.views) {
-    for (const item of readItems(root, view.id)) {
-      if (item.type !== "tool" || !item.paths || !item.action) continue;
-      for (const p of item.paths) {
-        const rel = projectRel(root, found.chat.project, path.resolve(view.meta.cwd || root, p));
-        if (rel) rows.push({ path: rel, action: item.action, agent: view.meta.agent, at: item.at });
-      }
-    }
-  }
-  rows.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
-  const seen = new Set<string>();
-  const out: RecentFile[] = [];
-  for (const r of rows) {
-    if (seen.has(r.path)) continue;
-    seen.add(r.path);
-    out.push(r);
-    if (out.length === MAX_RESULTS) break;
-  }
-  return out;
+/** The center-relative path of an absolute path the chat may read, or null. */
+function readRel(root: string, project: string | null, roots: string[], f: string): string | null {
+  const own = projectRel(root, project, f);
+  if (own) return own;
+  const real = realpath(f);
+  return roots.some((d) => inside(d, real)) ? toRel(realpath(root), real) : null;
 }
 
 /** Attached goals' goal files, then the project's notes (newest first), then PROJECT.md. */
@@ -116,8 +150,6 @@ export function projectDocs(root: string, chat: ChatMeta): string[] {
   return out;
 }
 
-export interface ChatWorktree { id: string; path: string; dirty: number }
-
 function git(cwd: string, args: string[]): string | null {
   try {
     return execFileSync("git", args, { cwd, encoding: "utf8", timeout: GIT_TIMEOUT_MS, maxBuffer: 64 << 20, stdio: ["ignore", "pipe", "ignore"] });
@@ -127,12 +159,11 @@ function git(cwd: string, args: string[]): string | null {
 }
 
 /** The worktrees of the attached goals (from each goal file's `worktrees:`) that exist on disk. */
-function worktreeDirs(root: string, chat: ChatMeta): { dir: string; rel: string; id: string }[] {
+function worktreeDirs(root: string, chat: ChatMeta, roots: string[] = []): { dir: string; rel: string; id: string }[] {
   const proj = projectDir(root, chat.project);
-  if (!proj) return [];
   const out: { dir: string; rel: string; id: string }[] = [];
   const seen = new Set<string>();
-  for (const { goal } of attachedGoals(chat)) {
+  for (const { goal } of proj ? attachedGoals(chat) : []) {
     const [project, name] = goal.split("/");
     if (project !== chat.project || !SLUG.test(name ?? "")) continue;
     let text: string;
@@ -150,40 +181,36 @@ function worktreeDirs(root: string, chat: ChatMeta): { dir: string; rel: string;
       } catch {
         continue;
       }
-      if (!inside(proj, real) || !isDir(real) || seen.has(real)) continue;
-      const parts = path.relative(proj, real).split(path.sep);
+      if (!inside(proj!, real) || !isDir(real) || seen.has(real)) continue;
+      const parts = path.relative(proj!, real).split(path.sep);
       if (parts[0] !== "code" || parts.length !== 3) continue;
       seen.add(real);
       out.push({ dir: real, rel: `projects/${project}/${parts.join("/")}`, id: `${project}/${parts[1]}/${parts[2]}` });
     }
   }
+  for (const real of roots) {
+    if (seen.has(real)) continue;
+    seen.add(real);
+    const rel = toRel(realpath(root), real);
+    const [, project, , repo, name] = rel.split("/");
+    out.push({ dir: real, rel, id: `${project}/${repo}/${name}` });
+  }
   return out;
-}
-
-export function chatWorktrees(root: string, chat: ChatMeta): ChatWorktree[] {
-  return worktreeDirs(root, chat).map(({ dir, rel, id }) => {
-    const status = git(dir, ["status", "--porcelain"]);
-    // Like the status page: untracked files are not counted.
-    return { id, path: rel, dirty: status ? status.split("\n").filter((l) => l && !l.startsWith("??")).length : 0 };
-  });
 }
 
 /**
  * Case-insensitive substring match on the files (tracked and new) of each
- * attached worktree, plus the project docs. With `within` (a worktree's
- * center-relative path, as chatWorktrees gives it), only that worktree's
- * files: the page lists one worktree this way.
+ * attached worktree and each of `roots` (sessionRoots), plus the project docs.
  */
-export function searchFiles(root: string, chat: ChatMeta, q: string, within?: string): string[] {
+export function searchFiles(root: string, chat: ChatMeta, q: string, roots: string[] = []): string[] {
   const needle = q.toLowerCase();
   const out: string[] = [];
   const add = (p: string, shown: string) => {
     if (out.length < MAX_RESULTS && shown.toLowerCase().includes(needle)) out.push(p);
   };
   const prefix = `projects/${chat.project}/`;
-  if (within === undefined) for (const d of projectDocs(root, chat)) add(d, d.slice(prefix.length));
-  for (const wt of worktreeDirs(root, chat)) {
-    if (within !== undefined && wt.rel !== within) continue;
+  for (const d of projectDocs(root, chat)) add(d, d.slice(prefix.length));
+  for (const wt of worktreeDirs(root, chat, roots)) {
     const listed = git(wt.dir, ["ls-files", "--cached", "--others", "--exclude-standard"]);
     if (listed === null) continue;
     for (const f of listed.split("\n")) if (f) add(`${wt.rel}/${f}`, f);
@@ -191,57 +218,24 @@ export function searchFiles(root: string, chat: ChatMeta, q: string, within?: st
   return out;
 }
 
-export interface DirEntry { name: string; dir: boolean }
-
-/**
- * One folder of a chat's worktree, for the page's file tree: its files and
- * folders that git lists (tracked, and new ones that .gitignore does not
- * exclude), folders first, then by name. `within` is the worktree's
- * center-relative path (chatWorktrees); `dir` is a folder inside it, "" for
- * its top. Null: not a worktree of the chat, a bad folder, or no git.
- */
-export function listDir(root: string, chat: ChatMeta, within: string, dir: string): DirEntry[] | null {
-  const wt = worktreeDirs(root, chat).find((w) => w.rel === within);
-  if (!wt) return null;
-  const clean = dir.replace(/\/+$/, "");
-  if (clean && (path.isAbsolute(clean) || clean.split("/").some((part) => !part || part === "." || part === ".."))) return null;
-  const listed = git(wt.dir, ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", clean ? `${clean}/` : "."]);
-  if (listed === null) return null;
-  const dirs = new Set<string>();
-  const files = new Set<string>();
-  const start = clean ? clean.length + 1 : 0;
-  for (const f of listed.split("\0")) {
-    if (!f || (clean && !f.startsWith(`${clean}/`))) continue;
-    const rest = f.slice(start);
-    const cut = rest.indexOf("/");
-    if (cut >= 0) dirs.add(rest.slice(0, cut));
-    // A tracked file deleted on disk is still in the index.
-    else if (fs.existsSync(path.join(wt.dir, f))) files.add(rest);
-  }
-  const byName = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: "base", numeric: true });
-  return [
-    ...[...dirs].sort(byName).map((name) => ({ name, dir: true })),
-    ...[...files].filter((f) => !dirs.has(f)).sort(byName).map((name) => ({ name, dir: false })),
-  ];
-}
-
 /**
  * The center-relative path of the file that a path in the chat names, or null.
  * Agents write absolute paths, or paths relative to a repo or to the project.
  * A ":<line>" or ":<line>:<col>" end is dropped. A relative path is tried in
  * each attached worktree first, then in the project folder, then as a
- * center-relative path. Only files in the chat's project count.
+ * center-relative path. Only files the chat may read count (its project and
+ * `roots`, sessionRoots).
  */
-export function resolveChatPath(root: string, chat: ChatMeta, p: string): string | null {
+export function resolveChatPath(root: string, chat: ChatMeta, p: string, roots: string[] = []): string | null {
   const bare = p.trim().replace(/:\d+(?::\d+)?$/, "");
   if (!bare || bare.includes("\0")) return null;
-  const ok = (rel: string) => (resolveProjectPath(root, chat.project, rel, false) ? rel : null);
+  const ok = (rel: string) => (resolveProjectPath(root, chat.project, rel, false, roots) ? rel : null);
   if (path.isAbsolute(bare)) {
-    const rel = projectRel(root, chat.project, bare);
+    const rel = readRel(root, chat.project, roots, bare);
     return rel ? ok(rel) : null;
   }
   const rel = bare.replace(/^\.\//, "");
-  for (const wt of worktreeDirs(root, chat)) {
+  for (const wt of worktreeDirs(root, chat, roots)) {
     const found = ok(`${wt.rel}/${rel}`);
     if (found) return found;
   }
@@ -253,14 +247,17 @@ export function resolveChatPath(root: string, chat: ChatMeta, p: string): string
  * untracked file shows as all added. "" when the file has no changes, null
  * when it is not in a git checkout.
  */
-export function fileDiff(root: string, project: string | null, rel: string): string | null {
-  const real = resolveProjectPath(root, project, rel, false);
+export function fileDiff(root: string, project: string | null, rel: string, roots: string[] = []): string | null {
+  const real = resolveDiffPath(root, project, rel, roots);
   if (!real) return null;
-  const dir = path.dirname(real);
+  let dir = path.dirname(real);
+  while (!isDir(dir) && dir !== path.dirname(dir)) dir = path.dirname(dir);
   const top = git(dir, ["rev-parse", "--show-toplevel"])?.trim();
   if (!top) return null;
   const inRepo = path.relative(fs.realpathSync.native(top), real).split(path.sep).join("/");
-  const tracked = git(top, ["ls-files", "--error-unmatch", "--", inRepo]) !== null;
+  // A file removed with git rm is out of the index but still in the last commit.
+  const tracked = git(top, ["ls-files", "--error-unmatch", "--", inRepo]) !== null
+    || git(top, ["cat-file", "-e", `HEAD:${inRepo}`]) !== null;
   if (tracked) return git(top, ["diff", "HEAD", "--no-color", "--no-ext-diff", "--", inRepo]);
   if (git(top, ["check-ignore", "-q", "--", inRepo]) !== null) return "";
   // git diff --no-index exits 1 when the files differ, so read its output from the error.
@@ -271,6 +268,93 @@ export function fileDiff(root: string, project: string | null, rel: string): str
   } catch (e: any) {
     return typeof e?.stdout === "string" && e.status === 1 ? e.stdout : null;
   }
+}
+
+export interface ChangedFile { path: string; added: number | null; removed: number | null; deleted?: true }
+export interface FileGroup { worktree: string | null; repo: string | null; branch: string | null; files: ChangedFile[] }
+
+// Above this an untracked file's lines are not counted.
+const COUNT_MAX = 10 << 20;
+
+/** The lines of a new file as git counts them; null for a binary file (a NUL byte near the start) or a very large one. */
+function newLines(file: string): number | null {
+  try {
+    if (fs.statSync(file).size > COUNT_MAX) return null;
+    const b = fs.readFileSync(file);
+    if (b.subarray(0, 8000).includes(0)) return null;
+    let n = 0;
+    for (const c of b) if (c === 0x0a) n++;
+    return b.length && b[b.length - 1] !== 0x0a ? n + 1 : n;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The files of `paths` (real paths under `dir`) that still exist or still show
+ * in git status, with their line counts against the last commit. An untracked
+ * file counts as all added; a binary or ignored file has no counts.
+ */
+function countChanges(root: string, dir: string, paths: string[]): ChangedFile[] {
+  if (!paths.length) return [];
+  const found = git(dir, ["rev-parse", "--show-toplevel"])?.trim();
+  const top = found ? fs.realpathSync.native(found) : null;
+  const inRepo = (f: string) => path.relative(top!, f).split(path.sep).join("/");
+  const status = new Map<string, string>();
+  const tracked = new Set<string>();
+  const counts = new Map<string, [number | null, number | null]>();
+  if (top) {
+    const args = ["--", ...paths.map(inRepo)];
+    const run = (a: string[]) => (git(top, ["--literal-pathspecs", ...a, ...args]) ?? "").split("\0").filter(Boolean);
+    for (const l of run(["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all"])) status.set(l.slice(3), l.slice(0, 2));
+    for (const f of run(["ls-files", "-z"])) tracked.add(f);
+    for (const l of run(["diff", "HEAD", "--numstat", "-z", "--no-renames", "--no-ext-diff"])) {
+      const [added, removed, name] = l.split("\t");
+      counts.set(name, added === "-" ? [null, null] : [Number(added), Number(removed)]);
+    }
+  }
+  const hasHead = top !== null && git(top, ["rev-parse", "--verify", "-q", "HEAD"]) !== null;
+  const out: ChangedFile[] = [];
+  for (const f of paths) {
+    const name = top ? inRepo(f) : "";
+    const state = status.get(name);
+    const st = fs.statSync(f, { throwIfNoEntry: false });
+    if (st ? !st.isFile() : state === undefined) continue;
+    let count = counts.get(name);
+    if (!count && st && state === "??") count = [newLines(f), 0];
+    else if (!count && tracked.has(name) && state === undefined && hasHead) count = [0, 0];
+    const [added, removed] = count ?? [null, null];
+    out.push({ path: toRel(realpath(root), f), added, removed: added === null ? null : removed, ...(st ? {} : { deleted: true as const }) });
+  }
+  return out.sort((a, b) => a.path.localeCompare(b.path));
+}
+
+/**
+ * The files the chat's sessions wrote (their transcript indexes), by worktree
+ * in stage order (spec 8.2), then the ones in the project outside any
+ * worktree (worktree null). A group without files is left out.
+ */
+export function changedFiles(root: string, chat: ChatMeta, snap: Obj | null): FileGroup[] {
+  const written = new Set<string>();
+  for (const row of snap?.harness_sessions ?? []) {
+    if (row.chat_id !== chat.chat_id || !SLUG.test(String(row.id))) continue;
+    for (const p of Object.keys(readIndex(root, String(row.id))?.writes ?? {})) written.add(realpath(p));
+  }
+  const records = orderWorktrees(writtenRecords(root, snap, chat.chat_id), (r) => stageOf(r.w as any, (r.w.pr ?? null) as any))
+    .map((r) => ({ ...r, paths: [] as string[] }));
+  const proj = projectDir(root, chat.project);
+  const rest: string[] = [];
+  for (const f of written) {
+    const record = records.find((r) => inside(r.dir, f));
+    if (record) record.paths.push(f);
+    // Under code/ but in none of the session's worktrees: a removed worktree or a main checkout.
+    else if (proj && inside(proj, f) && f !== proj && path.relative(proj, f).split(path.sep)[0] !== "code") rest.push(f);
+  }
+  const groups: FileGroup[] = records.map((r) => ({
+    worktree: r.w.id, repo: r.w.repo, branch: r.w.branch ?? null, files: countChanges(root, r.dir, r.paths),
+  }));
+  if (proj) groups.push({ worktree: null, repo: null, branch: null, files: countChanges(root, proj, rest) });
+  return groups.filter((g) => g.files.length);
 }
 
 /**

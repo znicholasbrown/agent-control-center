@@ -311,9 +311,10 @@ not scroll: the file tabs share its width.
 - `Context`: the attached goal, the session's agents, related sessions,
   and the goal's worktrees. Each agent shows its token totals and a
   `Notes about other sessions` switch that turns its notes on or off.
-- `Files`: a search over the attached goal's worktrees and the project
-  docs, the files the session's agents read or edited, the goal files and
-  notes, and the worktrees with their files.
+- `Files`: a search over the worktrees and the project docs, then the
+  files the session changed, grouped by worktree with added and removed
+  line counts, then the goal files and notes. The line counts open the
+  diff. A file in another project's worktree opens read only.
 - One tab for each open file, at most 5. A file shows as rendered
   Markdown in `Preview`. `Edit` opens an editor, and `Save` (or Cmd+S)
   writes the file. If the file changed on disk since you opened it, the

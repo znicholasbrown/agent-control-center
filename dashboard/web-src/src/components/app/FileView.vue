@@ -40,7 +40,8 @@ const edited = computed(() => isEdited(props.file))
 const raw = computed(() => rawFileUrl(props.chat, props.file.path))
 const viewing = ref(false)
 const textFile = computed(() => props.file.kind === "text")
-const editable = computed(() => textFile.value && props.file.encoding === "utf-8")
+// The server saves only in the session's project: a worktree of another project opens read only.
+const editable = computed(() => textFile.value && props.file.encoding === "utf-8" && props.file.path.startsWith(`projects/${props.project}/`))
 const ENCODING: Record<string, string> = { "utf-8-bom": "UTF-8 with a byte order mark", "utf-16le": "UTF-16", "utf-16be": "UTF-16", "windows-1252": "Windows-1252 (Latin-1)" }
 
 const save = () => saveOpenFile(props.chat, props.file.path)
@@ -149,10 +150,10 @@ onBeforeUnmount(destroyEditor)
       <span class="min-w-0 flex-1">{{ file.saveError ?? editorError }}</span>
       <Button v-if="file.conflict" size="sm" variant="outline" class="h-7" :disabled="file.loading" @click="reload"><RotateCw />Reload</Button>
     </div>
-    <p v-if="textFile && !diffOnly && file.base !== null && !editable" class="shrink-0 border-b px-3 py-1.5 text-xs text-muted-foreground">
+    <p v-if="textFile && !diffOnly && file.base !== null && file.encoding !== 'utf-8'" class="shrink-0 border-b px-3 py-1.5 text-xs text-muted-foreground">
       Read only: this file is {{ ENCODING[file.encoding] ?? file.encoding }} text. Only UTF-8 files can be edited here.
     </p>
-    <div v-if="file.kind === 'image'" class="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-muted/40 p-4">
+    <div v-if="file.kind === 'image' && !file.deleted" class="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-muted/40 p-4">
       <button type="button" class="max-h-full max-w-full rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" :aria-label="`View ${fileName(file.path)}`" @click="viewing = true">
         <img :src="raw" :alt="fileName(file.path)" class="max-h-[calc(100svh-10rem)] max-w-full cursor-zoom-in object-contain" />
       </button>
@@ -162,8 +163,8 @@ onBeforeUnmount(destroyEditor)
       <p class="text-muted-foreground">This file is not text, so it does not show here.</p>
       <Button as="a" :href="raw" :download="fileName(file.path)" size="sm" variant="outline"><Download />Download</Button>
     </div>
-    <p v-else-if="(file.loading && file.base === null) || (diffOnly && file.diff === undefined && !file.loadError)" class="p-4 text-sm text-muted-foreground">Loading…</p>
-    <div v-else-if="file.loadError && file.base === null" role="alert" class="flex flex-col items-start gap-2 p-4 text-sm">
+    <p v-else-if="(file.loading && file.base === null) || (diffOnly && file.diff === undefined)" class="p-4 text-sm text-muted-foreground">Loading…</p>
+    <div v-else-if="file.loadError && file.base === null && !(diffOnly && file.diff)" role="alert" class="flex flex-col items-start gap-2 p-4 text-sm">
       <p class="text-destructive">Could not open this file: {{ file.loadError }}</p>
       <Button size="sm" variant="outline" @click="reload"><RotateCw />Try again</Button>
     </div>

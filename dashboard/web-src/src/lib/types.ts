@@ -195,18 +195,17 @@ export interface DispatchLog {
   stale: boolean
 }
 
-/** GET /api/session/dir: one entry of a worktree folder. */
-export interface DirEntry { name: string; dir: boolean }
-
 /** GET /api/session/files?id=: what a session can open. Every path is relative to the center root. */
 export interface SessionFiles {
-  /** Files the session's agents read or edited, newest first. */
-  recent: { path: string; action: "read" | "edit"; agent: string; at: string }[]
+  /** The files the session changed: its worktrees in stage order, then the project's files (worktree null). */
+  groups: FileGroup[]
   /** Attached goals' goal files, the project's notes (newest first), PROJECT.md. */
   docs: string[]
-  /** id: "project/repo/name". dirty: changed files, untracked not counted. */
-  worktrees: { id: string; path: string; dirty: number }[]
 }
+
+/** Lines against the last commit; null for a binary file or one git does not count. */
+export interface ChangedFile { path: string; added: number | null; removed: number | null; deleted?: boolean }
+export interface FileGroup { worktree: string | null; repo: string | null; branch: string | null; files: ChangedFile[] }
 
 /** GET /api/file: one text file, with the mtime a save sends back. */
 /** encoding: how the server read the bytes (server chat-files.ts decodeText); only "utf-8" can be saved. */

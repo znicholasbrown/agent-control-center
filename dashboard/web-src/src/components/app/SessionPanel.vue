@@ -27,7 +27,7 @@ import SubagentView from "./SubagentView.vue"
 import FileIcon from "./files/FileIcon.vue"
 import { fileName, locate } from "@/lib/files"
 import { ACTION_ICON } from "@/lib/icons"
-import { PANEL_DEFAULT, PANEL_MIN, closeTab, ensureLoaded, fileOf, isEdited, openFile, openFiles, panelState, panelWidth, showTab, tabKey, FIXED_TABS, type ClosableTab, type FixedTab, type OpenFile, type PanelTab } from "@/lib/open-files"
+import { PANEL_DEFAULT, PANEL_MIN, closeTab, ensureLoaded, fileOf, isEdited, openDiff, openFile, openFiles, panelState, panelWidth, showTab, tabKey, FIXED_TABS, type ClosableTab, type FixedTab, type PanelTab } from "@/lib/open-files"
 import { harnessSessions } from "@/lib/store"
 import { confirm, panelGoalId, router, withQuery } from "@/lib/ui"
 import type { SessionLogs } from "@/lib/types"
@@ -87,7 +87,6 @@ async function close(tab: ClosableTab) {
   }
   closeTab(chat, tab, fixed.value)
 }
-const closeOpenFile = (f: OpenFile) => close({ file: f.path })
 function closeShown() {
   if (typeof active.value === "object") void close(active.value)
 }
@@ -202,7 +201,7 @@ const tabButton = "flex h-full items-center gap-1.5 whitespace-nowrap outline-no
     <div v-else :key="chatId" class="min-h-0 flex-1 overflow-y-auto">
       <SessionGoal v-if="fixedActive === 'goal'" :goal-id="goalId" :log="log" @changed="emit('changed')" @error="(m) => emit('error', m)" />
       <SessionContext v-else-if="fixedActive === 'context'" :log="log" @changed="emit('changed')" @error="(m) => emit('error', m)" />
-      <SessionFiles v-else-if="fixedActive === 'files'" :log="log" :open="files" :active="activePath" @open="(p) => openFile(chatId, p)" @close="closeOpenFile" />
+      <SessionFiles v-else-if="fixedActive === 'files'" :log="log" :open="files" :active="activePath" @open="(p) => openFile(chatId, p)" @diff="(p, deleted) => openDiff(chatId, p, deleted)" />
     </div>
   </aside>
 </template>

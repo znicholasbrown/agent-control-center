@@ -347,10 +347,9 @@ check "save: a file that is not UTF-8 is 415" "$(post "$TOKEN" /api/file/save "{
 check "save: the file stays as it was" "$(printf 'caf\351\n' | cmp -s - "$C/projects/p/notes/latin.txt" && echo same)" "same"
 check "GET file: unknown chat is 404" "$(get "/api/file?session=dddddddd-0000-0000-0000-0000000000ff&path=projects/p/notes/n.md")" 404
 check "GET chat files: answers 200" "$(get "/api/session/files?id=$CID")" 200
-check "GET chat files: docs"      "$(jq -c '[.docs[0], .docs[-1], (.recent | length), (.worktrees | length)]' "$TMP/resp")" '["projects/p/goals/t.md","projects/p/PROJECT.md",0,0]'
+check "GET chat files: docs"      "$(jq -c '[.docs[0], .docs[-1], (.groups | length)]' "$TMP/resp")" '["projects/p/goals/t.md","projects/p/PROJECT.md",0]'
 check "GET chat search: answers 200" "$(get "/api/session/search?id=$CID&q=NOTES/N.MD")" 200
 check "GET chat search: finds the note" "$(jq -c .paths "$TMP/resp")" '["projects/p/notes/n.md"]'
-check "GET chat search: in a path that is not one of the chat's worktrees is 400" "$(get "/api/session/search?id=$CID&q=&in=projects/p/notes")" 400
 NF=projects/p/notes/n.md
 code="$(post "$TOKEN" /api/file/save "{\"session\":\"$CID\",\"path\":\"$NF\",\"text\":\"two\\n\",\"mtime\":$(node -e 'console.log(require("fs").statSync(process.argv[1]).mtimeMs)' "$C/$NF")}")"
 check "save: answers 200"         "$code" 200

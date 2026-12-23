@@ -32,7 +32,7 @@ import * as newGoal from "./new-goal.ts";
 import { SNOOZE_MAX_DAYS, snoozeTime } from "./queue-state.ts";
 import { attachedGoals, ID_RE as CHAT_ID, loadChat, storeChat } from "./chat.ts";
 import { IMAGE_MAX, imageDir, imageFile, saveImage, saveUpload, uploadFile, withAttachments, type FileRef } from "./chat-images.ts";
-import { chatWorktrees, decodeText, fileDiff, imageType, listDir, projectDocs, recentFiles, resolveChatPath, resolveProjectPath, searchFiles } from "./chat-files.ts";
+import { changedFiles, decodeText, fileDiff, imageType, projectDocs, resolveChatPath, resolveProjectPath, searchFiles, sessionRoots } from "./chat-files.ts";
 import { findInChats } from "./chat-find.ts";
 import { readTranscript, withTerminalTurns } from "./chat-transcript.ts";
 import { chatTerminal, readRecord, takeOver } from "./terminal.ts";
@@ -393,6 +393,13 @@ export function makeServer(state: State, token: string,
     });
   };
 
+  // A file the chat may read. Only a path outside its project needs the snapshot, which can take a full assemble.
+  const readPath = async (project: string | null, id: string, rel: string): Promise<string | null> => {
+    const root = state.center.root;
+    return resolveProjectPath(root, project, rel, false)
+      ?? resolveProjectPath(root, project, rel, false, sessionRoots(root, await state.snapshot(), id));
+  };
+
   const doGet = async (req: IncomingMessage, res: ServerResponse) => {
     const url = req.url ?? "/";
     const p = url.split("?")[0];
@@ -527,39 +534,32 @@ export function makeServer(state: State, token: string,
       const words = new URLSearchParams(query).getAll("w");
       return send(res, 200, { hits: findInChats(state.center.root, words) });
     }
-    if (p === "/api/session/files" || p === "/api/session/search" || p === "/api/session/resolve" || p === "/api/session/diff" || p === "/api/session/dir") {
-      // What a chat can open: files its agents touched, its project docs, its worktrees. Read only.
+    if (p === "/api/session/files" || p === "/api/session/search" || p === "/api/session/resolve" || p === "/api/session/diff") {
+      // What a chat can open: files its sessions wrote, its project docs, a file search. Read only.
       const params = new URLSearchParams(query);
       const id = params.get("id") ?? "";
       if (!CHAT_ID.test(id)) return send(res, 400, { error: "bad session id" });
       const root = state.center.root;
       const chat = loadChat(root, id)?.chat;
       if (!chat) return send(res, 404, { error: "no such session" });
+      const snap = await state.snapshot();
+      const roots = sessionRoots(root, snap, id);
       if (p === "/api/session/resolve") {
         // A path an agent wrote in the chat: the file it names, or null (resolveChatPath).
-        return send(res, 200, { path: resolveChatPath(root, chat, params.get("path") ?? "") });
+        return send(res, 200, { path: resolveChatPath(root, chat, params.get("path") ?? "", roots) });
       }
       if (p === "/api/session/diff") {
         // One file's changes against its repo's last commit: "" for none, null outside git.
         const rel = params.get("path") ?? "";
-        if (!resolveProjectPath(root, chat.project, rel, false)) return send(res, 400, { error: "not a file in this project" });
-        return send(res, 200, { diff: fileDiff(root, chat.project, rel) });
-      }
-      if (p === "/api/session/dir") {
-        // One folder of one worktree of the chat, for the file tree (listDir).
-        const entries = listDir(root, chat, params.get("in") ?? "", params.get("dir") ?? "");
-        if (!entries) return send(res, 400, { error: "not a folder of a worktree of this session" });
-        return send(res, 200, { entries });
+        // null: not a file the chat may read, or not in git.
+        const diff = fileDiff(root, chat.project, rel, roots);
+        if (diff === null && !resolveProjectPath(root, chat.project, rel, false, roots)) return send(res, 400, { error: "not a file in this project" });
+        return send(res, 200, { diff });
       }
       if (p === "/api/session/search") {
-        // in: list one worktree of the chat (its center-relative path).
-        const within = params.get("in") ?? undefined;
-        if (within !== undefined && !chatWorktrees(root, chat).some((w) => w.path === within)) {
-          return send(res, 400, { error: "not a worktree of this session" });
-        }
-        return send(res, 200, { paths: searchFiles(root, chat, params.get("q") ?? "", within) });
+        return send(res, 200, { paths: searchFiles(root, chat, params.get("q") ?? "", roots) });
       }
-      return send(res, 200, { recent: recentFiles(root, id), docs: projectDocs(root, chat), worktrees: chatWorktrees(root, chat) });
+      return send(res, 200, { groups: changedFiles(root, chat, snap), docs: projectDocs(root, chat) });
     }
     if (p === "/api/file") {
       // One text file of the chat's project, with the mtime that a later save must send back.
@@ -569,7 +569,7 @@ export function makeServer(state: State, token: string,
       const chat = loadChat(state.center.root, id)?.chat;
       if (!chat) return send(res, 404, { error: "no such session" });
       const rel = params.get("path") ?? "";
-      const real = resolveProjectPath(state.center.root, chat.project, rel, false);
+      const real = await readPath(chat.project, id, rel);
       if (!real) return send(res, 400, { error: "not a file in this project" });
       let buf: Buffer;
       let mtime: number;
@@ -599,7 +599,7 @@ export function makeServer(state: State, token: string,
       const chat = loadChat(state.center.root, id)?.chat;
       if (!chat) return send(res, 404, { error: "no such session" });
       const rel = params.get("path") ?? "";
-      const real = resolveProjectPath(state.center.root, chat.project, rel, false);
+      const real = await readPath(chat.project, id, rel);
       if (!real) return send(res, 400, { error: "not a file in this project" });
       let st: fs.Stats;
       try {
@@ -660,8 +660,8 @@ export function makeServer(state: State, token: string,
     const p = req.url ?? "";
     const str = (k: string) => (k in body ? pyStr(body[k]) : "");
     // The message with its images and files named at the end (chat-images.ts), or an error.
-    // A project file must be a file of `project` (the chat's project).
-    const messageWithImages = (project: string | null): { message: string } | { error: string } => {
+    // A project file must be a file of `project` (the chat's project) or in `roots` (sessionRoots).
+    const messageWithImages = (project: string | null, roots: string[] = []): { message: string } | { error: string } => {
       const images = body.images === undefined ? [] : body.images;
       const files = body.files === undefined ? [] : body.files;
       if (!Array.isArray(images) || images.some((i: any) => !i || typeof i !== "object" || typeof i.name !== "string" || typeof i.n !== "number")) {
@@ -674,7 +674,7 @@ export function makeServer(state: State, token: string,
       const refs: FileRef[] = files.map((f: any) => (typeof f.name === "string" ? { n: f.n, name: f.name } : { n: f.n, path: f.path }));
       try {
         return { message: withAttachments(imageDir(), str("message"), images, refs,
-          (rel) => resolveProjectPath(state.center.root, project, rel, false)) };
+          (rel) => resolveProjectPath(state.center.root, project, rel, false, roots)) };
       } catch (e) {
         if (e instanceof ValueError) return { error: e.message };
         throw e;
@@ -870,7 +870,8 @@ export function makeServer(state: State, token: string,
       if (!message.trim()) return send(res, 400, { error: "message is required" });
       const chat = loadChat(state.center.root, id)?.chat;
       if (!chat) return send(res, 404, { error: "no such session" });
-      const full = messageWithImages(chat.project);
+      const attached = Array.isArray(body.files) && body.files.some((f: any) => typeof f?.path === "string" && !resolveProjectPath(state.center.root, chat.project, f.path, false));
+      const full = messageWithImages(chat.project, attached ? sessionRoots(state.center.root, await state.snapshot(), id) : []);
       if ("error" in full) return send(res, 400, { error: full.error });
       return accCmd("session", 409, "session-send", id,
         ["send", id, "--agent", agent, ...(model ? ["--model", model] : []), "--", "-"], () => ({ id }), undefined, {}, full.message);

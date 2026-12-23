@@ -30,6 +30,8 @@ export interface OpenFile {
   saveError: string | null
   /** The last save was refused because the file changed on disk. */
   conflict: boolean
+  /** Deleted on disk: there is no text to read, only the diff. */
+  deleted?: boolean
 }
 
 export { tabKey, FIXED_TABS, type ClosableTab, type FixedTab, type PanelTab } from "./panel-tabs"
@@ -85,7 +87,7 @@ export const showTab = (chat: string, tab: PanelTab) => setState(chat, openPanel
 export function ensureLoaded(chat: string, path: string) {
   const f = fileOf(chat, path)
   // An image shows from its bytes and is never read here.
-  if (f.kind === "text" && f.base === null && !f.loading) void loadFile(chat, path)
+  if (f.kind === "text" && !f.deleted && f.base === null && !f.loading) void loadFile(chat, path)
 }
 
 /** Opens the file (or finds it open) and shows it. */
@@ -94,13 +96,16 @@ export function openFile(chat: string, path: string) {
   const { state, dropped } = openFileTab(panelState(chat), path, edited)
   setState(chat, state)
   for (const p of dropped) forget(chat, p)
+  fileOf(chat, path).deleted = false
   ensureLoaded(chat, path)
 }
 
 /** Opens the file's changes as their own tab. */
-export function openDiff(chat: string, path: string) {
+export function openDiff(chat: string, path: string, deleted = false) {
   showTab(chat, { diff: path })
-  ensureLoaded(chat, path)
+  fileOf(chat, path).deleted = deleted
+  if (deleted) void loadDiff(chat, path)
+  else ensureLoaded(chat, path)
 }
 
 // Drops a file's data once no tab shows it.

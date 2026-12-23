@@ -1,32 +1,33 @@
 <script setup lang="ts">
-// The session panel's Files tab: a search over the session's worktrees and project
-// docs, then the open files (close one with its X), the attached goals'
-// worktrees as folder trees (FileTree), opened to the files the agents
-// touched, the files the session's agents read or edited (newest first), and the
-// attached goals' goal files and the project's notes. A click opens the file
-// next to this list or in its place. Rows are buttons with a hover
-// background; no underlines.
-// The lists are fetched when the tab opens, when the session changes, and when
-// one of its turns ends: each fetch runs git status in every worktree, so
-// not on every refresh of a running turn.
+// The session panel's Files tab: a search over the session's worktrees and
+// project docs; then the files the session changed, grouped by worktree in
+// stage order (server chat-files.ts changedFiles), each group with its stage
+// shape, repo, branch, local state, and line counts; then the changed project
+// files outside any worktree; then the folded goal files and notes. A row
+// opens the file as a tab; its line counts open its diff as a tab. A deleted
+// file has only the diff. Files the session only read are found by search.
+// The lists are fetched when the tab opens, when the session changes, when one
+// of its turns ends, and when the worktrees it wrote to change: each fetch runs
+// git in every worktree, so not on every refresh of a running turn.
 import { computed, ref, watch } from "vue"
-import { Eye, FilePen, X } from "@lucide/vue"
+import { ChevronRight } from "@lucide/vue"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import IconTip from "./IconTip.vue"
+import ProjectIcon from "./ProjectIcon.vue"
+import StageNode from "./StageNode.vue"
 import FileRow from "./files/FileRow.vue"
-import FileTree from "./files/FileTree.vue"
 import FileSearch from "./files/FileSearch.vue"
-import { ago } from "@/lib/format"
-import { agentLabel } from "@/lib/chat"
 import { fetchSessionFiles } from "@/lib/session-api"
-import { fileName, locate } from "@/lib/files"
+import { fileName } from "@/lib/files"
+import { localState, stageWords } from "@/lib/format"
 import { isEdited, type OpenFile } from "@/lib/open-files"
-import type { SessionFiles, SessionLogs } from "@/lib/types"
+import { projectName, projects, repoOf, sessions, worktreeById } from "@/lib/store"
+import { stageOf } from "@/lib/worktree-stage"
+import type { ChangedFile, FileGroup, SessionFiles, SessionLogs } from "@/lib/types"
 
 const props = defineProps<{ log: SessionLogs; open: OpenFile[]; active: string | null }>()
-const emit = defineEmits<{ open: [path: string]; close: [file: OpenFile] }>()
+const emit = defineEmits<{ open: [path: string]; diff: [path: string, deleted: boolean] }>()
 const chatId = computed(() => props.log.chat.chat_id)
-/** Empty for a session outside every project: it has no files to show. */
+/** Empty for a session outside every project. */
 const project = computed(() => props.log.chat.project ?? "")
 
 const files = ref<SessionFiles | null>(null)
@@ -46,13 +47,34 @@ async function load() {
 void load()
 const running = computed(() => props.log.sessions.filter((s) => s.running).map((s) => s.meta.dispatch_id))
 watch(running, (now, before) => { if (before.some((id) => !now.includes(id))) void load() })
+// A session in a terminal has no turn here: its row tells when it stops or writes to another worktree.
+const row = computed(() => sessions.value.find((s) => s.id === chatId.value))
+watch(() => `${row.value?.state} ${row.value?.worktrees?.join(" ")}`, () => void load())
 
 const query = ref("")
-// Show the worktree on each row only when the recent files span more than one.
-const mixed = computed(() => new Set((files.value?.recent ?? []).map((r) => locate(r.path, project.value).worktree).filter(Boolean)).size > 1)
+const docsOpen = ref(false)
+watch(chatId, () => { files.value = null; docsOpen.value = false; void load() })
 
-watch(chatId, () => { files.value = null; void load() })
-const heading = "flex items-center gap-1.5 px-2 text-xs font-medium text-muted-foreground"
+const sum = (list: ChangedFile[], k: "added" | "removed") => list.reduce((n, f) => n + (f[k] ?? 0), 0)
+const groups = computed(() => (files.value?.groups ?? []).map((g: FileGroup) => {
+  const w = g.worktree ? worktreeById.value.get(g.worktree) : undefined
+  const stage = w ? stageOf(w, w.pr ?? null) : null
+  return {
+    ...g,
+    w, stage,
+    draft: w?.pr?.state === "OPEN" && !w.pr.stale && !!w.pr.isDraft,
+    words: w ? stageWords(w, repoOf(w)) : "",
+    state: w ? localState(w) : "",
+    added: sum(g.files, "added"),
+    removed: sum(g.files, "removed"),
+  }
+}))
+const ownProject = computed(() => projects.value.find((p) => p.slug === project.value) ?? { slug: project.value, name: project.value, icon: null, color: null })
+const edited = computed(() => new Set(props.open.filter(isEdited).map((f) => f.path)))
+const openRow = (f: ChangedFile) => (f.deleted ? emit("diff", f.path, true) : emit("open", f.path))
+
+const heading = "flex min-w-0 items-center gap-1.5 px-2 text-xs font-medium text-muted-foreground"
+const counts = "flex shrink-0 items-center gap-1.5 font-mono text-xs tabular-nums"
 </script>
 
 <template>
@@ -60,47 +82,63 @@ const heading = "flex items-center gap-1.5 px-2 text-xs font-medium text-muted-f
     <FileSearch v-model="query" :chat="chatId" :project="project" :open="open" :active="active" @open="emit('open', $event)" />
 
     <template v-if="!query.trim()">
-      <section v-if="open.length" aria-labelledby="files-open-h" class="flex flex-col gap-0.5">
-        <h3 id="files-open-h" :class="heading">Open files <span class="font-normal tabular-nums">{{ open.length }}</span></h3>
-        <FileRow v-for="f in open" :key="f.path" :path="f.path" :project="project" place :active="f.path === active" :edited="isEdited(f)"
-          @open="emit('open', $event)">
-          <Tooltip>
-            <TooltipTrigger as-child>
-              <button type="button" :aria-label="`Close ${fileName(f.path)}`"
-                class="inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground opacity-0 outline-none group-hover/row:opacity-100 hover:bg-background hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring"
-                @click="emit('close', f)"><X class="size-3.5" aria-hidden="true" /></button>
-            </TooltipTrigger>
-            <TooltipContent>Close</TooltipContent>
-          </Tooltip>
-        </FileRow>
-      </section>
-
       <p v-if="loadError && !files" role="alert" class="px-2 text-destructive">Could not load the files: {{ loadError }}</p>
       <p v-else-if="!files" class="px-2 text-muted-foreground">Loading…</p>
       <template v-else>
-        <section aria-labelledby="files-wt-h" class="flex flex-col gap-0.5">
-          <h3 id="files-wt-h" :class="heading">Worktrees</h3>
-          <p v-if="!files.worktrees.length" class="px-2 text-muted-foreground">No worktrees on the attached goals</p>
-          <FileTree v-for="w in files.worktrees" :key="w.id" :chat="chatId" :project="project" :worktree="w" :recent="files.recent"
-            :active="active" :open-at-start="files.worktrees.length === 1" @open="emit('open', $event)" />
-        </section>
-
-        <section aria-labelledby="files-recent-h" class="flex flex-col gap-0.5">
-          <h3 id="files-recent-h" :class="heading">Recent in this session <span class="font-normal tabular-nums">{{ files.recent.length || "" }}</span></h3>
-          <p v-if="!files.recent.length" class="px-2 text-muted-foreground">No files read or edited yet</p>
-          <FileRow v-for="r in files.recent" :key="r.path" :path="r.path" :project="project" :place="mixed" :active="r.path === active"
-            @open="emit('open', $event)">
-            <IconTip :icon="r.action === 'edit' ? FilePen : Eye" :label="`${r.action === 'edit' ? 'Edited' : 'Read'} by ${agentLabel(r.agent)}`" class="shrink-0 text-muted-foreground" />
-            <span class="w-14 shrink-0 text-right text-xs text-muted-foreground tabular-nums">{{ ago(r.at) }}</span>
+        <section v-for="g in groups" :key="g.worktree ?? ''" :aria-label="g.worktree ? `${g.repo} ${g.branch ?? g.w?.name ?? ''}` : projectName(project)" class="flex flex-col gap-0.5">
+          <h3 :class="heading">
+            <template v-if="g.worktree">
+              <Tooltip v-if="g.stage">
+                <TooltipTrigger as-child>
+                  <span tabindex="0" role="img" :aria-label="g.words" class="mr-0.5 inline-flex shrink-0 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                    <StageNode :stage="g.stage" :draft="g.draft" />
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent>{{ g.words }}</TooltipContent>
+              </Tooltip>
+              <span class="shrink-0 font-semibold text-foreground">{{ g.repo }}</span>
+              <span class="min-w-0 truncate font-mono font-normal text-foreground">{{ g.branch ?? g.w?.name }}</span>
+            </template>
+            <template v-else>
+              <ProjectIcon :project="ownProject" />
+              <span class="min-w-0 truncate font-semibold text-foreground">{{ projectName(project) }}</span>
+            </template>
+            <span :class="counts" class="ml-auto pl-2 font-normal">
+              <span v-if="g.added" class="text-[var(--project-green)]">+{{ g.added }}</span>
+              <span v-if="g.removed" class="text-[var(--project-red)]">-{{ g.removed }}</span>
+            </span>
+          </h3>
+          <p v-if="g.state" class="px-2 pb-0.5 text-xs text-muted-foreground">{{ g.state }}</p>
+          <FileRow v-for="f in g.files" :key="f.path" :path="f.path" :project="project" :active="f.path === active"
+            :edited="edited.has(f.path)" :deleted="f.deleted" @open="openRow(f)">
+            <!-- A binary file has no counts; a file without changes since the last commit has no diff. -->
+            <Tooltip v-if="f.added || f.removed">
+              <TooltipTrigger as-child>
+                <button type="button" :aria-label="`Diff of ${fileName(f.path)}: ${f.added} lines added, ${f.removed} lines removed`"
+                  :class="counts" class="rounded-sm px-1 py-0.5 outline-none hover:bg-background focus-visible:ring-2 focus-visible:ring-ring"
+                  @click="emit('diff', f.path, !!f.deleted)">
+                  <span v-if="f.added" class="text-[var(--project-green)]">+{{ f.added }}</span>
+                  <span v-if="f.removed" class="text-[var(--project-red)]">-{{ f.removed }}</span>
+                </button>
+              </TooltipTrigger>
+              <TooltipContent>Diff</TooltipContent>
+            </Tooltip>
           </FileRow>
         </section>
 
         <section aria-labelledby="files-docs-h" class="flex flex-col gap-0.5">
-          <h3 id="files-docs-h" :class="heading">Goal files and notes <span class="font-normal tabular-nums">{{ files.docs.length || "" }}</span></h3>
-          <p v-if="!files.docs.length" class="px-2 text-muted-foreground">No goal files or notes</p>
-          <FileRow v-for="p in files.docs" :key="p" :path="p" :project="project" :active="p === active" @open="emit('open', $event)" />
+          <h3 id="files-docs-h">
+            <button type="button" :aria-expanded="docsOpen" class="w-full rounded-md py-1 text-left outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring"
+              :class="heading" @click="docsOpen = !docsOpen">
+              <ChevronRight class="size-3.5 shrink-0 transition-transform" :class="docsOpen && 'rotate-90'" aria-hidden="true" />
+              Goal files and notes <span class="font-normal tabular-nums">{{ files.docs.length || "" }}</span>
+            </button>
+          </h3>
+          <template v-if="docsOpen">
+            <p v-if="!files.docs.length" class="px-2 text-muted-foreground">No goal files or notes</p>
+            <FileRow v-for="p in files.docs" :key="p" :path="p" :project="project" :active="p === active" @open="emit('open', $event)" />
+          </template>
         </section>
-
       </template>
     </template>
   </div>
