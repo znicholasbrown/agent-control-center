@@ -17,7 +17,7 @@ import { sessions, projects, fetchState, lastGood, snapshot } from "./store"
 import { moveTab, startingTabs, stepTab, storedProject, tabHotkey, withTab, withoutTab, type TabList } from "./tabs"
 import { sessionTo, confirm, newSessionTo, pageSessionId, router } from "./ui"
 
-export { focusTarget, storedProject } from "./tabs"
+export { boxProject, focusTarget, pickSessions, pickTarget, storedProject } from "./tabs"
 
 function save(t: TabList) {
   tabsState.value = { ...tabsState.value, open: t.open, active: t.active }
@@ -40,7 +40,7 @@ export const activeProjects = computed(() => projects.value.filter((p) => p.stat
 
 const focusStored = useLocalStorage<string | null>("acc.focus.project", null)
 /**
- * The project whose sessions the New session screen shows; null is All projects.
+ * The project whose sessions the New session screen shows, and where its box starts; null is All projects.
  * A stored project that is not listed reads as null and stays stored, as the
  * list is empty until the first snapshot.
  */

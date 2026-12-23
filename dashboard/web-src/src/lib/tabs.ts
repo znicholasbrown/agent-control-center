@@ -75,3 +75,23 @@ export function startingTabs(chats: Pick<Session, "id" | "state" | "last_at" | "
 export function storedProject(raw: string | null, projects: string[]): string | null {
   return raw && projects.includes(raw) ? raw : null
 }
+
+/** The sessions the New session screen offers to pick up: not archived, newest first, of one project when set. */
+export function pickSessions(sessions: Session[], project: string | null): Session[] {
+  return sessions
+    .filter((s) => !s.archived && (!project || s.project === project))
+    .sort((a, b) => (a.last_at < b.last_at ? 1 : a.last_at > b.last_at ? -1 : 0))
+}
+
+/** Where picking a session goes: its page. An open session switches to its tab; any other gets a new tab. */
+export function pickTarget(id: string, openTabs: string[]): { path: string; newTab: boolean } {
+  return { path: `/sessions/${encodeURIComponent(id)}`, newTab: !openTabs.includes(id) }
+}
+
+/**
+ * The project of the New session box: the project the switcher picks, unless the
+ * box's own is held (you chose it, or a link or a kept draft set it).
+ */
+export function boxProject(focus: string | null, current: string, held: boolean): string {
+  return held || !focus ? current : focus
+}

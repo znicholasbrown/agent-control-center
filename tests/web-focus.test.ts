@@ -1,7 +1,7 @@
-// Where Focus opens, the stored project filter (lib/tabs.ts), and the panel tabs (lib/panel-tabs.ts). Run: tests/web-focus.test.sh
+// Where Focus opens, the stored project filter, the sessions to pick up (lib/tabs.ts), and the panel tabs (lib/panel-tabs.ts). Run: tests/web-focus.test.sh
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { focusTarget, storedProject } from "../dashboard/web-src/src/lib/tabs.ts";
+import { boxProject, focusTarget, pickSessions, pickTarget, storedProject } from "../dashboard/web-src/src/lib/tabs.ts";
 import { closePanelTab, openFileTab, openPanelTab, panelStateOf, storedPanel, tabKey } from "../dashboard/web-src/src/lib/panel-tabs.ts";
 import { duration, firstLine, subagentGlyph, subagentGroups, type SubagentRow } from "../dashboard/web-src/src/lib/subagents.ts";
 
@@ -32,6 +32,48 @@ test("storedProject keeps a known project", () => {
 
 test("storedProject reads an unknown project as All projects", () => {
   assert.equal(storedProject("gone", ["a", "b"]), null);
+});
+
+const session = (id: string, last_at: string, project: string | null = "p", archived = false) =>
+  ({ id, last_at, project, archived }) as Parameters<typeof pickSessions>[0][number];
+const ids = (list: { id: string }[]) => list.map((s) => s.id);
+
+test("pickSessions leaves out archived sessions", () => {
+  const list = [session("a", "2026-12-02T00:00:00Z"), session("b", "2026-12-03T00:00:00Z", "p", true)];
+  assert.deepEqual(ids(pickSessions(list, null)), ["a"]);
+});
+
+test("pickSessions puts the newest last_at first", () => {
+  const list = [session("old", "2026-12-01T00:00:00Z"), session("new", "2026-12-03T00:00:00Z"), session("mid", "2026-12-02T00:00:00Z")];
+  assert.deepEqual(ids(pickSessions(list, null)), ["new", "mid", "old"]);
+  assert.deepEqual(ids(list), ["old", "new", "mid"]);
+});
+
+test("pickSessions keeps one project when set, and every session for All projects", () => {
+  const list = [session("a", "2026-12-03T00:00:00Z", "one"), session("b", "2026-12-02T00:00:00Z", "two"), session("c", "2026-12-01T00:00:00Z", null)];
+  assert.deepEqual(ids(pickSessions(list, "two")), ["b"]);
+  assert.deepEqual(ids(pickSessions(list, null)), ["a", "b", "c"]);
+  assert.deepEqual(pickSessions(list, "none"), []);
+});
+
+test("pickTarget switches to the tab of an open session", () => {
+  assert.deepEqual(pickTarget("b", ["a", "b"]), { path: "/sessions/b", newTab: false });
+});
+
+test("pickTarget opens a new tab for any other session", () => {
+  assert.deepEqual(pickTarget("c/d", ["a", "b"]), { path: "/sessions/c%2Fd", newTab: true });
+});
+
+test("boxProject starts the box on the picked project", () => {
+  assert.equal(boxProject("b", "a", false), "b");
+});
+
+test("boxProject leaves the box as it is for All projects", () => {
+  assert.equal(boxProject(null, "a", false), "a");
+});
+
+test("boxProject keeps a box project that is held", () => {
+  assert.equal(boxProject("b", "a", true), "a");
 });
 
 const FIXED = ["files", "context", "goal", "subagents"] as const;

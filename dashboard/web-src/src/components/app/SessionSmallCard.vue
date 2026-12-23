@@ -3,20 +3,29 @@
 // time, the short summary, the worktree shapes, and the last message time.
 // A click anywhere opens the session. The button lies under the content, so
 // the glyph, the shapes, and the marks keep their tooltips above it.
+// With showProject, a first line names the session's project.
 import { computed } from "vue"
 import { CircleAlert, PanelTop } from "@lucide/vue"
 import IconTip from "./IconTip.vue"
+import ProjectIcon from "./ProjectIcon.vue"
 import StateGlyph from "./StateGlyph.vue"
 import WorktreeShapes from "./WorktreeShapes.vue"
 import { ago, since } from "@/lib/format"
 import { glyphOf } from "@/lib/last-seen"
 import { cardStuckMinutes, newestSummary } from "@/lib/queue"
 import { GLYPH_LABEL } from "@/lib/session-state"
-import { harnessSessions, now } from "@/lib/store"
+import { harnessSessions, now, projectName, projects } from "@/lib/store"
 import type { Session } from "@/lib/types"
 
-const props = defineProps<{ session: Session; marked?: boolean }>()
+const props = defineProps<{ session: Session; marked?: boolean; showProject?: boolean }>()
 const emit = defineEmits<{ open: [] }>()
+
+/** The project line; none for a session outside every project. */
+const project = computed(() => {
+  const slug = props.showProject ? props.session.project : null
+  if (!slug) return null
+  return { name: projectName(slug), look: projects.value.find((p) => p.slug === slug) ?? { slug, icon: null, color: null } }
+})
 
 const rows = computed(() => harnessSessions.value.filter((s) => s.chat_id === props.session.id))
 const summary = computed(() => {
@@ -41,6 +50,10 @@ const last = computed(() => (now.value ? ago(props.session.last_at) : ""))
     :class="stuck !== null && 'border-destructive'" @click="emit('open')">
     <button type="button" class="absolute inset-0 cursor-pointer rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring"
       :aria-label="`${session.title}, ${GLYPH_LABEL[glyph]}`" />
+    <div v-if="project" class="mb-1 flex h-4 items-center gap-1.5 text-xs text-muted-foreground">
+      <ProjectIcon :project="project.look" />
+      <span class="min-w-0 truncate">{{ project.name }}</span>
+    </div>
     <div class="flex h-5 items-center gap-2">
       <StateGlyph class="relative" :glyph="glyph" :focusable="false" />
       <h3 class="min-w-0 flex-1 truncate text-sm font-semibold">{{ session.title }}</h3>
