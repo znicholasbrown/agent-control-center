@@ -5,6 +5,8 @@
 #     half-finished template merge is never committed as a sync commit
 #   - keeps a local merge commit as a merge when it pulls, instead of
 #     replaying every merged commit (which conflicts for unrelated history)
+#   - pushes sync commits that an earlier session left behind when it pulls,
+#     but no other local commits, and never to the template
 # Run: tests/sync.test.sh
 set -u
 
@@ -71,5 +73,33 @@ check "push is skipped after a failed pull" \
 check "local sync commit not pushed" \
   '! git -C "$TMP/remote.git" log --format=%s main | grep -q "^sync("'
 rm "$CENTER/.git/hooks/pre-rebase"
+
+# --- pull pushes what a stopped session left behind --------------------------
+remote_head() { git -C "$TMP/remote.git" rev-parse main; }
+local_head() { git -C "$CENTER" rev-parse main; }
+# The center still holds the local merge from above, which touches files
+# outside projects/ and memory/. Only the user decides when to push that.
+before="$(remote_head)"
+"$CENTER/bin/sync.sh" pull 2>/dev/null
+check "pull brings in the remote commit before the retry" '[ -f "$CENTER/projects/more.md" ]'
+check "pull does not push commits outside projects/ and memory/" '[ "$(remote_head)" = "$before" ]'
+
+g -C "$CENTER" push -q origin main
+(cd "$CENTER" && mkdir -p memory && echo left >projects/left.md && echo left >memory/left.md &&
+  g add projects memory && g commit -qm "sync(test): left behind")
+"$CENTER/bin/sync.sh" pull 2>/dev/null
+check "pull pushes a sync commit left behind" '[ "$(remote_head)" = "$(local_head)" ]'
+
+echo draft >"$CENTER/projects/draft.md"
+before="$(local_head)"
+"$CENTER/bin/sync.sh" pull 2>/dev/null
+check "pull commits nothing" '[ "$(local_head)" = "$before" ] && [ -f "$CENTER/projects/draft.md" ]'
+
+# A center cloned from the template and not yet given its own remote.
+(cd "$CENTER" && g add projects && g commit -qm "sync(test): template origin")
+(. "$ROOT/bin/template-remote.sh"; normalize_remote "$TMP/remote.git") >"$CENTER/.template-remote"
+before="$(remote_head)"
+"$CENTER/bin/sync.sh" pull 2>/dev/null
+check "pull does not push to the template" '[ "$(remote_head)" = "$before" ]'
 
 exit $fail

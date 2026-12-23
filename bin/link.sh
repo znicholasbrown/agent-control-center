@@ -138,8 +138,10 @@ if command -v jq >/dev/null 2>&1; then
     .hooks.SessionStart = ((.hooks.SessionStart // []) | map(select(ours | not))) + [$roots[] | {
       hooks: [{type: "command", command: (. + "/bin/sync.sh pull")}]
     }] + [$roots[] | session_hook] |
+    # Claude Code stops SessionEnd hooks after about 1.5 seconds unless they
+    # set a timeout, which can cut sync.sh off between its commit and its push.
     .hooks.SessionEnd = ((.hooks.SessionEnd // []) | map(select(ours | not))) + [$roots[] | session_hook] + [$roots[] | {
-      hooks: [{type: "command", command: (. + "/bin/sync.sh push")}]
+      hooks: [{type: "command", command: (. + "/bin/sync.sh push"), timeout: 30}]
     }] |
     # Session registry: the hook records each session in .state/harness-sessions/
     # of the center that contains it; bin/status and bin/dashboard read it.

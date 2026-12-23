@@ -2,8 +2,9 @@
 # sync.sh — keeps control-center docs current with the remote.
 #
 # Usage: sync.sh pull | push
-#   pull: rebase-pull the control center, keeping local merge commits
-#         (run at session start)
+#   pull: rebase-pull the control center, keeping local merge commits, then
+#         push sync commits an earlier session left behind (run at session
+#         start)
 #   push: commit projects/ + memory/ docs and push (run at session end)
 #
 # Only ever commits paths under projects/ and memory/ (code/ is gitignored
@@ -64,6 +65,18 @@ do_pull() {
   fi
 }
 
+# A session end can be cut off after the commit and before the push. Push what
+# it left behind. Commits that touch anything outside projects/ and memory/
+# are the user's own, so a pull never publishes them.
+push_pending() {
+  remote_is_template "$CC_ROOT" origin && return 0
+  [ -n "$(git -C "$CC_ROOT" rev-list -1 origin/main..main 2>/dev/null)" ] || return 0
+  [ -z "$(git -C "$CC_ROOT" rev-list -1 origin/main..main -- . ':!projects' ':!memory' 2>/dev/null)" ] || return 0
+  if ! git -C "$CC_ROOT" push --quiet origin main 2>>"$LOG"; then
+    note "PUSH FAILED — will retry next session (see .sync.log)"
+  fi
+}
+
 do_push() {
   # A center cloned straight from the template still has the template as
   # origin. Pushing would publish this center's project docs to the template.
@@ -95,7 +108,7 @@ if busy; then
 fi
 
 case "$MODE" in
-  pull) do_pull ;;
+  pull) do_pull && push_pending ;;
   push) do_push ;;
   *) echo "usage: sync.sh pull|push" >&2 ;;
 esac

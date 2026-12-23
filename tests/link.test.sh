@@ -112,7 +112,11 @@ if [ "$first" = "$CENTER/bin/adapters/claude-session.sh" ]; then
 else
   echo "  FAIL    session hook runs before sync push (first: $first)"; fail=1
 fi
-
+# Claude Code stops SessionEnd hooks after about 1.5 seconds by default.
+n="$(jq --arg c "$CENTER/bin/sync.sh push" \
+  '[.hooks.SessionEnd[].hooks[] | select(.command == $c and .timeout == 30)] | length' "$S")"
+if [ "$n" = 1 ]; then echo "  ok      sync push on SessionEnd with timeout 30"
+else echo "  FAIL    sync push on SessionEnd with timeout 30 (found $n)"; fail=1; fi
 
 # --- no default center, no machine-wide rules ------------------------------
 check() { if eval "$2"; then echo "  ok      $1"; else echo "  FAIL    $1"; fail=1; fi; }
