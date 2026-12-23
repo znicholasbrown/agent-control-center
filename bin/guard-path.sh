@@ -158,7 +158,7 @@ case "$MODE" in
     # builtins, with no subprocess.
     tokenize=0
     case "$TARGET" in */*|*..*|*'>'*|*cd*|*pushd*|*popd*|*'~'*) tokenize=1 ;; esac
-    write_re='(^|[^A-Za-z0-9_.-])(rm|mv|cp|tee|touch|mkdir|rmdir|chmod|chown|ln|truncate|rsync|install|sed|perl|apply|checkout|restore|commit|reset|stash|switch|merge)([^A-Za-z0-9_.-]|$)'
+    write_re='(^|[^A-Za-z0-9_.-])(rm|mv|cp|tee|touch|mkdir|rmdir|chmod|chown|ln|truncate|rsync|install|sed|perl|apply|checkout|restore|commit|reset|stash|switch|merge|clean|cherry-pick|revert|am|rebase|add)([^A-Za-z0-9_.-]|$)'
     [[ "$CWD_REAL" =~ $CODE_RE ]] && [[ "$TARGET" =~ $write_re ]] && tokenize=1
     if [ "$tokenize" = 1 ] && command -v python3 >/dev/null 2>&1; then
       scan="$(printf '%s' "$TARGET" | python3 -c '
@@ -251,7 +251,8 @@ inplace = re.compile(r"^-(?![IM])[A-Za-z0-9]*i")
 # git subcommands that change a checkout. pull and fetch stay reads, so
 # main can be updated; "stash list" and "stash show" are reads too.
 git_write = {"rm", "mv", "apply", "checkout", "restore", "commit", "reset",
-             "stash", "switch", "merge"}
+             "stash", "switch", "merge", "clean", "cherry-pick", "revert",
+             "am", "rebase", "add"}
 rsync_value = {"--exclude", "--include", "--filter", "--files-from",
                "--exclude-from", "--include-from", "--rsh", "-e", "-f",
                "--max-size", "--min-size", "--bwlimit", "--max-delete",
@@ -319,13 +320,17 @@ def finish(seg):
     name = os.path.basename(words[i]) if i < len(words) else ""
     args = words[i + 1:]
     mode = "write" if name in mut else "read"
-    if name in ("sed", "perl") and any(inplace.match(w) or w == "--in-place" for w in args):
+    if name in ("sed", "perl") and any(inplace.match(w) or w.split("=", 1)[0] == "--in-place" for w in args):
         mode = "write"
     argbase = cur
     skip = 0
     ignore = set()
     if name == "git":
         j = 0
+        tree = None
+        for x in words[:i]:
+            if x.startswith("GIT_WORK_TREE="):
+                tree = x.split("=", 1)[1]
         while j < len(args) and args[j].startswith("-"):
             if args[j] == "-C" and j + 1 < len(args):
                 if known(args[j + 1]):
@@ -333,13 +338,24 @@ def finish(seg):
                 argbase = chdir(argbase, args[j + 1])
                 j += 2
             elif args[j] in git_opt_arg:
+                if args[j] == "--work-tree" and j + 1 < len(args):
+                    tree = args[j + 1]
                 j += 2
             else:
+                if args[j].startswith("--work-tree="):
+                    tree = args[j].split("=", 1)[1]
                 j += 1
         skip = j
         if j < len(args) and args[j] in git_write:
             if not (args[j] == "stash" and j + 1 < len(args) and args[j + 1] in ("list", "show")):
                 mode = "write"
+        # A work tree is what a git write changes, in place of the
+        # directory git runs in.
+        if mode == "write" and tree:
+            tree = fixed(tree)
+            argbase = chdir(argbase, tree) if tree else None
+            if argbase:
+                emit("write", argbase, argbase)
         # A message is text, not a path: skip the word after -m, -am, --message.
         ignore = {k + 1 for k, x in enumerate(args) if x == "--message" or re.match(r"^-[a-zA-Z]*m$", x)}
     # For copy commands, only the target is written: the last plain

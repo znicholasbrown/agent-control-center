@@ -257,6 +257,29 @@ run allow $'probe: touch ../task-b (dir)'                  bash "$TASK_A"  $'tou
 run allow $'probe: chmod -R worktree root'                 bash "$TASK_A"  $'chmod -R u+w .'
 run allow $'probe: install -m from main'                   bash "$TASK_A"  $'install -m 644 ../main/a ./b'
 
+# --- bash mode: more git write subcommands, work trees, sed --in-place ---
+for form in "clean -fd" "cherry-pick abc" "revert abc" "am x.patch" "rebase origin/x" "add -A"; do
+  run deny  "bash git -C main $form"              bash "$TASK_A"  "git -C ../main $form"
+  run deny  "bash git $form with cwd in main"     bash "$DEMO/code/repo/main" "git $form"
+  run allow "bash git -C worktree $form"          bash "$TASK_A"  "git -C ../task-b $form"
+  run allow "bash git $form in a worktree"        bash "$TASK_A"  "git $form"
+done
+for form in "--work-tree=%s checkout -- ." "--work-tree %s checkout -- ."; do
+  run deny  "bash git ${form/\%s/main}"           bash "$TASK_A"  "git $(printf -- "$form" ../main)"
+  run allow "bash git ${form/\%s/worktree}"       bash "$TASK_A"  "git $(printf -- "$form" ../task-b)"
+done
+run deny  "bash GIT_WORK_TREE=main git checkout"  bash "$TASK_A"  "GIT_WORK_TREE=../main git checkout -- ."
+run deny  "bash env GIT_WORK_TREE=main git reset" bash "$TASK_A"  "env GIT_WORK_TREE=../main git reset --hard"
+run allow "bash GIT_WORK_TREE=worktree checkout"  bash "$TASK_A"  "GIT_WORK_TREE=../task-b git checkout -- ."
+run allow "bash work tree with a read command"    bash "$TASK_A"  "git --work-tree=../main status"
+run deny  "bash sed --in-place=SUFFIX in main"    bash "$TASK_A"  "sed --in-place=.bak s/a/b/ ../main/f"
+run deny  "bash sed --in-place in main"           bash "$TASK_A"  "sed --in-place s/a/b/ ../main/f"
+run allow "bash sed --in-place=SUFFIX worktree"   bash "$TASK_A"  "sed --in-place=.bak s/a/b/ f"
+run allow "bash sed --in-place worktree"          bash "$TASK_A"  "sed --in-place s/a/b/ f"
+for form in pull "pull --rebase" fetch status log diff show "stash list" "stash show" branch; do
+  run allow "bash git -C main $form"              bash "$TASK_A"  "git -C ../main $form"
+done
+
 # --- Claude Code adapter: blocks only on the guard's own deny ---
 if command -v jq >/dev/null 2>&1; then
   mkdir -p "$CENTER/bin/adapters"

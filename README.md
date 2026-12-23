@@ -305,9 +305,16 @@ Remove a preview, or delete every `[Image #n]` from the text, to remove
 the image. When you send, the message ends with one line per image
 with its file path, and the agent opens each file with its file tools.
 
-Next to the conversation is a panel with these tabs. The tab row does
-not scroll: the file tabs share its width.
+Next to the conversation is a panel with text tabs. `Files`, `Context`,
+`Goal`, and `Subagents` (with a count) come first and stay in view. A
+Codex-only session has no `Subagents` tab. The tabs that you open (files,
+diffs, and subagent results) come after them. Each one has a close
+button, and they scroll sideways.
 
+- `Files`: a search over the worktrees and the project docs, then the
+  files the session changed, grouped by worktree with added and removed
+  line counts, then the goal files and notes. The line counts open the
+  diff. A file in another project's worktree opens read only.
 - `Context`: the attached goal, the session's agents, related sessions,
   and the goal's worktrees. Each agent shows its token totals and a
   `Notes about other sessions` switch that turns its notes on or off.
@@ -316,15 +323,11 @@ not scroll: the file tabs share its width.
 - `Goal`: the goal's status and summary.
 - `Subagents`: the subagents grouped by turn, newest turn first. Select
   one to open its full result as a tab.
-- `Files`: a search over the worktrees and the project docs, then the
-  files the session changed, grouped by worktree with added and removed
-  line counts, then the goal files and notes. The line counts open the
-  diff. A file in another project's worktree opens read only.
-- One tab for each open file, at most 5. A file shows as rendered
-  Markdown in `Preview`. `Edit` opens an editor, and `Save` (or Cmd+S)
-  writes the file. If the file changed on disk since you opened it, the
-  save stops and `Reload` reads it again. Files in a `code/<repo>/main`
-  reference checkout or a `.git` folder cannot be saved.
+- File tabs: at most 5. A file shows as rendered Markdown in `Preview`.
+  `Edit` opens an editor, and `Save` (or Cmd+S) writes the file. If the
+  file changed on disk since you opened it, the save stops and `Reload`
+  reads it again. Files in a `code/<repo>/main` reference checkout or a
+  `.git` folder cannot be saved.
 
 In the conversation, each reply shows in full. The agent's work before
 the reply (its progress notes and tool calls, in order) folds into one
