@@ -15,8 +15,28 @@ function toNode(worktree: Worktree): Node {
 }
 
 /**
+ * The node a stack leads with: its first node in stage order (spec 8.2), so a
+ * stack with review comments anywhere leads with them. A folded stack draws
+ * this node, and the stacks sort by it.
+ */
+export const leadOf = (s: Stack): Node => orderWorktrees(s.nodes, (n) => n.stage)[0]
+
+/**
+ * The newest time of the nodes' activity and head commits, compared as times:
+ * `last_activity` is UTC, but a commit date keeps the committer's offset, so
+ * the strings do not sort as text. Null when none is known.
+ */
+export function newestAt(nodes: Node[]): string | null {
+  let best: string | null = null
+  for (const d of nodes.flatMap((n) => [n.worktree.last_activity, n.worktree.head?.date])) {
+    if (d && !Number.isNaN(Date.parse(d)) && (best === null || Date.parse(d) > Date.parse(best))) best = d
+  }
+  return best
+}
+
+/**
  * The stacks of one repo's nodes that are not merged, in the stage order of
- * their top node. A stack is one line of branches: when two PRs target the same
+ * their lead node (leadOf), ties in the order of their top node. A stack is one line of branches: when two PRs target the same
  * branch, the first in stage order continues the stack and the other starts its
  * own. The main checkout is the trunk, so no PR stacks on it.
  */
@@ -43,7 +63,7 @@ function stacksOf(nodes: Node[]): Stack[] {
   }
   const top = (s: Stack) => s.nodes[s.nodes.length - 1]
   stacks.sort((a, b) => nodes.indexOf(top(a)) - nodes.indexOf(top(b)))
-  return orderWorktrees(stacks, (s) => top(s).stage)
+  return orderWorktrees(stacks, (s) => leadOf(s).stage)
 }
 
 /**

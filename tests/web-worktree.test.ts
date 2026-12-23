@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { orderWorktrees, stageOf, type Stage } from "../dashboard/web-src/src/lib/worktree-stage.ts";
-import { goalGraph, type RepoGraph } from "../dashboard/web-src/src/lib/worktree-graph.ts";
+import { goalGraph, leadOf, newestAt, type RepoGraph } from "../dashboard/web-src/src/lib/worktree-graph.ts";
 import { stageWords } from "../dashboard/web-src/src/lib/format.ts";
 import type { MergeState, PullRequest, Worktree } from "../dashboard/web-src/src/lib/types.ts";
 
@@ -92,10 +92,17 @@ test("goalGraph: a merged middle branch splits the stack and moves to merged", (
   assert.deepEqual(stacks(g), [["low"], ["top"]]);
   assert.deepEqual(merged(g), ["mid"]);
 });
-test("goalGraph: stacks in the stage order of their top branch", () => {
+test("goalGraph: stacks in the order of their first stage (spec 8.2), ties by their top branch", () => {
   const [g] = graph([node("low", "open", "main"), node("top", "open", "low"), node("lone", "pushed"),
     node("base", "pushed"), node("late", "closed", "base")]);
-  assert.deepEqual(stacks(g), [["lone"], ["low", "top"], ["base", "late"]]);
+  assert.deepEqual(stacks(g), [["lone"], ["base", "late"], ["low", "top"]]);
+});
+test("goalGraph: a stack with review comments anywhere leads with them, before local changes", () => {
+  const comments = { ...pr("OPEN"), baseRefName: "main", unanswered: 2 };
+  const [g] = graph([node("edit", "local"), node("low", "open", "main", { pr: comments }), node("top", "open", "low")]);
+  assert.deepEqual(stacks(g), [["low", "top"], ["edit"]]);
+  assert.equal(leadOf(g.stacks[0]).worktree.id, "low");
+  assert.equal(leadOf(g.stacks[0]).stage, "comments");
 });
 test("goalGraph: a link stays in its repo", () => {
   const got = graph([node("low", "open", "main", { repo: "one" }), node("top", "open", "low", { repo: "two" })]);
@@ -130,4 +137,14 @@ test("goalGraph: only an open draft PR sets draft, and a stale PR does not count
 test("goalGraph: the ids pick the worktrees; an unknown id is skipped", () => {
   const got = goalGraph(["a", "gone", "a"], [node("a", "pushed"), node("b", "pushed")]);
   assert.deepEqual(got.map(stacks), [[["a"]]]);
+});
+test("newestAt: compares times, not text, across time offsets; null when none is known", () => {
+  // 18:30+02:00 is 16:30 UTC, older than 17:00Z, though it sorts later as text.
+  const a = w({ id: "a", last_activity: "2026-12-23T17:00:00Z", head: { sha: "x", subject: "s", date: "2026-12-23T18:30:00+02:00" } });
+  const [g] = goalGraph(["a"], [a]);
+  assert.equal(newestAt(g.stacks[0].nodes), "2026-12-23T17:00:00Z");
+  const b = w({ id: "b", last_activity: null, head: { sha: "x", subject: "s", date: "2026-12-23T20:00:00+02:00" } });
+  assert.equal(newestAt(goalGraph(["a", "b"], [a, b])[0].stacks.flatMap((s) => s.nodes)), "2026-12-23T20:00:00+02:00");
+  const c = w({ id: "c", last_activity: null, head: undefined });
+  assert.equal(newestAt(goalGraph(["c"], [c])[0].stacks[0].nodes), null);
 });

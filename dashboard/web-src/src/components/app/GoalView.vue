@@ -17,6 +17,7 @@ import QueueStack from "./QueueStack.vue"
 import RowMenu from "./RowMenu.vue"
 import SessionSmallCard from "./SessionSmallCard.vue"
 import TicketLink from "./TicketLink.vue"
+import WorktreeGraph from "./WorktreeGraph.vue"
 import { ago, plain } from "@/lib/format"
 import { goalMenu } from "@/lib/goalMenu"
 import { UNDO_MS, goalPile, goalSessions, setAside } from "@/lib/queue"
@@ -27,6 +28,8 @@ import type { Goal } from "@/lib/types"
 
 const props = defineProps<{ goal: Goal }>()
 
+/** The goal's worktrees: those its goal file lists and those its sessions wrote to (spec 10.2). */
+const graphIds = computed(() => [...props.goal.worktree_ids, ...props.goal.session_worktrees])
 const list = computed(() => goalSessions({ sessions: sessions.value }, props.goal.id))
 // Reading the store's clock keeps the time current.
 const updated = computed(() => (now.value && props.goal.summary ? `Updated ${ago(props.goal.summary.at)}` : ""))
@@ -131,7 +134,7 @@ function showReturned(id: string): boolean {
       </li>
     </ul>
 
-    <!-- The worktree graph (Task 6) goes here. -->
+    <WorktreeGraph :ids="graphIds" />
   </article>
 
   <Teleport to="body">

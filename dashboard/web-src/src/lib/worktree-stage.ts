@@ -8,6 +8,20 @@ export type Stage = "comments" | "local" | "pushed" | "open" | "closed" | "merge
 
 export const STAGES: Stage[] = ["comments", "local", "pushed", "open", "closed", "merged"]
 
+/**
+ * Each stage's shape (spec 7), shared by the session card's small shapes
+ * (WorktreeShapes) and the goal graph's nodes (StageNode), so both read as one
+ * system. Size and the draft variant are the component's.
+ */
+export const STAGE_SHAPE: Record<Stage, string> = {
+  comments: "bg-track-pr outline-2 outline-offset-1 outline-state-cleanup",
+  local: "border-[1.5px] border-dashed border-track-empty",
+  pushed: "border-2 border-track-pushed",
+  open: "bg-track-pr",
+  closed: "border-2 border-dashed border-state-cleanup",
+  merged: "bg-track-merged",
+}
+
 /** Uncommitted changes or commits not pushed (lib/format.ts hasLocalWork, without the missing folder). */
 const hasLocal = (w: Worktree) => !!(w.dirty || w.untracked || (w.local_only_effective ?? w.local_only ?? 0))
 
