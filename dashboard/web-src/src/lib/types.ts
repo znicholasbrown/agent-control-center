@@ -30,7 +30,7 @@ export interface Goal {
   worktree_keys?: string[]
   /** The listed worktrees found on this machine, in the listed order (an orphan row: its own). */
   worktree_ids: string[]
-  /** Worktrees that the goal's sessions wrote to and that are not in worktree_ids, newest write first. Its sessions: those started for it and those it is attached to. */
+  /** Worktrees that the goal's sessions wrote to and that are not in worktree_ids, newest write first. Its sessions: those attached to the goal now. */
   session_worktrees: string[]
   updated?: string | null
   last_activity: string | null
@@ -231,6 +231,8 @@ export interface Session {
   worktrees: string[]
   /** The newest last_item_at of its harness sessions. */
   last_item_at: string | null
+  /** By dispatch id, for each harness session that works now: its last_item_at, or its turn's start when newer. None for one without last_item_at. */
+  working_item_at: Record<string, string>
 }
 
 /** An attach or detach, as stored in the session (server chat.ts). */

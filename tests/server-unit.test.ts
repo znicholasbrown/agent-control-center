@@ -1043,7 +1043,7 @@ function viewFor(id: string, agent: string, last_at: string, extra: Partial<Disp
   meta: Partial<DispatchMeta> = {}): DispatchView {
   return {
     id, meta: { ...metaFor(id), agent, ...meta }, running: false, failed: false, stale: false, last_at,
-    tokens: { input: 0, output: 0, cache_read: 0 }, turns: 0, last_end_at: null, ...extra,
+    tokens: { input: 0, output: 0, cache_read: 0 }, turns: 0, last_end_at: null, turn_at: null, ...extra,
   };
 }
 
@@ -2173,6 +2173,19 @@ describe("shellWriteTargets", () => {
   it("cat a | tee -a log/out.txt", () => {
     assert.deepEqual(shellWriteTargets("cat a | tee -a log/out.txt", "/w"), ["/w/log/out.txt"]);
   });
+  it("drops a target with an unexpanded $", () => {
+    assert.deepEqual(shellWriteTargets('out=$(mktemp); ls > "$out"', "/w"), []);
+    assert.deepEqual(shellWriteTargets("rm -rf $TMPDIR/x", "/w"), []);
+    assert.deepEqual(shellWriteTargets('touch "${OUT}/a" b-$(date +%s)', "/w"), []);
+    assert.deepEqual(shellWriteTargets("cd $R && rm a && git commit -m x && rm /abs/b", "/w"), ["/abs/b"]);
+  });
+  it("keeps a $ that the shell does not expand", () => {
+    assert.deepEqual(shellWriteTargets("rm 'a.$id.ts' \\$b \"c\\$d\" e$", "/w"), ["/w/a.$id.ts", "/w/$b", "/w/c$d", "/w/e$"]);
+  });
+  it("git stash list and show are reads", () => {
+    assert.deepEqual(shellWriteTargets("git stash list; git -C ../r stash show -p stash@{0}", "/w"), []);
+    assert.deepEqual(shellWriteTargets("git stash push -u", "/w"), ["/w"]);
+  });
   it("echo 'unterminated", () => {
     assert.deepEqual(shellWriteTargets("echo 'unterminated", "/w"), []);
   });
@@ -2255,6 +2268,22 @@ describe("transcript index", () => {
     const idx = refreshIndex(root, "s-1", [f]);
     assert.deepEqual(idx.writes, { "/w/repo/m.ts": FULL["/w/repo/m.ts"] });
     assert.equal(idx.last_item_at, "2026-01-01T10:00:00.000Z");
+  }));
+
+  it("starts over when a file is replaced by one of the same size or larger", () => withStore((root) => {
+    const f = copy(root);
+    refreshIndex(root, "s-1", [f]);
+    const ino = fs.statSync(f).ino;
+    const line = late("2026-01-01T12:00:00.000Z");
+    const size = fs.statSync(f).size;
+    const tmp = f + ".new";
+    fs.writeFileSync(tmp, line + "\n".repeat(Math.max(0, size - line.length)));
+    fs.renameSync(tmp, f);
+    assert.notEqual(fs.statSync(f).ino, ino);
+    assert.ok(fs.statSync(f).size >= size);
+    const idx = refreshIndex(root, "s-1", [f]);
+    assert.deepEqual(Object.keys(idx.writes), ["/w/repo/late.ts"]);
+    assert.equal(idx.last_item_at, "2026-01-01T12:00:00.000Z");
   }));
 
   it("takes last_item_at from the newest entry", () => withStore((root) => {
@@ -2511,6 +2540,92 @@ test("a session whose index the pass did not read to the end takes last_item_at 
     const done = (await c.sessions([], [])).find((r) => r.id === "s-2")!;
     assert.equal(readIndex(root, "s-2")!.complete, true);
     assert.equal(done.last_item_at, "2026-12-22T10:00:04.000Z");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("working_item_at takes the log time only from the harness sessions that work now", async () => {
+  const root = tmpStore();
+  try {
+    const at = new Date().toISOString();
+    const transcript = (sid: string) => {
+      const f = path.join(root, "proj", `${sid}.jsonl`);
+      fs.mkdirSync(path.dirname(f), { recursive: true });
+      fs.writeFileSync(f, JSON.stringify({ type: "user", timestamp: "2026-12-22T10:00:05.000Z", message: { role: "user", content: "x" } }) + "\n");
+      return f;
+    };
+    const record = (sid: string) => {
+      fs.mkdirSync(path.join(root, ".state", "harness-sessions"), { recursive: true });
+      fs.writeFileSync(path.join(root, ".state", "harness-sessions", `${sid}.json`), JSON.stringify({
+        version: 1, session_id: sid, agent: "claude", mode: "dispatched", goal: null, state: "waiting", cwd: root,
+        started_at: at, last_activity: at, turns: 1, transcript_path: transcript(sid),
+      }));
+    };
+    const c = new Center(root);
+    const chatNow = async () => {
+      const chats = c.chats(await c.sessions([], []));
+      return chats.find((x) => x.id === chat.chat_id)!;
+    };
+    const chat = createChat(root, "p", "Two agents");
+    // A finished Claude turn with a log time.
+    createDispatch(root, { ...metaFor(ID_A), chat_id: chat.chat_id, agent: "claude", session_id: "sess-old", created_at: at });
+    appendItems(root, ID_A, [{ type: "user", text: "a", at }, { type: "turn_end", at, ok: true, exit_code: 0, tokens: null }]);
+    record("sess-old");
+    // A Codex turn that runs: it has no log time.
+    createDispatch(root, { ...metaFor(ID_B), chat_id: chat.chat_id, agent: "codex", session_id: "sess-codex", created_at: at });
+    assert.ok(takeLock(root, ID_B, process.pid));
+    let got = await chatNow();
+    assert.equal(got.state, "working");
+    assert.equal(got.last_item_at, "2026-12-22T10:00:05.000Z");
+    assert.deepEqual(got.working_item_at, {});
+    releaseLock(root, ID_B);
+    // A Claude turn that no record names yet.
+    createDispatch(root, { ...metaFor(ID_C), chat_id: chat.chat_id, agent: "claude", session_id: "sess-new", created_at: at });
+    assert.ok(takeLock(root, ID_C, process.pid));
+    got = await chatNow();
+    assert.equal(got.state, "working");
+    assert.deepEqual(got.working_item_at, {});
+    // Its record arrives: the time is that session's, under its dispatch.
+    record("sess-new");
+    assert.deepEqual((await chatNow()).working_item_at, { [ID_C]: "2026-12-22T10:00:05.000Z" });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("working_item_at is never earlier than the start of the current turn", async () => {
+  const root = tmpStore();
+  try {
+    const now = Date.now();
+    const iso = (ms: number) => new Date(ms).toISOString();
+    const quiet = iso(now - 15 * 60_000);
+    const start = iso(now);
+    const record = (sid: string, over: Record<string, unknown>) => {
+      const f = path.join(root, "proj", `${sid}.jsonl`);
+      fs.mkdirSync(path.dirname(f), { recursive: true });
+      fs.writeFileSync(f, JSON.stringify({ type: "user", timestamp: quiet, message: { role: "user", content: "x" } }) + "\n");
+      fs.mkdirSync(path.join(root, ".state", "harness-sessions"), { recursive: true });
+      fs.writeFileSync(path.join(root, ".state", "harness-sessions", `${sid}.json`), JSON.stringify({
+        version: 1, session_id: sid, agent: "claude", goal: null, cwd: root, started_at: quiet, last_activity: start,
+        turns: 1, transcript_path: f, ...over,
+      }));
+    };
+    const c = new Center(root);
+    const timesOf = async (id: string) => c.chats(await c.sessions([], [])).find((x) => x.id === id)!.working_item_at;
+    // A turn of the page: its record still has the last turn; the dispatch has the new user item.
+    const page = createChat(root, "p", "Page");
+    createDispatch(root, { ...metaFor(ID_A), chat_id: page.chat_id, agent: "claude", session_id: "sess-page", created_at: quiet });
+    record("sess-page", { mode: "dispatched", state: "waiting", turn_started: quiet });
+    appendItems(root, ID_A, [{ type: "user", text: "a", at: quiet }, { type: "turn_end", at: quiet, ok: true, exit_code: 0, tokens: null },
+      { type: "user", text: "b", at: start }]);
+    assert.ok(takeLock(root, ID_A, process.pid));
+    assert.deepEqual(await timesOf(page.chat_id), { [ID_A]: start });
+    // A turn typed in a terminal: the record has turn_started.
+    const term = createChat(root, "p", "Terminal");
+    createDispatch(root, { ...metaFor(ID_B), chat_id: term.chat_id, agent: "claude", session_id: "sess-term", created_at: quiet });
+    record("sess-term", { mode: "interactive", state: "working", turn_started: start });
+    assert.deepEqual(await timesOf(term.chat_id), { [ID_B]: start });
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

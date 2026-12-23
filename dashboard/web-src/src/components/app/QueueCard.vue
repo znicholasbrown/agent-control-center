@@ -57,7 +57,11 @@ const project = computed(() => {
 })
 const goal = computed(() => props.session.goals[0] ?? null)
 // The store's clock ticks every 30 s, so the alert comes on without a new snapshot.
-const stuck = computed(() => stuckMinutes(props.session, now.value))
+// By dispatch id: only a session that works now and is stuck.
+const stuck = computed(() => Object.fromEntries(Object.entries(props.session.working_item_at ?? {}).flatMap(([id, at]) => {
+  const minutes = stuckMinutes({ state: props.session.state, last_item_at: at }, now.value)
+  return minutes === null ? [] : [[id, minutes]]
+})))
 const goalTitle = computed(() => (goal.value ? goalById.value.get(goal.value)?.title || goal.value.split("/").slice(1).join("/") : null))
 
 const logs = computed(() => (log.value?.sessions ?? []).map((x) => {
@@ -136,7 +140,6 @@ defineExpose({ focusReply: () => root.value?.querySelector("textarea")?.focus() 
         <p v-if="loadError && !log" class="text-sm text-destructive" role="alert">Could not load this session: {{ loadError }}</p>
         <p v-else-if="!log" class="text-sm text-muted-foreground">Loading…</p>
         <ChatThread v-else fold-earlier :chat-id="session.id" :project="log.chat.project ?? ''" :sessions="logs" :events="log.chat.events" show="all"
-          
           :running-ids="runningIds" :stuck-minutes="stuck" @changed="reload" @error="(m) => (error = m)" @open-file="onOpenFile" />
         <div v-if="sending !== null" class="flex items-end justify-end gap-2">
           <IconTip :icon="LoaderCircle" label="Sending" icon-class="size-4 animate-spin" class="text-muted-foreground" />

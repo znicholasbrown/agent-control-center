@@ -39,8 +39,8 @@ const props = defineProps<{
   runningIds: string[]
   /** Fold each turn before the newest one to one line (the Queue card). */
   foldEarlier?: boolean
-  /** Minutes with no new log item while the session works (lib/queue.ts stuckMinutes): the working line turns red. */
-  stuckMinutes?: number | null
+  /** By dispatch id, the minutes with no new log item of a stuck session (lib/queue.ts stuckMinutes): its working line turns red. */
+  stuckMinutes?: Record<string, number>
 }>()
 const emit = defineEmits<{ changed: []; error: [message: string]; "open-file": [path: string] }>()
 const clock = useSecondClock()
@@ -141,6 +141,7 @@ const running = computed(() => props.sessions
     id: x.meta.dispatch_id,
     harness: x.meta.agent,
     since: [...x.items].reverse().find((i) => i.type === "user")?.at ?? null,
+    stuck: props.stuckMinutes?.[x.meta.dispatch_id] ?? null,
   })))
 </script>
 
@@ -246,16 +247,16 @@ const running = computed(() => props.sessions
     <!-- A working line for each session that runs a turn. -->
     <!-- Stuck (no new log item for 10 min or more): the line turns red with the alert icon. -->
     <div v-for="r in running" :key="r.id" class="flex items-center gap-3 rounded-lg border px-3.5 py-2.5 text-sm"
-      :class="stuckMinutes != null ? 'border-destructive/40' : 'border-state-active-foreground/30'">
-      <IconTip v-if="stuckMinutes != null" :icon="CircleAlert" :label="`No update for ${stuckMinutes} min`" icon-class="size-4" class="text-destructive" />
+      :class="r.stuck != null ? 'border-destructive/40' : 'border-state-active-foreground/30'">
+      <IconTip v-if="r.stuck != null" :icon="CircleAlert" :label="`No update for ${r.stuck} min`" icon-class="size-4" class="text-destructive" />
       <WorkingRing v-else class="size-4" />
       <!-- The live region holds only the labels: the timer changes every second. -->
       <span aria-live="polite" class="flex items-center gap-3">
         <span class="sr-only">{{ agentLabel(r.harness) }}: Working</span>
-        <span class="font-medium" :class="stuckMinutes != null ? 'text-destructive' : 'text-state-active-foreground'" aria-hidden="true">Working</span>
+        <span class="font-medium" :class="r.stuck != null ? 'text-destructive' : 'text-state-active-foreground'" aria-hidden="true">Working</span>
       </span>
       <HarnessMark :agent="r.harness" icon-class="size-3.5" />
-      <span v-if="r.since" class="tabular-nums" :class="stuckMinutes != null ? 'text-destructive' : 'text-muted-foreground'" aria-hidden="true">{{ elapsed(r.since, clock) }}</span>
+      <span v-if="r.since" class="tabular-nums" :class="r.stuck != null ? 'text-destructive' : 'text-muted-foreground'" aria-hidden="true">{{ elapsed(r.since, clock) }}</span>
     </div>
   </div>
 </template>

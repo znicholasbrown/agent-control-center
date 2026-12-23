@@ -1152,6 +1152,8 @@ export class Center {
    * snoozed_until: see queue-state.ts. origin: "app" when a dispatch of this center ran the chat.
    * worktrees: the worktrees its sessions wrote to, newest write first.
    * last_item_at: the newest log item of its sessions.
+   * working_item_at: by dispatch id, the newest log item of each session that works now, or the start of
+   * its turn when that is newer; no entry for one without a log time (Codex, or not indexed yet).
    * Stored chats are not cut off by age, as session rows are.
    */
   chats(sessions: Obj[] = []): Obj[] {
@@ -1172,10 +1174,18 @@ export class Center {
       return v.stale ? "lost" : dispatchState(v);
     };
     const URGENT = ["working", "lost", "needs-you", "waiting", "idle", "ended"];
-    const written = (rows: Obj[]) => {
+    const written = (rows: Obj[], views: DispatchView[]) => {
       const worktrees = writtenWorktrees(rows);
       const lasts = rows.map((r) => r.last_item_at).filter(Boolean).sort();
-      return { worktrees, last_item_at: lasts.length ? lasts[lasts.length - 1] : null };
+      // Only the sessions that work now, each under its dispatch: an older session's log time says nothing about them.
+      // Never before the turn's start: a session that was quiet for long is not stuck as its new turn begins.
+      const working_item_at = Object.fromEntries(rows.flatMap((r) => {
+        if (r.state !== "working" || !r.dispatch || !r.last_item_at) return [];
+        const view = views.find((v) => v.id === r.dispatch.id && v.running);
+        const times = [r.last_item_at, r.turn_started, view?.turn_at].filter((t) => parseTime(t) !== null);
+        return [[r.dispatch.id, times.sort((a, b) => parseTime(b)! - parseTime(a)!)[0]]];
+      }));
+      return { worktrees, last_item_at: lasts.length ? lasts[lasts.length - 1] : null, working_item_at };
     };
     const stored = listChats(this.root).map((m) => {
       const views = byChat.get(m.chat_id) ?? [];
@@ -1198,7 +1208,7 @@ export class Center {
         turns: views.reduce((n, v) => n + v.turns, 0), auto_title_turns: m.auto_title_turns ?? null,
         archived: archivedNow(parseTime(m.archived_at), hadTurn),
         snoozed_until: snoozedUntil(m, hadTurn, now()),
-        origin: views.length ? "app" : "terminal", resume, terminal, ...written(rows) };
+        origin: views.length ? "app" : "terminal", resume, terminal, ...written(rows, views) };
     });
     const known = new Set(stored.map((c) => c.id));
     const derived = [...rowsOf].filter(([id]) => !known.has(id)).map(([id, rows]) => {
@@ -1207,7 +1217,7 @@ export class Center {
         created_at: r.started_at ?? r.last_activity, last_at: r.last_activity ?? r.started_at, state: r.state,
         goals: r.goal && r.project === r.goal.split("/")[0] ? [r.goal] : [], agents: [r.agent],
         auto_title: null, title_source: "auto", turns: 0, auto_title_turns: null,
-        archived: false, snoozed_until: null, origin: "terminal", resume: r.resume, terminal: terminalOf(rows), ...written(rows) };
+        archived: false, snoozed_until: null, origin: "terminal", resume: r.resume, terminal: terminalOf(rows), ...written(rows, byChat.get(id) ?? []) };
     });
     return [...stored, ...derived].sort((a, b) => cmpStr(b.last_at ?? "", a.last_at ?? ""));
   }

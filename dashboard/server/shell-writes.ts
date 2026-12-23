@@ -22,6 +22,10 @@ const VALUE_FLAGS: Record<string, string[]> = {
 };
 const PREFIXES = new Set(["sudo", "env", "command", "nohup", "time", "xargs", "then", "do", "else", "{"]);
 
+// Stands in a word for a `$` that the shell expands, so the word's path is unknown.
+const EXPANDS = "\0";
+const startsExpansion = (command: string, i: number) => command[i] === "$" && /[A-Za-z0-9_{(@*#?!$-]/.test(command[i + 1] ?? "");
+
 // Returns null for input with an unterminated quote or `$(`. Heredoc bodies are
 // data, so they are dropped. A nested call reads one `$(...)` from `start`, and
 // `end` is the index after its closing parenthesis.
@@ -38,7 +42,7 @@ function tokenize(command: string, start = 0, nested = false): { tokens: Token[]
     const inner = tokenize(command, i + 2, true);
     if (!inner) return false;
     subs.push(inner.tokens);
-    word = (word ?? "") + command.slice(i, inner.end);
+    word = (word ?? "") + EXPANDS + command.slice(i + 1, inner.end);
     i = inner.end;
     return true;
   };
@@ -71,8 +75,10 @@ function tokenize(command: string, start = 0, nested = false): { tokens: Token[]
         }
         if (command[i] === "\\" && '"\\$`\n'.includes(command[i + 1] ?? " ")) {
           if (command[++i] === "\n") continue;
+          word += command[i];
+          continue;
         }
-        word += command[i];
+        word += startsExpansion(command, i) ? EXPANDS : command[i];
       }
       i++;
     } else if (c === "\\") {
@@ -92,7 +98,7 @@ function tokenize(command: string, start = 0, nested = false): { tokens: Token[]
     } else {
       const op = OPERATORS.find((o) => command.startsWith(o, i));
       if (!op) {
-        word = (word ?? "") + c;
+        word = (word ?? "") + (startsExpansion(command, i) ? EXPANDS : c);
         i++;
         continue;
       }
@@ -167,6 +173,7 @@ function gitTarget(args: string[], dir: string): string | null {
     if (args[i] === "-C") repo = resolveIn(repo, args[++i] ?? ".");
     else if (["-c", "--git-dir", "--work-tree", "--namespace"].includes(args[i])) i++;
   }
+  if (args[i] === "stash" && ["list", "show"].includes(args[i + 1])) return null;
   return GIT_WRITES.has(args[i]) ? repo : null;
 }
 
@@ -226,5 +233,5 @@ export function shellWriteTargets(command: string, cwd: string): string[] {
   if (!parsed) return [];
   const targets = new Set<string>();
   collect(parsed.tokens, cwd, targets);
-  return [...targets];
+  return [...targets].filter((t) => !t.includes(EXPANDS));
 }
