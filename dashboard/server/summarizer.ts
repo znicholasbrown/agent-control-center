@@ -156,6 +156,8 @@ export class Summarizer {
   root: string;
   last: (Obj & { at: string }) | null = null;   // the latest run, for the Settings page
   private queue = new Set<string>();
+  private later = new Map<string, () => Promise<void>>(); // goal and project summaries
+  private current: string | null = null;
   private running = false;
   private onDone: () => void;
 
@@ -179,17 +181,33 @@ export class Summarizer {
     void this.drain();
   }
 
+  /** Queue a job that runs when no session waits for its summary. A job that runs now is not queued again. */
+  queueLater(key: string, job: () => Promise<void>): void {
+    if (key === this.current) return;
+    this.later.set(key, job);
+    void this.drain();
+  }
+
   private async drain(): Promise<void> {
     if (this.running) return;
     this.running = true;
     try {
-      while (this.queue.size) {
-        const id = this.queue.values().next().value as string;
-        this.queue.delete(id);
-        await this.summarize(id);
+      while (this.queue.size || this.later.size) {
+        if (this.queue.size) {
+          const id = this.queue.values().next().value as string;
+          this.queue.delete(id);
+          await this.summarize(id);
+        } else {
+          const [key, job] = this.later.entries().next().value as [string, () => Promise<void>];
+          this.later.delete(key);
+          this.current = key;
+          await job();
+          this.current = null;
+        }
         this.onDone();
       }
     } finally {
+      this.current = null;
       this.running = false;
     }
   }

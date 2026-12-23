@@ -36,6 +36,8 @@ export interface Goal {
   last_activity: string | null
   sessions: string[]
   goal_rel?: string
+  /** At most two sentences from the summarizer; null before the first run. */
+  summary: { text: string; at: string } | null
 }
 
 export interface PullRequest {
@@ -274,6 +276,8 @@ export interface Project {
   flags: Reason[]
   size_kb: number | null
   goals: Record<Bucket, number>
+  /** At most two sentences from the summarizer; null before the first run. */
+  summary: { text: string; at: string } | null
 }
 
 export interface Snapshot {

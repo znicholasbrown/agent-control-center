@@ -18,6 +18,8 @@ trap cleanup EXIT
 
 "$ROOT/dashboard/ensure-deps.sh" || exit 1   # the page's node modules
 mkdir -p "$C/bin/adapters" "$C/projects/demo/goals" "$C/projects/demo/code" "$C/dashboard"
+. "$ROOT/tests/no-summarizer.sh"
+no_summarizer "$C"
 cp -R "$ROOT/dashboard/server" "$C/dashboard/"
 ln -s "$ROOT/dashboard/web-src" "$C/dashboard/web-src"
 cp "$ROOT/bin/status" "$ROOT/bin/acc" "$C/bin/"

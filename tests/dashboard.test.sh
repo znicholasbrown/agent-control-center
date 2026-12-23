@@ -11,6 +11,8 @@ trap '"$D" stop >/dev/null 2>&1; rm -rf "$TMP"' EXIT
 
 "$ROOT/dashboard/ensure-deps.sh" || exit 1   # the page's node modules
 mkdir -p "$C/bin" "$C/projects" "$C/dashboard"
+. "$ROOT/tests/no-summarizer.sh"
+no_summarizer "$C"
 cp -R "$ROOT/dashboard/server" "$ROOT/dashboard/ensure-deps.sh" "$C/dashboard/"
 ln -s "$ROOT/dashboard/web-src" "$C/dashboard/web-src"
 cp "$ROOT/bin/dashboard" "$D"
@@ -46,6 +48,7 @@ kill "$other"; wait "$other" 2>/dev/null
 # without --port: the first free port from 7480, so two checkouts run at once
 C3="$TMP/center3"
 mkdir -p "$C3/bin" "$C3/projects" "$C3/dashboard"
+no_summarizer "$C3"
 cp -R "$C/dashboard/server" "$C/dashboard/ensure-deps.sh" "$C3/dashboard/"
 ln -s "$ROOT/dashboard/web-src" "$C3/dashboard/web-src"
 cp "$D" "$C3/bin/dashboard"
@@ -373,6 +376,7 @@ kill "$srv"; wait "$srv" 2>/dev/null
 # turn: the server strips ACC_AGENT, ACC_CHAT, and ACC_GOAL from the real acc.
 C2="$TMP/center2"
 mkdir -p "$C2/bin" "$C2/dashboard" "$C2/projects/p/goals"
+no_summarizer "$C2"
 cp -R "$ROOT/dashboard/server" "$C2/dashboard/"
 ln -s "$ROOT/dashboard/web-src" "$C2/dashboard/web-src"
 cp "$ROOT/bin/acc" "$C2/bin/acc"
@@ -394,6 +398,7 @@ kill "$srv"; wait "$srv" 2>/dev/null
 # does not read text from stdin; it must not run. Here it writes a marker.
 C5="$TMP/center5"
 mkdir -p "$C5/bin" "$C5/projects/p/goals"
+no_summarizer "$C5"
 printf '#!/usr/bin/env bash\ntouch "$(dirname "$0")/../ran-center-acc"\n' >"$C5/bin/acc"; chmod +x "$C5/bin/acc"
 echo "name=sandbox5" >"$C5/.control-center"
 printf -- '---\nslug: p\n---\n' >"$C5/projects/p/PROJECT.md"

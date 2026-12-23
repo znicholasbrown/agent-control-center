@@ -2640,3 +2640,214 @@ test("unansweredCount counts unresolved threads that end with someone else's com
   assert.equal(unansweredCount([thread(false)], "me"), 0);
   assert.equal(unansweredCount([], "me"), 0);
 });
+
+// ---- goal and project summaries ----
+
+test("parseGroupSummary keeps the first two sentences, at most 300 characters", async () => {
+  const { parseGroupSummary } = await import("../dashboard/server/group-summaries.ts");
+  assert.equal(parseGroupSummary("  The page lists goals.\nTests pass in scan.ts! Review is next. "), "The page lists goals. Tests pass in scan.ts!");
+  assert.equal(parseGroupSummary("x".repeat(400))!.length, 300);
+  assert.equal(parseGroupSummary(" \n "), null);
+});
+
+test("needsSummary runs for a changed goal text or newer session activity", async () => {
+  const { needsSummary } = await import("../dashboard/server/group-summaries.ts");
+  const stored = { activity_at: 100, body_hash: "a", ran_at: 1000 };
+  const due = (activityAt: number | null, hash: string) => needsSummary(stored, { activityAt, hash }, 0, 5000);
+  assert.equal(needsSummary(null, { activityAt: null, hash: "a" }, 900, 5000), true);
+  assert.equal(due(100, "a"), false, "nothing changed, whatever the file time is");
+  assert.equal(due(null, "a"), false);
+  assert.equal(due(99, "a"), false);
+  assert.equal(due(101, "a"), true);
+  assert.equal(due(100, "b"), true);
+});
+
+test("needsSummary waits out the minimum interval between runs", async () => {
+  const { needsSummary, GOAL_INTERVAL, PROJECT_INTERVAL } = await import("../dashboard/server/group-summaries.ts");
+  assert.deepEqual([GOAL_INTERVAL, PROJECT_INTERVAL], [15 * 60, 30 * 60]);
+  const stored = { activity_at: 100, body_hash: "a", ran_at: 1000 };
+  const changed = { activityAt: 200, hash: "b" };
+  assert.equal(needsSummary(stored, changed, GOAL_INTERVAL, 1000 + GOAL_INTERVAL - 1), false);
+  assert.equal(needsSummary(stored, changed, GOAL_INTERVAL, 1000 + GOAL_INTERVAL), true);
+});
+
+test("isActive: only an active status gets a new summary", async () => {
+  const { isActive } = await import("../dashboard/server/group-summaries.ts");
+  assert.deepEqual(["active", "paused", "done", "abandoned", "none"].map((status) => isActive({ status })), [true, false, false, false, false]);
+});
+
+/** A center with one project and one goal, and the stored summaries of both when asked. */
+function summaryCenter(root: string, stored: boolean) {
+  const w = (rel: string, text: string) => {
+    fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+    fs.writeFileSync(path.join(root, rel), text);
+  };
+  w("projects/p/PROJECT.md", "---\nslug: p\n---\n## Goal\nShip the page.\n");
+  w("projects/p/goals/t.md", "---\nstatus: active\n---\n# Goal view\nAdd the view.\n");
+  if (!stored) return;
+  w(".state/goal-summaries/p__t.json", JSON.stringify({ text: "Goal line.", at: "2026-12-20T10:00:00Z", activity_at: 1 }));
+  w(".state/project-summaries/p.json", JSON.stringify({ text: "Project line.", at: "2026-12-20T11:00:00Z", activity_at: 1 }));
+}
+
+const assembleBare = (root: string) =>
+  new Center(root).assemble({ projects: [], repos: [], worktrees: [], errors: [], at: "2026-12-20T12:00:00Z", seconds: 0 });
+
+test("the snapshot carries the stored goal and project summaries", async () => {
+  const tmp = path.join(ROOT, ".tmp");
+  fs.mkdirSync(tmp, { recursive: true });
+  const root = fs.mkdtempSync(path.join(tmp, "summaries-"));
+  try {
+    summaryCenter(root, false);
+    let snap = await assembleBare(root);
+    assert.deepEqual([snap.goals[0].summary, snap.projects[0].summary], [null, null]);
+    summaryCenter(root, true);
+    snap = await assembleBare(root);
+    assert.deepEqual(snap.goals[0].summary, { text: "Goal line.", at: "2026-12-20T10:00:00Z" });
+    assert.deepEqual(snap.projects[0].summary, { text: "Project line.", at: "2026-12-20T11:00:00Z" });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("group summaries run the command once per change, goals before their project", async () => {
+  const { considerGroups } = await import("../dashboard/server/group-summaries.ts");
+  const { Summarizer, setSummarizer } = await import("../dashboard/server/summarizer.ts");
+  const tmp = path.join(ROOT, ".tmp");
+  fs.mkdirSync(tmp, { recursive: true });
+  const root = fs.mkdtempSync(path.join(tmp, "summaries-"));
+  try {
+    summaryCenter(root, false);
+    const snap = await assembleBare(root);
+    let done = 0;
+    const s = new Summarizer(root, () => { done++; });
+    const idle = async (n: number) => {
+      const deadline = Date.now() + 10000;
+      while (done < n) {
+        if (Date.now() > deadline) assert.fail(`only ${done} of ${n} runs finished`);
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    };
+    const stored = (rel: string) => path.join(root, ".state", rel);
+
+    setSummarizer(root, { enabled: false, command: "echo Never." });
+    considerGroups(s, snap);
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(done, 0);
+    assert.equal(fs.existsSync(stored("goal-summaries")), false);
+
+    // The reply names what the command read.
+    setSummarizer(root, { enabled: true, command: `in="$(cat)"; case "$in" in *"Goal summary: Saw the goal."*) echo 'Saw the project.' ;; *"Add the view."*) echo 'Saw the goal.' ;; *) exit 1 ;; esac` });
+    considerGroups(s, snap);
+    considerGroups(s, snap); // the same job is running: not queued again
+    await idle(1);
+    considerGroups(s, snap);
+    await idle(2);
+    considerGroups(s, snap);
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(done, 2);
+    assert.equal(JSON.parse(fs.readFileSync(stored("goal-summaries/p__t.json"), "utf8")).text, "Saw the goal.");
+    assert.equal(JSON.parse(fs.readFileSync(stored("project-summaries/p.json"), "utf8")).text, "Saw the project.");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a new goal summary makes its project due, also when the project already read the old one", async () => {
+  const { considerGroups } = await import("../dashboard/server/group-summaries.ts");
+  const { Summarizer, setSummarizer } = await import("../dashboard/server/summarizer.ts");
+  const tmp = path.join(ROOT, ".tmp");
+  fs.mkdirSync(tmp, { recursive: true });
+  const root = fs.mkdtempSync(path.join(tmp, "summaries-"));
+  try {
+    summaryCenter(root, false);
+    const snap = await assembleBare(root);
+    const goalStore = path.join(root, ".state", "goal-summaries", "p__t.json");
+    const projectStore = path.join(root, ".state", "project-summaries", "p.json");
+    const read = (f: string) => JSON.parse(fs.readFileSync(f, "utf8"));
+    const write = (f: string, v: object) => {
+      fs.mkdirSync(path.dirname(f), { recursive: true });
+      fs.writeFileSync(f, JSON.stringify(v));
+    };
+    let done = 0;
+    const s = new Summarizer(root, () => { done++; });
+    const run = async () => {
+      const want = done + 1;
+      considerGroups(s, snap);
+      const deadline = Date.now() + 10000;
+      while (done < want) {
+        if (Date.now() > deadline) assert.fail("no run finished");
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    };
+    setSummarizer(root, { command: "echo Line." });
+    // The goal changed but ran just now, so the project does not wait for it.
+    const goal = { text: "Old.", at: "2026-12-20T10:00:00Z", activity_at: 0, body_hash: "old", ran_at: Date.now() / 1000 };
+    write(goalStore, goal);
+    await run();
+    assert.equal(done, 1);
+    const first = read(projectStore);
+    // The goal's next run ends; the project's interval is over.
+    write(goalStore, { ...goal, text: "New.", at: "2026-12-20T10:15:00Z" });
+    write(projectStore, { ...first, ran_at: 0 });
+    await run(); // the goal is still inside its interval, so this run is the project's
+    assert.notEqual(read(projectStore).body_hash, first.body_hash);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("session summaries run before group jobs, and the contexts hold what they should", async () => {
+  const { considerGroups } = await import("../dashboard/server/group-summaries.ts");
+  const { Summarizer, setSummarizer, contextFile, summaryFile } = await import("../dashboard/server/summarizer.ts");
+  const tmp = path.join(ROOT, ".tmp");
+  fs.mkdirSync(tmp, { recursive: true });
+  const root = fs.mkdtempSync(path.join(tmp, "summaries-"));
+  try {
+    summaryCenter(root, false);
+    const w = (file: string, text: string) => {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, text);
+    };
+    const goals = path.join(root, "projects", "p", "goals");
+    w(path.join(goals, "t.md"), `---\nstatus: active\n---\n${"b".repeat(4000)}CUT\n`);
+    w(path.join(goals, "old.md"), "---\nstatus: done\n---\n# Old goal\n");
+    w(path.join(root, ".state", "goal-summaries", "p__old.json"), JSON.stringify({ text: "Finished line.", at: "2026-12-20T10:00:00Z" }));
+    for (const [id, doing] of [["older", "Old work"], ["newer", "New work"]]) w(summaryFile(root, id), JSON.stringify({ doing, source: 0 }));
+    w(contextFile(root, "wait"), "User: hi");
+    const snap = await assembleBare(root);
+    snap.sessions = [{ id: "c", goals: ["p/t"], last_at: "2026-12-20T12:00:00Z" }];
+    snap.harness_sessions = [
+      { id: "older", chat_id: "c", last_activity: "2026-12-20T10:00:00Z" },
+      { id: "newer", chat_id: "c", last_activity: "2026-12-20T11:00:00Z" },
+    ];
+    const log = path.join(root, "stdin.log");
+    setSummarizer(root, { command: `cat >>'${log}'; echo '====' >>'${log}'; echo 'Doing: A.'` });
+    let done = 0;
+    const s = new Summarizer(root, () => { done++; });
+    let release = () => {};
+    s.queueLater("first", () => new Promise<void>((r) => { release = r; }));
+    considerGroups(s, snap);
+    s.consider([{ id: "wait", state: "waiting" }]);
+    release();
+    const deadline = Date.now() + 10000;
+    while (done < 3) {
+      if (Date.now() > deadline) assert.fail(`only ${done} of 3 runs finished`);
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    const [session, goal] = fs.readFileSync(log, "utf8").split("====\n");
+    assert.match(session, /User: hi/);
+    assert.match(goal, /- Doing: New work\./);
+    assert.doesNotMatch(goal, /Old work|CUT|status: active/);
+    // The project waited for its goal; now it runs, without the finished goal.
+    considerGroups(s, snap);
+    while (done < 4) {
+      if (Date.now() > deadline) assert.fail("the project did not run");
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    const project = fs.readFileSync(log, "utf8").split("====\n")[2];
+    assert.match(project, /Goal summary: Doing: A\./);
+    assert.doesNotMatch(project, /Finished line/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

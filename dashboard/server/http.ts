@@ -26,6 +26,7 @@ import { readSubagent } from "./transcript-index.ts";
 import * as summarizer from "./summarizer.ts";
 import { readSettings, setSnoozeRule, snoozeRule } from "./settings.ts";
 import { ChatTitler } from "./chat-title.ts";
+import { considerGroups } from "./group-summaries.ts";
 import * as newProject from "./new-project.ts";
 import * as newGoal from "./new-goal.ts";
 import { SNOOZE_MAX_DAYS, snoozeTime } from "./queue-state.ts";
@@ -214,6 +215,7 @@ export class State {
     snap.actions = this.log.slice(0, 20);
     this.assembled = { at: now(), snap };
     this.summarizer.consider((snap.harness_sessions ?? []).filter((s: Obj) => !s.archived));
+    considerGroups(this.summarizer, snap);
     this.titler.consider(snap.sessions ?? []);
     return snap;
   }

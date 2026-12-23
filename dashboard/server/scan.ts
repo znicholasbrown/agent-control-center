@@ -15,6 +15,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Obj } from "./util.ts";
 import { readSummary } from "./summarizer.ts";
+import { goalSummary, projectSummary } from "./group-summaries.ts";
 import { readSessionRecord } from "./session-record.ts";
 import { indexFile, readIndex, refreshIndex } from "./transcript-index.ts";
 import { type WorktreeRef, worktreeLookup } from "./worktree-of.ts";
@@ -1287,6 +1288,7 @@ export class Center {
           session_worktrees: writtenWorktrees(sessions.filter((s) => goalChats.get(tid)?.has(s.chat_id)))
             .filter((id) => !ids.has(id)),
           goal_path: f, goal_rel: `projects/${pr.slug}/goals/${path.basename(f)}`,
+          summary: goalSummary(this.root, pr.slug, stem(f)),
         };
         [t.bucket, t.reasons] = this.classify(t, pr, wts, missing, ss);
         out.push(t);
@@ -1303,7 +1305,7 @@ export class Center {
         kind: "orphan-worktree", title: `${w.repo}/${w.name}`,
         status: "none", status_raw: "", bucket: "dangling", reasons,
         repo: w.repo, branch: get(w, "branch"), worktree_ids: [w.id], session_worktrees: [],
-        last_activity: get(w, "last_activity"), sessions: [],
+        last_activity: get(w, "last_activity"), sessions: [], summary: null,
       });
     }
     const order: Record<string, number> = { dangling: 0, inflight: 1, paused: 2, archived: 3 };
@@ -1405,6 +1407,7 @@ export class Center {
         ...rest, clones, flags: pflags,
         size_kb: sizes.length && !sizes.includes(null) ? sizes.reduce((a, b) => a + b, 0) : null,
         goals: goalCounts,
+        summary: projectSummary(this.root, pr.slug),
       });
     }
     return out;
