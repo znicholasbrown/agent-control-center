@@ -82,7 +82,7 @@ latest goal files. That is how work continues across days and machines.
 
 | Event | Sync |
 |---|---|
-| ▶️ A session starts: new, resumed, after `/clear`, or after the context is compacted | Pull the latest goal files and notes |
+| ▶️ A session starts: new, resumed, after `/clear`, or after the context is compacted | Pull the latest goal files and notes. Then push sync commits that an earlier session could not push |
 | ⏹️ A session ends: exit, `/clear`, `/resume`, or logout | Push goal files and notes |
 | 📋 `/start-project` or `/finish-project` runs | Push goal files and notes |
 
