@@ -11,7 +11,7 @@ export const STAGES: Stage[] = ["comments", "local", "pushed", "open", "closed",
 /**
  * Each stage's shape (spec 7), shared by the session card's small shapes
  * (WorktreeShapes) and the goal graph's nodes (StageNode), so both read as one
- * system. Size and the draft variant are the component's.
+ * system. Size is the component's; use shapeOf for the draft variant.
  */
 export const STAGE_SHAPE: Record<Stage, string> = {
   comments: "bg-track-pr outline-2 outline-offset-1 outline-state-cleanup",
@@ -20,6 +20,11 @@ export const STAGE_SHAPE: Record<Stage, string> = {
   open: "bg-track-pr",
   closed: "border-2 border-dashed border-state-cleanup",
   merged: "bg-track-merged",
+}
+
+/** An open draft PR is an outlined disc (spec 7); every other stage uses STAGE_SHAPE. */
+export function shapeOf(stage: Stage, draft: boolean): string {
+  return stage === "open" && draft ? "border-2 border-track-pr bg-track-pr bg-clip-content p-[2px]" : STAGE_SHAPE[stage]
 }
 
 /** Uncommitted changes or commits not pushed (lib/format.ts hasLocalWork, without the missing folder). */

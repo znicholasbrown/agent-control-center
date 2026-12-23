@@ -4,14 +4,12 @@
 // draft PR, and with `stacked` a second shape behind it for a folded stack.
 // Decoration only: the row or count around it names the stage.
 import { computed } from "vue"
-import { STAGE_SHAPE, type Stage } from "@/lib/worktree-stage"
+import { shapeOf, type Stage } from "@/lib/worktree-stage"
 
 const props = defineProps<{ stage: Stage; draft?: boolean; stacked?: boolean }>()
 
 /** Hollow shapes get the page color inside, so the shape behind a stacked node does not show through. */
-const shape = computed(() => (props.stage === "open" && props.draft
-  ? "border-2 border-track-pr bg-track-pr bg-clip-content p-[2px]"
-  : STAGE_SHAPE[props.stage]))
+const shape = computed(() => shapeOf(props.stage, !!props.draft))
 const hollow = computed(() => !(props.stage === "open" && props.draft) && ["local", "pushed", "closed"].includes(props.stage))
 </script>
 

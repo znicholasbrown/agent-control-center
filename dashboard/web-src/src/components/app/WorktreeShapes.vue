@@ -10,7 +10,7 @@ import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/h
 import IconTip from "./IconTip.vue"
 import { plural, stageWords } from "@/lib/format"
 import { repoOf, worktreeById } from "@/lib/store"
-import { orderWorktrees, STAGE_SHAPE, stageOf } from "@/lib/worktree-stage"
+import { orderWorktrees, shapeOf, stageOf } from "@/lib/worktree-stage"
 import type { Worktree } from "@/lib/types"
 
 // HoverCard renders no element of its own, so classes go on the trigger.
@@ -20,7 +20,7 @@ const props = defineProps<{ ids: string[]; max: number }>()
 
 const rows = computed(() => orderWorktrees(
   props.ids.map((id) => worktreeById.value.get(id)).filter((w): w is Worktree => !!w)
-    .map((w) => ({ w, stage: stageOf(w, w.pr ?? null), unanswered: w.pr?.state === "OPEN" ? w.pr.unanswered ?? 0 : 0 })),
+    .map((w) => ({ w, stage: stageOf(w, w.pr ?? null), draft: w.pr?.state === "OPEN" && !w.pr.stale && !!w.pr.isDraft, unanswered: w.pr?.state === "OPEN" ? w.pr.unanswered ?? 0 : 0 })),
   (r) => r.stage,
 ).map((r) => ({ ...r, words: stageWords(r.w, repoOf(r.w)), pr: r.w.pr && !r.w.pr.stale ? r.w.pr.number : null })))
 const shown = computed(() => rows.value.slice(0, props.max))
@@ -37,7 +37,7 @@ const label = computed(() => rows.value
     <HoverCardTrigger as-child>
       <span v-bind="$attrs" tabindex="0" role="img" :aria-label="label + (unanswered ? `; ${totalLabel(unanswered)}` : '')"
         class="inline-flex shrink-0 items-center gap-1.5 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">
-        <span v-for="r in shown" :key="r.w.id" class="size-2.5 shrink-0 rounded-full" :class="STAGE_SHAPE[r.stage]" aria-hidden="true" />
+        <span v-for="r in shown" :key="r.w.id" class="size-2.5 shrink-0 rounded-full" :class="shapeOf(r.stage, r.draft)" aria-hidden="true" />
         <span v-if="more > 0" class="text-xs text-muted-foreground tabular-nums" aria-hidden="true">+{{ more }}</span>
         <IconTip v-if="unanswered > 0" :icon="MessageSquare" :label="totalLabel(unanswered)" :focusable="false"
           class="ml-0.5 gap-0.5 text-xs font-medium text-state-cleanup-foreground tabular-nums">{{ unanswered }}</IconTip>
@@ -46,7 +46,7 @@ const label = computed(() => rows.value
     <HoverCardContent class="w-auto max-w-md p-2" side="bottom" align="end">
       <ul class="flex flex-col gap-0.5 text-xs">
         <li v-for="r in rows" :key="r.w.id" class="flex min-w-0 items-center gap-2 rounded-sm px-1.5 py-1">
-          <span class="size-2.5 shrink-0 rounded-full" :class="STAGE_SHAPE[r.stage]" aria-hidden="true" />
+          <span class="size-2.5 shrink-0 rounded-full" :class="shapeOf(r.stage, r.draft)" aria-hidden="true" />
           <span class="shrink-0 font-semibold">{{ r.w.repo }}</span>
           <span class="min-w-0 truncate font-mono">{{ r.w.branch ?? r.w.name }}</span>
           <span class="ml-auto shrink-0 pl-3 text-muted-foreground">{{ r.words }}</span>

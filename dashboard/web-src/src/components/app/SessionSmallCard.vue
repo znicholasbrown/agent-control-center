@@ -50,7 +50,7 @@ const last = computed(() => (now.value ? ago(props.session.last_at) : ""))
     <p v-if="summary" class="mt-1.5 line-clamp-3 text-[13px] leading-[18px] text-muted-foreground [overflow-wrap:anywhere]">{{ summary }}</p>
     <div class="mt-auto flex h-4 items-center gap-2">
       <WorktreeShapes class="relative" :ids="session.worktrees ?? []" :max="8" />
-      <IconTip v-if="stuck !== null" :icon="CircleAlert" :label="`No update for ${stuck} min`"
+      <IconTip v-if="stuck !== null" :icon="CircleAlert" :label="`No update for ${stuck} min`" :name="`${last}, No update for ${stuck} min`"
         class="relative ml-auto shrink-0 text-xs font-medium text-destructive tabular-nums">{{ last }}</IconTip>
       <span v-else class="ml-auto shrink-0 text-xs text-muted-foreground tabular-nums">{{ last }}</span>
     </div>

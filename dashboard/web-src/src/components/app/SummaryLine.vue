@@ -11,6 +11,6 @@ const updated = computed(() => (now.value && props.summary ? `Updated ${ago(prop
 
 <template>
   <p v-if="summary" class="max-w-3xl text-sm break-words">
-    {{ summary.text }} <span class="text-muted-foreground">{{ updated }}</span>
+    {{ summary.text }} <span class="whitespace-nowrap text-muted-foreground">{{ updated }}</span>
   </p>
 </template>
