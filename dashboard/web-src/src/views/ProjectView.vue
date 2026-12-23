@@ -2,7 +2,7 @@
 // One project. Active goals come first, on the left; the project card (goal,
 // counts, code locations) is on the right, and moves below the goals on a
 // narrow page. Under the active goals: what needs attention. The sidebar
-// links to this project's own Goals, Worktrees, and Sessions pages.
+// links to this project's own Goals and Worktrees pages.
 import { computed } from "vue"
 import { ArrowRight } from "@lucide/vue"
 import AttentionView from "./AttentionView.vue"

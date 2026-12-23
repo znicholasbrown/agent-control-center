@@ -25,7 +25,7 @@ const goalWts = computed(() => worktrees.value.filter((w) => !w.is_main))
 function run(fn: () => void) { paletteOpen.value = false; fn() }
 const setMode = (m: "light" | "dark" | "auto") => () => { mode.value = m }
 const showShortcuts = () => { shortcutsOpen.value = true }
-const KEYS: Partial<Record<View, string>> = { queue: "G Q", goals: "G T", worktrees: "G W", releases: "G R", sessions: "G S", projects: "G P" }
+const KEYS: Partial<Record<View, string>> = { queue: "G Q", goals: "G T", worktrees: "G W", releases: "G R", focus: "G S", projects: "G P" }
 </script>
 
 <template>

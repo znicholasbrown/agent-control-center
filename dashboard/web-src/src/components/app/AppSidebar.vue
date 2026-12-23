@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // The sidebar: a narrow icon rail at the far left. Top to bottom: the control
-// center's icon, New session, the pages (Queue, Goals, Worktrees, Releases,
-// Sessions, Projects), and Settings at the bottom. Each rail icon has its
+// center's icon, New session, the pages (Queue, Focus, Goals, Projects,
+// Worktrees, Releases), and Settings at the bottom. Each rail icon has its
 // page's name, and its count, in a tooltip.
 import { computed, type Component } from "vue"
 import { RouterLink } from "vue-router"
@@ -26,7 +26,7 @@ const counts = computed(() => {
     goals: ts.filter((t) => t.bucket === "inflight").length,
     worktrees: worktrees.value.filter((w) => !w.is_main && inProject(w.project)).length,
     releases: repos.value.filter((r) => r.projects.some((p) => inProject(p))).length,
-    sessions: sessions.value.filter((s) => isOpen(s) && inProject(s.project)).length,
+    focus: sessions.value.filter((s) => isOpen(s) && inProject(s.project)).length,
     projects: projects.value.filter((p) => p.status !== "done" && inProject(p.slug)).length,
   } as Partial<Record<View, number>>
 })
@@ -35,16 +35,20 @@ const pages = computed<Page[]>(() => {
   const n = counts.value
   return [
     { view: "queue", label: "Queue", tip: `Queue, ${n.queue} waiting` },
+    { view: "focus", label: "Focus", tip: `Focus, ${n.focus} open` },
     { view: "goals", label: "Goals", tip: `Goals, ${n.goals} active` },
+    { view: "projects", label: "Projects", tip: `Projects, ${n.projects} open` },
     { view: "worktrees", label: "Worktrees", tip: `Worktrees, ${n.worktrees}` },
     { view: "releases", label: "Releases", tip: `Releases, ${n.releases} repos` },
-    { view: "sessions", label: "Sessions", tip: `Sessions, ${n.sessions} open` },
-    { view: "projects", label: "Projects", tip: `Projects, ${n.projects} open` },
   ].map((p) => ({ ...p, view: p.view as View, icon: VIEW_ICON[p.view] }))
 })
 const pageTo = (v: View) => (v === "goals" ? goalsTo() : viewTo(v))
-// A project's page and its own pages count as the Projects page.
-const isActive = (v: View) => (ui.scope ? v === "projects" : ui.view === v)
+// A project's page and its own pages count as the Projects page, and the
+// session pages as Focus.
+const isActive = (v: View) => {
+  if (ui.scope) return v === "projects"
+  return v === "focus" ? ui.view === "session" || ui.view === "session-new" : ui.view === v
+}
 const centerLook = computed(() => ({ slug: "__center", icon: snapshot.value?.center.icon ?? null, color: snapshot.value?.center.color ?? null }))
 const centerName = computed(() => snapshot.value?.center.name ?? "Control center")
 </script>

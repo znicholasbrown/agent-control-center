@@ -240,7 +240,6 @@ archived session asks for no attention and has no tab. To archive:
 
 - Click the archive button on a session, wherever it shows.
 - Press `E` on a session row, on a selection, or on an open session.
-- Click `Archive all` on a group of the Sessions page.
 
 `Undo` in the message brings the sessions back. So does a new message,
 or a new prompt in the session's terminal.
@@ -378,17 +377,17 @@ links work. Press `⌘K` to jump to a view, project, goal, worktree,
 session, or repo, and `?` for the keyboard shortcuts.
 
 The icon bar at the left has, from top to bottom: the control center's
-icon, New session, Queue, Goals, Worktrees, Releases, Sessions,
-Projects, and Settings. The page opens on the Queue.
+icon, New session, Queue, Focus, Goals, Projects, Worktrees,
+Releases, and Settings. The page opens on the Queue.
 
 | View | What it shows |
 |---|---|
 | Queue | The sessions from the status page that wait for your reply, one card at a time: questions first, then the longest wait. |
+| Focus | The session tabs. Opens the last tab you used, or a New session tab. |
 | Goals | Goals by goal file `status:` and project status: Active, Paused, Needs cleanup, and Finished. |
+| Projects | A card per project: status, disk use, and clones that no worktree or open goal uses. Finished projects have their own tab. |
 | Worktrees | Each worktree's progress from local commit to release. Removes worktrees that hold finished work. |
 | Releases | Each repository's latest release, and which of your merged changes it does not include yet. |
-| Sessions | Every session, grouped by state: waiting on you, working, idle, lost (ended without saving), ended, and archived. |
-| Projects | A card per project: status, disk use, and clones that no worktree or open goal uses. Finished projects have their own tab. |
 | A project | One project's page: its Goal section, what needs attention, goals, worktrees, sessions, and clones. |
 
 To filter a page, press `/` and type. Plain words match names, branches,

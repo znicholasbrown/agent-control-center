@@ -14,6 +14,8 @@ import { sessions, fetchState, lastGood, snapshot } from "./store"
 import { moveTab, startingTabs, stepTab, tabHotkey, withTab, withoutTab, type TabList } from "./tabs"
 import { sessionTo, confirm, newSessionTo, pageSessionId, router } from "./ui"
 
+export { focusTarget } from "./tabs"
+
 function save(t: TabList) {
   tabsState.value = { ...tabsState.value, open: t.open, active: t.active }
 }

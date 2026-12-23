@@ -85,7 +85,7 @@ const PAGES: Record<View, Page> = {
   goal: { kinds: [GOAL] },
   worktrees: { kinds: [WORKTREE] },
   releases: { kinds: [REPO] },
-  sessions: { kinds: [SESSION] },
+  focus: { kinds: [] },
   projects: { kinds: [PROJECT] },
   project: { kinds: [GOAL, WORKTREE, SESSION], scoped: true },
   settings: { kinds: [] },

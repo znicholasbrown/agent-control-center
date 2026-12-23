@@ -22,6 +22,12 @@ export function withoutTab(t: TabList, id: string): TabList {
   return { open, active: open[Math.min(i, open.length - 1)] ?? null }
 }
 
+/** Where Focus opens: the last active tab, else the first open tab, else the New session screen. */
+export function focusTarget(openTabs: string[], lastActive: string | null): string {
+  const id = lastActive && openTabs.includes(lastActive) ? lastActive : openTabs[0]
+  return id ? `/sessions/${encodeURIComponent(id)}` : "/sessions/new"
+}
+
 /** Move a tab to the place of another tab (drag to reorder). */
 export function moveTab(open: string[], id: string, to: string): string[] {
   const from = open.indexOf(id), at = open.indexOf(to)

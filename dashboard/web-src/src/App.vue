@@ -3,7 +3,6 @@
 // and the dialogs. The page body is the only scroll container, except on the
 // session pages, which fill the window and scroll their conversation.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
-import { RouterLink } from "vue-router"
 import { ConfigProvider } from "reka-ui"
 import { Plus, Search } from "@lucide/vue"
 import { ACTION_ICON, THEME_ICON } from "@/lib/icons"
@@ -34,7 +33,6 @@ import GoalsView from "@/views/GoalsView.vue"
 import GoalPage from "@/views/GoalPage.vue"
 import WorktreesView from "@/views/WorktreesView.vue"
 import ReleasesView from "@/views/ReleasesView.vue"
-import SessionsView from "@/views/SessionsView.vue"
 import ProjectsView from "@/views/ProjectsView.vue"
 import ProjectView from "@/views/ProjectView.vue"
 import SettingsView from "@/views/SettingsView.vue"
@@ -42,7 +40,7 @@ import SessionPage from "@/views/SessionPage.vue"
 import NewSessionPage from "@/views/NewSessionPage.vue"
 import { ago } from "@/lib/format"
 import { connection, lastGood, now, refreshing, requestRefresh, snapshot, startLive } from "@/lib/store"
-import { newProjectOpen, newSessionTo, openNewGoal, pageSessionId, paletteOpen, ui } from "@/lib/ui"
+import { newProjectOpen, openNewGoal, pageSessionId, paletteOpen, ui } from "@/lib/ui"
 import { useShortcuts } from "@/lib/keyboard"
 import { useSessionTabs } from "@/lib/session-tabs"
 import { mode } from "@/lib/theme"
@@ -62,7 +60,6 @@ useShortcuts(() => (document.getElementById("view-filter") as HTMLInputElement |
 const PLACEHOLDER: Record<string, string> = {
   worktrees: "Filter worktrees, or type repo: or is:",
   releases: "Filter repos, or type project: or is:",
-  sessions: "Filter sessions, or type project: or is:",
   projects: "Filter projects, or type is: or repo:",
   project: "Filter this project, or type is: or has:",
 }
@@ -115,7 +112,6 @@ const openPalette = () => { paletteOpen.value = true }
               <QueryInput v-if="ui.view !== 'settings' && ui.view !== 'queue'" :placeholder="placeholder" />
               <Button v-if="ui.view === 'projects'" @click="newProjectOpen = true"><Plus />New project</Button>
               <Button v-if="ui.view === 'goals'" @click="openNewGoal({ project: ui.scope })"><Plus />New goal</Button>
-              <Button v-if="ui.view === 'sessions'" as-child><RouterLink :to="newSessionTo()"><Plus /><span class="max-sm:sr-only">New session</span></RouterLink></Button>
               <Button variant="outline" :disabled="refreshing || connection === 'down'" :aria-busy="busy" @click="requestRefresh"
                 :title="updated ? `${updated.detail} Click to check again.` : undefined"
                 :aria-label="busy ? 'Checking' : updated ? `Refresh. ${updated.detail}` : 'Refresh'">
@@ -171,7 +167,6 @@ const openPalette = () => { paletteOpen.value = true }
             <GoalPage v-else-if="ui.view === 'goal'" />
             <WorktreesView v-else-if="ui.view === 'worktrees'" />
             <ReleasesView v-else-if="ui.view === 'releases'" />
-            <SessionsView v-else-if="ui.view === 'sessions'" />
             <ProjectsView v-else-if="ui.view === 'projects'" />
             <ProjectView v-else-if="ui.view === 'project'" :key="ui.page ?? ''" />
             <SettingsView v-else-if="ui.view === 'settings'" />
