@@ -56,6 +56,42 @@ export function okToCompareFiles(trunk: Obj | null): boolean {
   return truthy(trunk) && (trunk!.behind || 0) <= 3000 && (trunk!.ahead || 0) <= 200;
 }
 
+/** Review threads that wait on the PR author: not resolved, and someone else wrote the last comment. */
+export function unansweredCount(
+  threads: { isResolved: boolean; comments: { author: string | null }[] }[], prAuthor: string,
+): number {
+  return threads.filter((t) => {
+    const last = t.comments[t.comments.length - 1];
+    return !t.isResolved && !!last && last.author !== prAuthor;
+  }).length;
+}
+
+/** One query for the review threads of several PRs of one repo, each under the alias pr<number>. */
+async function reviewCounts(slug: string, numbers: number[]): Promise<[Map<number, number>, string | null]> {
+  const [owner, name] = slug.split("/");
+  const fields = "author { login } reviewThreads(first: 100) " +
+    "{ nodes { isResolved comments(last: 1) { nodes { author { login } } } } }";
+  const query = "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { " +
+    numbers.map((n) => `pr${n}: pullRequest(number: ${n}) { ${fields} }`).join(" ") + " } }";
+  const counts = new Map<number, number>();
+  const [ok, out] = await gh(["api", "graphql", "-f", `query=${query}`, "-f", `owner=${owner}`, "-f", `name=${name}`], 60);
+  if (!ok) return [counts, pySlice(out, 160)];
+  try {
+    const found: Obj = JSON.parse(out).data.repository;
+    for (const n of numbers) {
+      const p = found[`pr${n}`];
+      if (!p) continue;
+      const threads = p.reviewThreads.nodes.map((t: Obj) => ({
+        isResolved: t.isResolved, comments: t.comments.nodes.map((c: Obj) => ({ author: c.author?.login ?? null })),
+      }));
+      counts.set(n, unansweredCount(threads, p.author?.login ?? ""));
+    }
+  } catch {
+    return [counts, pySlice(out, 160)];
+  }
+  return [counts, null];
+}
+
 /** Seconds between network passes, and the age at which a cache counts as stale. */
 export const NETWORK_EVERY = 600;
 
@@ -331,6 +367,20 @@ export class Center {
           const [ok, out] = await gh(["pr", "list", "-R", slug, "--state", "all", "--head", b,
             "--limit", "3", "--json", PR_FIELDS], 60);
           if (ok) for (const p of JSON.parse(out || "[]")) found.set(p.number, p);
+        }
+        // Only a PR on a worktree's branch is shown, so only those are asked about.
+        const local = branches.get(slug);
+        const open = [...found.values()].filter((p) => p.state === "OPEN" && local?.has(p.headRefName))
+          .map((p) => p.number).slice(0, 100);
+        let counts = new Map<number, number>();
+        if (open.length) {
+          const [got, err] = await reviewCounts(slug, open);
+          counts = got;
+          if (err !== null) errs.push(`gh api graphql ${slug}: ${err}`);
+        }
+        const before = new Map((this.net.prs[slug] ?? []).map((p) => [p.number, p.unanswered ?? null]));
+        for (const p of found.values()) {
+          p.unanswered = p.state === "OPEN" ? counts.get(p.number) ?? before.get(p.number) ?? null : null;
         }
         let rel: Obj | null = null;
         const [ok, out] = await gh(["release", "list", "-R", slug, "--limit", "1", "--exclude-drafts",
@@ -747,7 +797,7 @@ export class Center {
     }
     if (pr) {
       w.pr = {};
-      for (const k of ["number", "title", "state", "baseRefName", "url", "isDraft", "mergedAt", "reviewDecision", "headRefOid"]) {
+      for (const k of ["number", "title", "state", "baseRefName", "url", "isDraft", "mergedAt", "reviewDecision", "headRefOid", "unanswered"]) {
         w.pr[k] = get(pr, k);
       }
       w.pr.mergeCommit = get(or(get(pr, "mergeCommit"), {}), "oid");

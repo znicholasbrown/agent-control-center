@@ -22,7 +22,7 @@ import {
 } from "../dashboard/server/chat-files.ts";
 import { chatPrompt, HARNESSES } from "../dashboard/server/harness.ts";
 import { archivedNow, snoozedUntil, snoozeTime, turnAfter } from "../dashboard/server/queue-state.ts";
-import { Center } from "../dashboard/server/scan.ts";
+import { Center, unansweredCount } from "../dashboard/server/scan.ts";
 import { readSessionRecord } from "../dashboard/server/session-record.ts";
 import { migrateStateDirs } from "../dashboard/server/state-dirs.ts";
 import { sessionNote } from "../dashboard/server/session-note.ts";
@@ -2491,4 +2491,14 @@ test("a session whose index the pass did not read to the end takes last_item_at 
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("unansweredCount counts unresolved threads that end with someone else's comment", () => {
+  const thread = (isResolved: boolean, ...authors: (string | null)[]) => ({ isResolved, comments: authors.map((author) => ({ author })) });
+  assert.equal(unansweredCount([thread(true, "rev")], "me"), 0);
+  assert.equal(unansweredCount([thread(false, "rev", "me")], "me"), 0);
+  assert.equal(unansweredCount([thread(false, "me", "rev")], "me"), 1);
+  assert.equal(unansweredCount([thread(false, null)], "me"), 1); // a deleted account is not the author
+  assert.equal(unansweredCount([thread(false)], "me"), 0);
+  assert.equal(unansweredCount([], "me"), 0);
 });

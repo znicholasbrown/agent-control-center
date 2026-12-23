@@ -269,3 +269,50 @@ test("the scan does not download while a cache is missing", async () => {
   await c.scanGit();
   assert.equal(packs(), before);
 });
+
+// ---- review comments without a reply (a fake gh, see git-cache.test.sh) ----
+test("an open PR gets its unanswered count; a failed query keeps the PR", async () => {
+  const stub = process.env.GH_STUB;
+  assert.ok(stub, "run through tests/git-cache.test.sh, which provides the fake gh");
+  const { center, Center } = await centerWithThreeClones("net6");
+  // The manifest names a GitHub repo; origin stays the local remote, so fetches stay local.
+  for (const p of PROJECTS) {
+    const f = path.join(center, "projects", p, "PROJECT.md");
+    fs.writeFileSync(f, fs.readFileSync(f, "utf8").replace(URL, "https://github.com/o/r"));
+  }
+  sh(["-C", mainOf(center, "p1"), "worktree", "add", "-q", "-b", "feat", path.join(center, "projects", "p1", "code", "repo", "feat")]);
+  const pr = (number: number, state: string, headRefName: string) =>
+    ({ number, state, headRefName, baseRefName: "main", createdAt: "2026-12-22T10:00:00Z" });
+  const prsFile = path.join(stub, "prs.json");
+  const answer = path.join(stub, "graphql.json");
+  const thread = (isResolved: boolean, login: string) => ({ isResolved, comments: { nodes: [{ author: { login } }] } });
+  fs.writeFileSync(prsFile, JSON.stringify([pr(7, "OPEN", "feat"), pr(8, "OPEN", "no-worktree"), pr(9, "MERGED", "old")]));
+  try {
+    const c = new Center(center);
+    const listed = async () => (await c.scan()).worktrees.find((w: any) => w.branch === "feat").pr;
+
+    await c.networkRefresh(); // the query fails on the first pass
+    assert.equal((await listed()).number, 7);
+    assert.equal((await listed()).unanswered, null);
+    assert.ok(c.net.errors.some((e: string) => e.startsWith("gh api graphql o/r:")), c.net.errors.join("\n"));
+
+    fs.writeFileSync(answer, JSON.stringify({ data: { repository: { pr7: {
+      author: { login: "me" },
+      reviewThreads: { nodes: [thread(false, "rev"), thread(false, "me"), thread(true, "rev"), thread(false, "bot")] },
+    } } } }));
+    fs.rmSync(path.join(stub, "graphql.args"), { force: true });
+    await c.networkRefresh();
+    assert.equal((await listed()).unanswered, 2);
+    const calls = fs.readFileSync(path.join(stub, "graphql.args"), "utf8");
+    assert.equal(calls.match(/api graphql/g)?.length, 1); // three clones, one repo, one call
+    assert.match(calls, /owner=o -f name=r/);
+    assert.doesNotMatch(calls, /pr8:|pr9:/); // only open PRs of a worktree branch
+
+    fs.rmSync(answer);
+    await c.networkRefresh(); // a later failure keeps the last count
+    assert.equal((await listed()).unanswered, 2);
+  } finally {
+    fs.rmSync(prsFile, { force: true });
+    fs.rmSync(answer, { force: true });
+  }
+});

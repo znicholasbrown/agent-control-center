@@ -47,6 +47,8 @@ export interface PullRequest {
   isDraft: boolean
   mergedAt: string | null
   reviewDecision: string | null
+  /** Open PRs: review threads not resolved, last comment not by the PR author. Null when unknown. */
+  unanswered: number | null
   headRefOid: string
   mergeCommit: string | null
   stale?: boolean
