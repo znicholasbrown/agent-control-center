@@ -19,9 +19,22 @@ export interface Harness {
   // True when the error text of a failed turn says that the harness has no valid
   // login. For a harness whose stream has no field for it (parseLine errorKind).
   isAuthError(error: string): boolean;
+  login: HarnessLogin;
   // The model of the session's turn that started at `since` (ms) or later, for a
   // harness whose stream does not name it. Null while it is not known. Never throws.
   turnModel?(sessionId: string, since: number): string | null;
+}
+
+/** How the status page signs in to the harness (login.ts). Each command runs without a terminal. */
+export interface HarnessLogin {
+  args: string[];
+  /** The command reads a code from the sign-in page on stdin. Without it, the command prints a one-time code. */
+  takesCode: boolean;
+  statusArgs: string[];
+  /** Reads the result of the status command. ok: it exited with 0. */
+  signedIn(ok: boolean, stdout: string): boolean;
+  /** Environment variables that the harness uses in place of its stored login. */
+  credentialVars: string[];
 }
 
 const SUMMARY_MAX = 120;
@@ -81,7 +94,11 @@ function parseClaude(line: string): StreamUpdate {
     const model = str(ev.model);
     if (model) out.model = model;
   } else if (ev.type === "assistant" && isObj(ev.message) && Array.isArray(ev.message.content)) {
-    if (ev.error === "authentication_failed") out.errorKind = "auth";
+    if (ev.error === "authentication_failed") {
+      // The text is the error, which the result event repeats, not a reply.
+      out.errorKind = "auth";
+      return out;
+    }
     for (const block of ev.message.content) {
       if (!isObj(block)) continue;
       if (block.type === "text" && str(block.text)?.trim()) {
@@ -230,6 +247,11 @@ export const HARNESSES: Record<string, Harness> = {
     ],
     parseLine: parseClaude,
     isAuthError: () => false,
+    login: {
+      args: ["auth", "login"], takesCode: true,
+      statusArgs: ["auth", "status", "--json"], signedIn: (_ok, stdout) => parseJson(stdout)?.loggedIn === true,
+      credentialVars: ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"],
+    },
   },
   codex: {
     name: "codex",
@@ -244,6 +266,11 @@ export const HARNESSES: Record<string, Harness> = {
     ],
     parseLine: parseCodex,
     isAuthError: (error) => CODEX_AUTH_ERROR.test(error),
+    login: {
+      args: ["login", "--device-auth"], takesCode: false,
+      statusArgs: ["login", "status"], signedIn: (ok) => ok,
+      credentialVars: ["CODEX_API_KEY"],
+    },
     turnModel: (sessionId, since) =>
       codexTurnModel(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), sessionId, since),
   },
