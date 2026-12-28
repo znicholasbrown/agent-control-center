@@ -20,7 +20,7 @@ import {
 import {
   changedFiles, decodeText, fileDiff, imageType, projectDocs, resolveChatPath, resolveProjectPath, searchFiles, sessionRoots,
 } from "../dashboard/server/chat-files.ts";
-import { chatPrompt, HARNESSES } from "../dashboard/server/harness.ts";
+import { ASKED, chatPrompt, HARNESSES } from "../dashboard/server/harness.ts";
 import { archivedNow, snoozedUntil, snoozeTime, turnAfter } from "../dashboard/server/queue-state.ts";
 import { credentialVar, loginError, loginPrompt } from "../dashboard/server/login.ts";
 import { Center, unansweredCount } from "../dashboard/server/scan.ts";
@@ -550,14 +550,13 @@ function parseAll(harness: string, name: string) {
 
 test("turn commands match the documented argv", () => {
   const c = HARNESSES.claude;
-  assert.deepEqual(c.firstTurn("hi", null, "d1"),
-    ["claude", "-p", "--session-id", "d1", "--permission-mode", "auto", "--output-format", "stream-json", "--verbose", "--", "hi"]);
-  assert.deepEqual(c.firstTurn("hi", "m", "d1"),
-    ["claude", "-p", "--session-id", "d1", "--permission-mode", "auto", "--output-format", "stream-json", "--verbose", "--model", "m", "--", "hi"]);
-  assert.deepEqual(c.nextTurn("s1", "more", null),
-    ["claude", "-p", "--resume", "s1", "--permission-mode", "auto", "--output-format", "stream-json", "--verbose", "--", "more"]);
-  assert.deepEqual(c.nextTurn("s1", "more", "m"),
-    ["claude", "-p", "--resume", "s1", "--permission-mode", "auto", "--output-format", "stream-json", "--verbose", "--model", "m", "--", "more"]);
+  const flags = ["--permission-mode", "auto", "--output-format", "stream-json", "--verbose", "--input-format", "stream-json",
+    "--permission-prompt-tool", "stdio", "--disallowedTools=EnterPlanMode,ExitPlanMode,SendToProject,SendToProjectContext"];
+  assert.deepEqual(c.firstTurn("hi", null, "d1"), ["claude", "-p", "--session-id", "d1", ...flags]);
+  assert.deepEqual(c.firstTurn("hi", "m", "d1"), ["claude", "-p", "--session-id", "d1", ...flags, "--model", "m"]);
+  assert.deepEqual(c.nextTurn("s1", "more", null), ["claude", "-p", "--resume", "s1", ...flags]);
+  assert.deepEqual(c.nextTurn("s1", "more", "m"), ["claude", "-p", "--resume", "s1", ...flags, "--model", "m"]);
+  assert.deepEqual(JSON.parse(c.input!("two\nlines")), { type: "user", message: { role: "user", content: "two\nlines" } });
   const x = HARNESSES.codex;
   assert.deepEqual(x.firstTurn("hi", null, "d1"), ["codex", "exec", "--json", "--approve-for-me", "--", "hi"]);
   assert.deepEqual(x.firstTurn("hi", "m", "d1"), ["codex", "exec", "--json", "--approve-for-me", "-m", "m", "--", "hi"]);
@@ -565,8 +564,12 @@ test("turn commands match the documented argv", () => {
   assert.deepEqual(x.nextTurn("s1", "more", "m"), ["codex", "exec", "--json", "--approve-for-me", "-m", "m", "resume", "s1", "--", "more"]);
 });
 
-test("a message that starts with a dash comes after --, so no harness reads it as an option", () => {
+test("a message that starts with a dash comes after -- or on stdin, so no harness reads it as an option", () => {
   for (const h of Object.values(HARNESSES)) {
+    if (h.input) {
+      assert.ok(!h.nextTurn("s1", "--help me", "m").includes("--help me"));
+      continue;
+    }
     for (const argv of [h.firstTurn("- fix the tests", null, "d1"), h.nextTurn("s1", "--help me", "m")]) {
       const text = argv[argv.length - 1];
       assert.match(text, /^-/);
@@ -584,6 +587,25 @@ test("claude parser reads the recorded turn", () => {
     { type: "agent", text: "The command ran and printed `sample-ok`." },
   ]);
   assert.deepEqual(r.tokens, { input: 4 + 44386, output: 95, cache_read: 67891 });
+});
+
+test("claude parser: a question goes on the page and ends the turn; other requests are denied", () => {
+  const r = parseAll("claude", "claude-question.jsonl");
+  const question = { question: "Which color do you want?", header: "Color", multi: false,
+    choices: [{ label: "Red", description: "Pick red." }, { label: "Blue", description: "Pick blue.", preview: "#00f" }] };
+  assert.deepEqual(r.items, [{ type: "question", questions: [question] }]);
+  const lines = fixtureLines("claude-question.jsonl");
+  const h = HARNESSES.claude;
+  const reply = JSON.parse(h.parseLine(lines[2]).reply!);
+  assert.equal(reply.response.request_id, "r1");
+  assert.deepEqual(reply.response.response, { behavior: "deny", message: ASKED });
+  assert.equal(h.parseLine(lines[3]).done, true);
+  const ask = (request: object) => h.parseLine(JSON.stringify({ type: "control_request", request_id: "r2", request }));
+  const bash = ask({ subtype: "can_use_tool", tool_name: "Bash", input: { command: "ls" } });
+  assert.deepEqual(bash.items, []);
+  assert.match(bash.reply!, /"behavior":"deny"/);
+  assert.deepEqual(ask({ subtype: "can_use_tool", tool_name: "AskUserQuestion", input: { questions: "x" } }).items, []);
+  assert.match(ask({ subtype: "other" }).reply!, /"subtype":"error"/);
 });
 
 test("claude parser reports an error result and summarizes tools", () => {
@@ -688,25 +710,27 @@ test("codex parser records paths and action on a file change", () => {
 
 const CHAT_TAIL = "When this session starts work on a goal, attach it with `acc session attach <goal>`."
   + " A session has one goal: attaching a goal detaches the current one. Detach a finished one with `acc session detach <goal>`. For new work, create the goal with `goal-new <goal>`,"
-  + " and its worktree with `wt-new <repo> <goal>` when you start to edit code, then attach the goal.";
+  + " and its worktree with `wt-new <repo> <goal>` when you start to edit code, then attach the goal.\n";
+const SECRETS = "Answers to your questions are stored on disk: never ask for a password, a token, or another secret.";
+const ASK_HELP = "To ask the user a question with choices, run `acc ask \"<question>\" --choice \"<label>: <description>\" --choice ...` and end your turn. ";
 
 test("chatPrompt with no goals", () => {
-  assert.equal(chatPrompt({ project: "demo", projectDir: "projects/demo", goals: [] }), [
+  assert.equal(chatPrompt({ project: "demo", projectDir: "projects/demo", goals: [], agent: "claude" }), [
     "You work in the control-center project demo, in projects/demo.",
     "No goal is attached yet.",
-    CHAT_TAIL,
+    CHAT_TAIL + SECRETS,
   ].join("\n"));
 });
 
 test("chatPrompt with a goal", () => {
   assert.equal(chatPrompt({
     project: "demo", projectDir: "projects/demo",
-    goals: [{ goal: "demo/a", goalFile: "projects/demo/goals/a.md" }],
+    goals: [{ goal: "demo/a", goalFile: "projects/demo/goals/a.md" }], agent: "codex",
   }), [
     "You work in the control-center project demo, in projects/demo.",
     "Goal:",
     "- demo/a: read projects/demo/goals/a.md first.",
-    CHAT_TAIL,
+    CHAT_TAIL + ASK_HELP + SECRETS,
   ].join("\n"));
 });
 

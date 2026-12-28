@@ -4,7 +4,8 @@
 // window: the bands around it for the key tabs and the pile are fixed. Keys:
 // Left and Right move, Shift+Left snoozes, Down archives (twice: with no
 // dialog), Up starts a follow-up session (twice: with no goal), Cmd or Ctrl+Z
-// undoes, and Esc closes a stack that can close.
+// undoes, and Esc closes a stack that can close. While the card asks a question,
+// 1 to 9 pick a choice and Enter goes to the next question or sends.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { Archive, ArchiveX, ArrowLeft, ArrowRight, Clock, Layers, MessageSquarePlus, Plus, X } from "@lucide/vue"
 import { Button } from "@/components/ui/button"
@@ -266,6 +267,11 @@ function onKey(e: KeyboardEvent) {
     e.preventDefault()
     c.focusReply()
     return
+  }
+  // A question in the reply box: a number picks its choice, and Enter goes on.
+  if (!e.shiftKey && !e.repeat && !typing(e.target) && !covered() && !e.defaultPrevented) {
+    if (/^[1-9]$/.test(e.key) && card.value?.choose(Number(e.key))) { e.preventDefault(); return }
+    if (e.key === "Enter" && resting && card.value?.submitAnswer()) { e.preventDefault(); return }
   }
   if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key) || e.repeat) return
   if (e.shiftKey && e.key !== "ArrowLeft") return

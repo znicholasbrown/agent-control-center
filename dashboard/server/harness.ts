@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { ParsedItem, StreamUpdate, ToolAction } from "./dispatch-types.ts";
+import type { ParsedItem, Question, StreamUpdate, ToolAction } from "./dispatch-types.ts";
 
 export interface Harness {
   name: string;
@@ -12,8 +12,12 @@ export interface Harness {
   start(prompt: string, model: string | null): string[];
   // Headless turns, used by `acc dispatch`. The prompt or message comes
   // after "--", so that a text that starts with "-" is not read as an option.
+  // A harness with input() gets it on stdin instead.
   firstTurn(prompt: string, model: string | null, dispatchId: string): string[];
   nextTurn(sessionId: string, message: string, model: string | null): string[];
+  // The first line for stdin, which stays open until parseLine says `done`, so
+  // that the runner can answer the harness (StreamUpdate.reply).
+  input?(message: string): string;
   // Reads one output line of a headless turn. Never throws.
   parseLine(line: string): StreamUpdate;
   // True when the error text of a failed turn says that the harness has no valid
@@ -84,10 +88,58 @@ export const CLAUDE_ACTIONS: Record<string, ToolAction> = {
   Read: "read", Edit: "edit", Write: "edit", MultiEdit: "edit", NotebookEdit: "edit",
 };
 
+/** What an agent gets back when its question is on the page: the turn ends, and nothing waits for the answer. */
+export const ASKED = "The question is on the user's screen. The answer comes as the user's next message."
+  + " End your turn now, without more text, and do not guess the answer.";
+const NO_QUESTION = "The question had no text. Ask it again, or ask in your reply.";
+const NO_APPROVAL = "Nobody can approve this during a turn in this session. Find another way, or say in your reply what you need.";
+
+/** The questions of an AskUserQuestion call. */
+function claudeQuestions(input: unknown): Question[] {
+  const list = isObj(input) && Array.isArray(input.questions) ? input.questions.filter(isObj) : [];
+  return list.flatMap((q) => {
+    const question = str(q.question)?.trim();
+    if (!question) return [];
+    const options = Array.isArray(q.options) ? q.options.filter(isObj) : [];
+    return [{
+      question, header: str(q.header) ?? "", multi: q.multiSelect === true,
+      choices: options.flatMap((o) => (str(o.label)
+        ? [{ label: o.label as string, description: str(o.description) ?? "", ...(str(o.preview) ? { preview: o.preview as string } : {}) }] : [])),
+    }];
+  });
+}
+
+/**
+ * Claude asks the runner on stdout and waits for the reply on stdin. A question
+ * goes on the page and is denied with ASKED, so the turn ends (do not send
+ * `interrupt`: it fails the turn). Everything else is denied too: nobody is
+ * there to approve a tool.
+ */
+function claudeRequest(ev: Obj): StreamUpdate {
+  const out: StreamUpdate = { items: [] };
+  const req = isObj(ev.request) ? ev.request : {};
+  const answer = (response: Obj) => {
+    out.reply = JSON.stringify({ type: "control_response", response: { request_id: ev.request_id, ...response } });
+  };
+  if (req.subtype !== "can_use_tool") {
+    answer({ subtype: "error", error: "not supported" });
+    return out;
+  }
+  let message = NO_APPROVAL;
+  if (req.tool_name === "AskUserQuestion") {
+    const questions = claudeQuestions(req.input);
+    if (questions.length) out.items.push({ type: "question", questions });
+    message = questions.length ? ASKED : NO_QUESTION;
+  }
+  answer({ subtype: "success", response: { behavior: "deny", message } });
+  return out;
+}
+
 function parseClaude(line: string): StreamUpdate {
   const out: StreamUpdate = { items: [] };
   const ev = parseJson(line);
   if (!ev) return out;
+  if (ev.type === "control_request") return claudeRequest(ev);
   if (ev.type === "system" && ev.subtype === "init") {
     const id = str(ev.session_id);
     if (id) out.sessionId = id;
@@ -105,6 +157,7 @@ function parseClaude(line: string): StreamUpdate {
         out.items.push({ type: "agent", text: block.text as string });
       } else if (block.type === "tool_use") {
         const name = str(block.name) ?? "";
+        if (name === "AskUserQuestion") continue; // the question item shows it (claudeRequest)
         const item: ParsedItem = { type: "tool", name, summary: claudeSummary(block.input) };
         const action = CLAUDE_ACTIONS[name];
         const file = isObj(block.input) ? str(block.input.file_path) ?? str(block.input.notebook_path) : undefined;
@@ -116,6 +169,7 @@ function parseClaude(line: string): StreamUpdate {
       }
     }
   } else if (ev.type === "result") {
+    out.done = true;
     if (isObj(ev.usage)) {
       out.tokens = {
         input: num(ev.usage.input_tokens) + num(ev.usage.cache_creation_input_tokens),
@@ -232,19 +286,23 @@ export function codexTurnModel(home: string, sessionId: string, since: number): 
   return null;
 }
 
+// The runner answers Claude's requests over stdin and stdout, which is also what makes
+// AskUserQuestion available (seen in 2.1.358; claude --help does not describe the messages).
+// That mode offers more tools that need a person or a host: they stay off.
+const CLAUDE_TURN = [
+  "--permission-mode", "auto", "--output-format", "stream-json", "--verbose",
+  "--input-format", "stream-json", "--permission-prompt-tool", "stdio",
+  "--disallowedTools=EnterPlanMode,ExitPlanMode,SendToProject,SendToProjectContext",
+];
+
 export const HARNESSES: Record<string, Harness> = {
   claude: {
     name: "claude",
     bin: "claude",
     start: (prompt, model) => ["claude", ...(model ? ["--model", model] : []), prompt],
-    firstTurn: (prompt, model, dispatchId) => [
-      "claude", "-p", "--session-id", dispatchId, "--permission-mode", "auto",
-      "--output-format", "stream-json", "--verbose", ...(model ? ["--model", model] : []), "--", prompt,
-    ],
-    nextTurn: (sessionId, message, model) => [
-      "claude", "-p", "--resume", sessionId, "--permission-mode", "auto",
-      "--output-format", "stream-json", "--verbose", ...(model ? ["--model", model] : []), "--", message,
-    ],
+    firstTurn: (_prompt, model, dispatchId) => ["claude", "-p", "--session-id", dispatchId, ...CLAUDE_TURN, ...(model ? ["--model", model] : [])],
+    nextTurn: (sessionId, _message, model) => ["claude", "-p", "--resume", sessionId, ...CLAUDE_TURN, ...(model ? ["--model", model] : [])],
+    input: (message) => JSON.stringify({ type: "user", message: { role: "user", content: message } }),
     parseLine: parseClaude,
     isAuthError: () => false,
     login: {
@@ -280,8 +338,8 @@ export function goalPrompt(project: string, goal: string, goalPath: string): str
   return `Continue the control-center goal ${project}/${goal}. Read ${goalPath} first, then work from its Next steps.`;
 }
 
-/** The first prompt of a chat session: the project, its goal, and how to attach one. */
-export function chatPrompt(c: { project: string; projectDir: string; goals: { goal: string; goalFile: string }[] }): string {
+/** The first prompt of a chat session: the project, its goal, how to attach one, and how to ask the user. */
+export function chatPrompt(c: { project: string; projectDir: string; goals: { goal: string; goalFile: string }[]; agent: string }): string {
   return [
     `You work in the control-center project ${c.project}, in ${c.projectDir}.`,
     ...(c.goals.length
@@ -290,6 +348,8 @@ export function chatPrompt(c: { project: string; projectDir: string; goals: { go
     "When this session starts work on a goal, attach it with `acc session attach <goal>`."
       + " A session has one goal: attaching a goal detaches the current one. Detach a finished one with `acc session detach <goal>`. For new work, create the goal with `goal-new <goal>`,"
       + " and its worktree with `wt-new <repo> <goal>` when you start to edit code, then attach the goal.",
+    (c.agent === "claude" ? "" : "To ask the user a question with choices, run `acc ask \"<question>\" --choice \"<label>: <description>\" --choice ...` and end your turn. ")
+      + "Answers to your questions are stored on disk: never ask for a password, a token, or another secret.",
   ].join("\n");
 }
 

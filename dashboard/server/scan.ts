@@ -1051,8 +1051,9 @@ export class Center {
       if (at !== null && at < cutoff) continue;
       if (v.meta.session_id && !dispatches.has(v.meta.session_id)) dispatches.set(v.meta.session_id, v); // keep the newest
     }
-    const dispatchField = (v: DispatchView) => ({ id: v.id, running: v.running, failed: v.failed, tokens: v.tokens,
-      agent: v.meta.agent, isolated: v.meta.isolated === true, chat_id: v.meta.chat_id ?? null });
+    // elsewhere: the session goes on in a terminal, so its question may have its answer there.
+    const dispatchField = (v: DispatchView, elsewhere = false) => ({ id: v.id, running: v.running, failed: v.failed, tokens: v.tokens,
+      agent: v.meta.agent, isolated: v.meta.isolated === true, chat_id: v.meta.chat_id ?? null, asks: v.asks && !elsewhere });
     const where = (cwdRaw: string) => {
       const m = projRe.exec(realpath(cwdRaw));
       return { wt: lookup(cwdRaw), project: m ? m[1] : null };
@@ -1109,7 +1110,7 @@ export class Center {
         first_prompt: s.first_prompt, last_prompt: s.last_prompt,
         title: s.title, last_message: s.last_message, summary: summaryOf(this.root, String(id)),
         compactions: s.compactions, turns: s.turns, turn_started: s.turn_started,
-        resume: s.resume_command, dispatch: dv ? dispatchField(dv) : null,
+        resume: s.resume_command, dispatch: dv ? dispatchField(dv, terminal || held) : null,
         ...(terminal ? { terminal: { pid: s.pid } } : {}),
       };
     }));

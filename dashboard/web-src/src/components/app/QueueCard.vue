@@ -6,6 +6,7 @@ import { computed, nextTick, ref, watch } from "vue"
 import { RouterLink } from "vue-router"
 import { ExternalLink, LoaderCircle, Terminal } from "@lucide/vue"
 import { Button } from "@/components/ui/button"
+import AnswerList from "./AnswerList.vue"
 import ChatComposer from "./ChatComposer.vue"
 import ChatThread from "./ChatThread.vue"
 import IconTip from "./IconTip.vue"
@@ -15,6 +16,7 @@ import { stopTurn } from "@/lib/dispatch"
 import { openFile } from "@/lib/open-files"
 import { newestSummary, stuckMinutes } from "@/lib/queue"
 import { draftRevs, held, type ReplyPayload } from "@/lib/queue-actions"
+import { openQuestions, readAnswers } from "@/lib/questions"
 import { fetchSession } from "@/lib/session-api"
 import { harnessSessions, now } from "@/lib/store"
 import { router, sessionTo } from "@/lib/ui"
@@ -68,6 +70,15 @@ const outside = computed(() => !!log.value && !log.value.chat.project)
 
 const sending = computed(() => held.value.get(id) ?? null)
 const sendingText = computed(() => (sending.value === null ? "" : splitAttachments(sending.value).text))
+/** The held reply as answers, when it answers the session's questions. */
+const sendingAnswer = computed(() => {
+  for (const x of logs.value) {
+    const questions = openQuestions(x.items)
+    const answers = readAnswers(sendingText.value, questions)
+    if (answers) return { questions, answers }
+  }
+  return null
+})
 
 const error = ref<string | null>(null)
 async function send(reply: ReplyPayload) {
@@ -93,7 +104,16 @@ watch([log, sending], async () => {
 })
 
 const root = ref<HTMLElement | null>(null)
-defineExpose({ focusReply: () => root.value?.querySelector("textarea")?.focus() })
+const composer = ref<InstanceType<typeof ChatComposer> | null>(null)
+/** The harness whose questions the reply box shows. */
+const asking = ref<string | null>(null)
+defineExpose({
+  focusReply: () => root.value?.querySelector("textarea")?.focus(),
+  /** Picks choice n (from 1) of the question in the reply box. False: there is none. */
+  choose: (n: number): boolean => composer.value?.choose(n) ?? false,
+  /** Goes to the next question, or sends the answer. False: the reply box shows no question. */
+  submitAnswer: (): boolean => composer.value?.submitAnswer() ?? false,
+})
 </script>
 
 <template>
@@ -110,10 +130,11 @@ defineExpose({ focusReply: () => root.value?.querySelector("textarea")?.focus() 
         <p v-if="loadError && !log" class="text-sm text-destructive" role="alert">Could not load this session: {{ loadError }}</p>
         <p v-else-if="!log" class="text-sm text-muted-foreground">Loading…</p>
         <ChatThread v-else fold-earlier :chat-id="session.id" :project="log.chat.project ?? ''" :sessions="logs" :events="log.chat.events" show="all"
-          :running-ids="runningIds" :stuck-minutes="stuck" :send="send" @changed="reload" @error="(m) => (error = m)" @open-file="onOpenFile" />
+          :running-ids="runningIds" :stuck-minutes="stuck" :asking="asking" :send="send" @changed="reload" @error="(m) => (error = m)" @open-file="onOpenFile" />
         <div v-if="sending !== null" class="flex items-end justify-end gap-2">
           <IconTip :icon="LoaderCircle" label="Sending" icon-class="size-4 animate-spin" class="text-muted-foreground" />
-          <p class="max-w-[85%] rounded-2xl rounded-br-md bg-muted px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">{{ sendingText }}</p>
+          <AnswerList v-if="sendingAnswer" v-bind="sendingAnswer" class="max-w-[85%] rounded-2xl rounded-br-md bg-muted px-3.5 py-2.5" />
+          <p v-else class="max-w-[85%] rounded-2xl rounded-br-md bg-muted px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">{{ sendingText }}</p>
         </div>
       </div>
     </div>
@@ -121,7 +142,7 @@ defineExpose({ focusReply: () => root.value?.querySelector("textarea")?.focus() 
       <p v-if="session.terminal || outside" class="flex items-center gap-2 py-2 text-sm text-muted-foreground">
         <IconTip :icon="Terminal" :label="session.terminal ? 'Running in a terminal' : 'Continue in a terminal'" icon-class="size-4" />
       </p>
-      <ChatComposer v-else :key="draftRevs[session.id] ?? 0" v-model:error="error" :draft-key="session.id" :chat="session.id"
+      <ChatComposer v-else ref="composer" :key="draftRevs[session.id] ?? 0" v-model:error="error" v-model:asking="asking" number-keys :draft-key="session.id" :chat="session.id"
         :project="log?.chat.project ?? undefined" :sessions="logs" :running-agents="runningAgents" :send="send" :stop="stop"
         :disabled="!log || sending !== null" />
     </div>

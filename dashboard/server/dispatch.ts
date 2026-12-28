@@ -38,6 +38,8 @@ export interface DispatchView {
   last_end_at: string | null;
   /** When the newest user message went in: the start of the turn that runs. Null without one. */
   turn_at: string | null;
+  /** The agent asked a question (a question item) and no message came after it. */
+  asks: boolean;
 }
 
 export const STALE_TURN_ERROR = "The turn stopped without finishing";
@@ -331,6 +333,7 @@ export function viewDispatch(root: string, id: string): DispatchView | null {
     turns: finished.length,
     last_end_at: finished.length ? finished[finished.length - 1].at : null,
     turn_at: items.findLast((i) => i.type === "user")?.at ?? null,
+    asks: state !== "running" && items.findLast((i) => i.type === "user" || i.type === "question")?.type === "question",
   };
 }
 

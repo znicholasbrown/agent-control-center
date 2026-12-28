@@ -19,8 +19,8 @@ import {
   readItems, readLock, readMeta, releaseLock, setIsolated, takeLock, updateMeta, viewDispatch, writeLock,
   clearQueue, enqueueIfRunning, finishTurn,
 } from "./dispatch.ts";
-import type { ChatItem, ErrorKind, Tokens } from "./dispatch-types.ts";
-import { chatPrompt, codexHooksTrusted, HARNESSES, goalPrompt } from "./harness.ts";
+import type { ChatItem, ErrorKind, Question, Tokens } from "./dispatch-types.ts";
+import { ASKED, chatPrompt, codexHooksTrusted, HARNESSES, goalPrompt } from "./harness.ts";
 import { Center } from "./scan.ts";
 import { SNOOZE_MAX_DAYS, snoozeTime } from "./queue-state.ts";
 import { sessionNote } from "./session-note.ts";
@@ -479,6 +479,7 @@ function firstPrompt(root: string, meta: DispatchMeta, chat: ChatMeta | null): s
     project: chat.project,
     projectDir: path.join(root, "projects", chat.project),
     goals: goals.map((t) => ({ goal: t, goalFile: goalPath(root, t) })),
+    agent: meta.agent,
   });
 }
 
@@ -578,12 +579,15 @@ async function turnMain(root: string, id: string): Promise<number> {
           return;
         }
         let argv: string[];
+        let text: string; // what the harness gets
         if (first) {
           const prompt = firstPrompt(root, meta, chat);
           if (prompt === null) throw new Error(`acc: dispatch ${id} has no session and no goal`);
-          argv = harness.firstTurn(joinParts(prompt, note, message), model, id);
+          text = joinParts(prompt, note, message);
+          argv = harness.firstTurn(text, model, id);
         } else {
-          argv = harness.nextTurn(meta.session_id as string, joinParts(note, message), model);
+          text = joinParts(note, message);
+          argv = harness.nextTurn(meta.session_id as string, text, model);
         }
         if (stopping) {
           appendItems(root, id, [{ type: "stopped", at: stamp() }]);
@@ -622,10 +626,13 @@ async function turnMain(root: string, id: string): Promise<number> {
           const child = spawn(argv[0], argv.slice(1), {
             cwd: meta.cwd,
             env: turnEnv(root, meta, chat),
-            stdio: ["ignore", "pipe", "pipe"],
+            stdio: [harness.input ? "pipe" : "ignore", "pipe", "pipe"],
             detached: true,
           });
           harnessChild = child;
+          // The harness can end before it reads its input; its exit tells the result.
+          child.stdin?.on("error", () => {});
+          if (harness.input) child.stdin?.write(harness.input(text) + "\n");
           const guard = <A extends unknown[]>(fn: (...a: A) => void) => (...a: A) => {
             try {
               fn(...a);
@@ -653,6 +660,8 @@ async function turnMain(root: string, id: string): Promise<number> {
           const endOut = eachLine(child.stdout!, guard((line: string) => {
             const u = harness.parseLine(line);
             appendItems(root, id, u.items.map((i) => ({ ...i, at: stamp() }) as ChatItem));
+            if (u.reply) child.stdin?.write(u.reply + "\n");
+            if (u.done) child.stdin?.end();
             if (u.sessionId && meta.session_id === null) {
               meta.session_id = u.sessionId;
               // Write a fresh copy: an old folder's isolation may have changed since this turn began.
@@ -728,6 +737,36 @@ async function turnMain(root: string, id: string): Promise<number> {
     // for a stop or a failure. It removes only this runner's lock.
     releaseLock(root, id, process.pid);
   }
+  return 0;
+}
+
+// --- acc ask ---------------------------------------------------------------
+// An agent whose CLI has no question tool asks with this command: the question
+// goes on the page like Claude's own (harness.ts claudeRequest).
+
+const ASK_USAGE = 'usage: acc ask "<question>" [--choice "<label>[: <description>]"]... [--multi] [--header <text>]';
+
+async function askMain(args: string[], root: string): Promise<number> {
+  const q: Question = { question: "", header: "", multi: false, choices: [] };
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--multi") q.multi = true;
+    else if ((a === "--choice" || a === "--header") && args[i + 1]?.trim()) {
+      const v = args[++i].trim();
+      const cut = v.indexOf(": ");
+      if (a === "--header") q.header = v;
+      else q.choices.push(cut > 0 ? { label: v.slice(0, cut).trim(), description: v.slice(cut + 2).trim() } : { label: v, description: "" });
+    } else if (!a.startsWith("-") && a.trim() && !q.question) q.question = a.trim();
+    else return errorLine(ASK_USAGE);
+  }
+  if (!q.question || (q.multi && !q.choices.length)) return errorLine(ASK_USAGE);
+  const session = process.env.ACC_SESSION;
+  const turn = session
+    ? chatDispatches(root, session).find((v) => v.meta.agent === process.env.ACC_AGENT && v.running)
+    : undefined;
+  if (!turn) return errorLine("acc: ask works only in a turn that the status page runs; ask in your reply instead");
+  appendItems(root, turn.id, [{ type: "question", at: stamp(), questions: [q] }]);
+  await writeOut(`${ASKED}\n`);
   return 0;
 }
 
@@ -1095,6 +1134,7 @@ export const COMMANDS: AccCommand[] = [
       + " attach|detach [<session>] <goal>, rename <session> <title>|--auto, archive|unarchive <session>..., snooze --until <iso> <session>..., unsnooze <session>..., rm <session>, ls [<project>] [--all] [--json]",
     run: chatMain,
   },
+  { name: "ask", summary: 'Ask the user a question from a session\'s turn: ask "<question>" [--choice "<label>[: <description>]"]... [--multi] [--header h]', run: askMain },
   { name: "chat", summary: "The old name of session; it still works", run: chatMain },
   { name: "sessions", summary: "The same as session ls: list the open sessions; --all adds the ended and archived ones", run: (a, r) => chatMain(["ls", ...a], r) },
   { name: "dashboard", summary: "Start, stop, or inspect the status page", run: script("bin/dashboard") },

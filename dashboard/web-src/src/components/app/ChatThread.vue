@@ -10,13 +10,16 @@
 // file in the project; a click asks the page to open it (open-file). `show`
 // filters the turns by harness ("all", or one harness); attach lines always show.
 // A message's pasted images show as thumbnails under it; a click opens one in ImageViewer.
+// A question with choices shows under the agent, unless the message box shows it
+// (asking); your answer shows as what you picked (AnswerList).
 // A message's date shows after its sender while you hover or focus the message.
 // Links in agent text: a web link opens in a new tab; a file link (lib/markdown.ts
 // fileLinks) asks the server which project file it names, then opens it (open-file).
 import { computed, nextTick, ref, watch } from "vue"
-import { ChevronDown, ChevronRight, CircleAlert, CircleX, FileText, KeyRound, Link2, SendHorizontal, Square, Terminal, Unlink } from "@lucide/vue"
+import { ChevronDown, ChevronRight, Circle, CircleAlert, CircleX, FileText, KeyRound, Link2, SendHorizontal, Square, Terminal, Unlink } from "@lucide/vue"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import AgentSignIn from "./AgentSignIn.vue"
+import AnswerList from "./AnswerList.vue"
 import BusyButton from "./BusyButton.vue"
 import IconTip from "./IconTip.vue"
 import HarnessMark from "./HarnessMark.vue"
@@ -26,11 +29,12 @@ import { agoDate, plural } from "@/lib/format"
 import { elapsed, useSecondClock } from "@/lib/clock"
 import { renderMarkdown } from "@/lib/markdown"
 import { agentLabel, chatEntries, goalChat, modelLabel, signInKeys, type GoalTurn, type ModelChoice, projectPathOf, splitAttachments, splitWork, type SentFile, type SessionLog, type WorkItem } from "@/lib/chat"
+import { answersByTurn, withoutQuotes, type Answer } from "@/lib/questions"
 import { fetchModels, imageUrl, resolveSessionPath, uploadUrl, type Attachments } from "@/lib/session-api"
 import FileIcon from "./files/FileIcon.vue"
 import { centerPath, fileName } from "@/lib/files"
 import { now } from "@/lib/store"
-import type { ChatEvent } from "@/lib/types"
+import type { ChatEvent, Question } from "@/lib/types"
 
 const props = defineProps<{
   chatId: string
@@ -45,6 +49,8 @@ const props = defineProps<{
   foldEarlier?: boolean
   /** By dispatch id, the minutes with no new log item of a stuck session (lib/queue.ts stuckMinutes): its working line turns red. */
   stuckMinutes?: Record<string, number>
+  /** The harness whose open questions the message box shows: they do not show here too. */
+  asking?: string | null
   /** Sends a message with that harness and model (Send again). */
   send: (b: { agent: string; model?: string; message: string } & Attachments) => Promise<void>
 }>()
@@ -54,7 +60,8 @@ const clock = useSecondClock()
 // key: stable while the session grows (a turn's key and its part of the turn),
 // so an open fold stays on its entry when a running turn above it gains items.
 type Entry = { key: string } & (
-  | { kind: "msg"; who: "user" | "agent"; at: string; text: string; harness: string; model: string | null; note?: string | null; images?: { n: number; name: string }[]; files?: SentFile[]; terminal?: boolean }
+  | { kind: "msg"; who: "user" | "agent"; at: string; text: string; harness: string; model: string | null; note?: string | null; images?: { n: number; name: string }[]; files?: SentFile[]; terminal?: boolean; answer?: { questions: Question[]; answers: Answer[] } }
+  | { kind: "question"; questions: Question[]; harness: string; underReply: boolean }
   | { kind: "event"; event: ChatEvent }
   | { kind: "work"; items: WorkItem[]; running: boolean }
   | { kind: "files"; paths: string[] }
@@ -67,11 +74,15 @@ type Entry = { key: string } & (
 const openTurns = ref(new Set<string>())
 /** A folded turn's line: the first line of its reply, else of your message. */
 const foldLine = (reply: string | null, user: string) =>
-  (reply ?? splitAttachments(user).text).split("\n").map((l) => l.replace(/[*_`#>]/g, "").trim()).find(Boolean) ?? ""
+  (reply ?? withoutQuotes(splitAttachments(user).text)).split("\n").map((l) => l.replace(/[*_`#>]/g, "").trim()).find(Boolean) ?? ""
 const entries = computed<Entry[]>(() => {
   const out: Entry[] = []
   const offers = signInKeys(goalChat(props.sessions))
   const all = chatEntries(props.sessions, props.events)
+  const turns = all.flatMap((e) => (e.kind === "turn" ? [e.turn] : []))
+  const answers = answersByTurn(turns.map((t) => ({ ...t, text: splitAttachments(t.user).text })))
+  // The questions in the message box are in the harness's newest turn.
+  const inBox = props.asking ? turns.filter((t) => t.harness === props.asking).at(-1) : null
   const newest = [...all].reverse().find((e) => e.kind === "turn" && (props.show === "all" || e.turn.harness === props.show))
   for (const e of all) {
     if (e.kind === "event") {
@@ -82,18 +93,19 @@ const entries = computed<Entry[]>(() => {
     const t = e.turn
     if (props.show !== "all" && t.harness !== props.show) continue
     if (props.foldEarlier && e !== newest) {
-      out.push({ key: `${t.key}:fold`, kind: "turn", turn: t.key, line: foldLine(splitWork(t.work).reply, t.user) })
+      out.push({ key: `${t.key}:fold`, kind: "turn", turn: t.key, line: foldLine(splitWork(t.work).reply ?? t.questions[0]?.question ?? null, t.user) })
       if (!openTurns.value.has(t.key)) continue
     }
     if (t.user) {
       // Attachments show as thumbnails and file chips, not as the file lines the agent got.
       const u = splitAttachments(t.user)
-      out.push({ key: `${t.key}:user`, kind: "msg", who: "user", at: t.at, text: u.text, harness: t.harness, model: t.model, note: t.note, images: u.images, files: u.files, terminal: t.terminal })
+      out.push({ key: `${t.key}:user`, kind: "msg", who: "user", at: t.at, text: u.text, harness: t.harness, model: t.model, note: t.note, images: u.images, files: u.files, terminal: t.terminal, answer: answers.get(t.key) })
     }
     // The reply (the last text) stays open; the texts and tools before it fold.
     const { work, reply } = splitWork(t.work)
     if (work.length) out.push({ key: `${t.key}:steps`, kind: "work", items: work, running: t.end === null })
     if (reply !== null) out.push({ key: `${t.key}:agent`, kind: "msg", who: "agent", at: t.until, text: reply, harness: t.harness, model: t.model })
+    if (t.questions.length && t !== inBox) out.push({ key: `${t.key}:question`, kind: "question", questions: t.questions, harness: t.harness, underReply: reply !== null })
     const paths = [...new Set(t.edits.flatMap((p) => centerPath(p, t.cwd, props.project) ?? []))]
     if (paths.length) out.push({ key: `${t.key}:files`, kind: "files", paths })
     if (t.end === "stopped") out.push({ key: `${t.key}:end`, kind: "stopped" })
@@ -228,6 +240,20 @@ const running = computed(() => props.sessions
             </li>
           </ul>
         </li>
+        <li :data-turn="turnOf(m.key)" v-else-if="m.kind === 'question'" class="flex gap-2.5">
+          <!-- The reply above has the logo already; the space stays. -->
+          <HarnessMark :agent="m.harness" class="mt-0.5 self-start" :class="m.underReply && 'invisible'" />
+          <div class="flex min-w-0 flex-1 flex-col gap-3 text-sm">
+            <div v-for="(q, k) in m.questions" :key="k" class="flex flex-col gap-1">
+              <p class="font-medium whitespace-pre-wrap [overflow-wrap:anywhere]">{{ q.question }}</p>
+              <ul v-if="q.choices.length" class="flex flex-col gap-0.5 text-muted-foreground">
+                <li v-for="c in q.choices" :key="c.label" class="flex items-start gap-2">
+                  <component :is="q.multi ? Square : Circle" class="mt-1 size-3 shrink-0" aria-hidden="true" /><span class="min-w-0 [overflow-wrap:anywhere]">{{ c.label }}</span>
+                </li>
+              </ul>
+            </div>
+          </div>
+        </li>
         <li :data-turn="turnOf(m.key)" v-else-if="m.kind === 'failed'" class="flex flex-col gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3.5 text-sm">
           <p class="flex items-center gap-2 font-medium text-destructive"><CircleX class="size-4 shrink-0" aria-hidden="true" />The turn failed
             <span class="ml-auto text-xs font-medium text-muted-foreground">{{ agentLabel(m.harness) }}</span></p>
@@ -264,6 +290,7 @@ const running = computed(() => props.sessions
               </span>
             </p>
             <div v-if="m.who === 'agent'" class="prose-goal text-sm [overflow-wrap:anywhere]" v-html="html(m.text)" />
+            <AnswerList v-else-if="m.answer" v-bind="m.answer" />
             <p v-else class="text-sm leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">{{ m.text }}</p>
             <ul v-if="m.images?.length" class="mt-2 flex flex-wrap gap-2" aria-label="Pasted images">
               <li v-for="(i, k) in m.images" :key="k" class="relative">

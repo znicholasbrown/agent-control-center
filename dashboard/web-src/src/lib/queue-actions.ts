@@ -7,19 +7,21 @@ import { SendHorizontal } from "@lucide/vue"
 import { stopTurn, unqueue } from "./dispatch"
 import { readDraft, writeDraft } from "./drafts"
 import { fileName } from "./files"
+import { readAnswers, type Asked } from "./questions"
 import { HOLD_MS, UNDO_MS, UNDO_TOAST_MS, newestSummary, pileOf, waits } from "./queue"
 import { fetchSession, sendToSession, type Attachments } from "./session-api"
 import { fetchState, harnessSessions, now, sessions } from "./store"
 import { router, ui, viewTo } from "./ui"
 import type { HarnessSession } from "./types"
 
-export type ReplyPayload = { agent: string; model?: string; message: string } & Attachments
+/** asked: the questions that the message answers, so an undo can open them again. */
+export type ReplyPayload = { agent: string; model?: string; message: string; asked?: Asked } & Attachments
 
-/** The app sessions whose newest summary asks you a question. */
+/** The app sessions that ask you a question: with choices (dispatch.asks), or in text, as their newest summary says. */
 export const asking = computed(() => {
   const rows = new Map<string, HarnessSession[]>()
   for (const r of harnessSessions.value) rows.set(r.chat_id, [...(rows.get(r.chat_id) ?? []), r])
-  return new Set([...rows].filter(([, r]) => newestSummary(r)?.asks).map(([id]) => id))
+  return new Set([...rows].filter(([, r]) => r.some((s) => s.dispatch?.asks) || newestSummary(r)?.asks).map(([id]) => id))
 })
 /** The Queue page's sessions, in Queue order. */
 export const queuePile = computed(() => pileOf(sessions.value, (s) => asking.value.has(s.id), now.value))
@@ -65,8 +67,12 @@ function putBack(id: string, b: ReplyPayload) {
     })),
   ]
   const taken = new Set(attachments.map((a) => a.n))
+  const answers = b.asked && readAnswers(b.message, b.asked.questions)
+  const texts = answers ? answers.map((a) => a.other) : [b.message]
+  if (now?.text) texts[0] = [texts[0], now.text].filter(Boolean).join("\n\n")
   writeDraft(id, {
-    text: [b.message, now?.text].filter(Boolean).join("\n\n"),
+    text: texts.filter(Boolean).join("\n\n"),
+    ...(answers ? { asked: { ...b.asked, sent: b.message }, picks: answers.map((a) => a.picks), texts } : {}),
     attachments: [...attachments, ...(now?.attachments ?? []).filter((a) => !taken.has(a.n))],
     agent: b.agent,
     model: b.model ?? "",

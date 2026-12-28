@@ -24,10 +24,15 @@
 // under draftKey, so a reload or a visit to another session does not lose it.
 // Only a send that the server took clears it. restore() puts the text of
 // queued messages back after a Stop.
+// Questions the agent asked with choices show at the top of the box
+// (QuestionBox), while they wait for an answer and the chosen harness is the one
+// that asked. Each question has its own picks and its own text. The button
+// and Enter go to the next question with no answer that you have not seen, else send. The
+// message holds every answer (lib/questions.ts answerText).
 // The New session screen uses the same box: slot "chips" goes above the text,
 // slot "start" at the start of the row.
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue"
-import { ArrowUp, FolderSearch, ListPlus, LoaderCircle, Paperclip, Square, Upload, X } from "@lucide/vue"
+import { ArrowRight, ArrowUp, FolderSearch, ListPlus, LoaderCircle, Paperclip, Square, Upload, X } from "@lucide/vue"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover"
@@ -35,9 +40,11 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import FileIcon from "./files/FileIcon.vue"
 import FileSearch from "./files/FileSearch.vue"
 import ModelPicker from "./ModelPicker.vue"
+import QuestionBox from "./QuestionBox.vue"
 import { AGENTS, agentLabel, attachmentRefs, dropRef, insertRef, modelSuggestions, projectPathOf, refSpans, splitAttachments, lastSent, goalChat, type SessionLog } from "@/lib/chat"
 import { imageUrl, uploadAttachment, type Attachments } from "@/lib/session-api"
 import { readDraft, writeDraft } from "@/lib/drafts"
+import { answerText, askedBy, isAnswered, nextUnanswered, takenBack, togglePick, type Answer, type Asked } from "@/lib/questions"
 import { noteModels, recentModels } from "@/lib/recent-models"
 import { fileName, folderOf, locate } from "@/lib/files"
 
@@ -46,7 +53,8 @@ const props = withDefaults(defineProps<{
   sessions?: SessionLog[]
   /** Harnesses that run a turn now. */
   runningAgents?: string[]
-  send: (b: { agent: string; model?: string; message: string } & Attachments) => Promise<void>
+  /** asked: the questions that the message answers. */
+  send: (b: { agent: string; model?: string; message: string; asked?: Asked } & Attachments) => Promise<void>
   /** Stops the harness's running turn. Without it, the button never stops. */
   stop?: (agent: string) => Promise<void>
   /** The session and its project, for adding project files. The New session screen has neither. */
@@ -54,17 +62,31 @@ const props = withDefaults(defineProps<{
   project?: string
   submitLabel?: string
   disabled?: boolean
+  /** The page takes 1 to 9 for the choices of a question (choose): show the keys. */
+  numberKeys?: boolean
   autofocus?: boolean
   /** Where the draft is kept in this browser: the session id, or "new" for the New session screen. */
   draftKey: string
 }>(), { sessions: () => [], runningAgents: () => [], submitLabel: "Send", disabled: false, autofocus: false })
 /** The error line under the box: a failed send, or one the page sets. */
 const error = defineModel<string | null>("error", { default: null })
+/** The harness whose questions this box shows; null: none. */
+const asking = defineModel<string | null>("asking", { default: null })
 
 // The harness and model picked in this box; null until a pick (or a draft) sets them.
 const picked = ref<string | null>(null)
 const pickedModel = ref<string | null>(null)
-const text = ref("")
+// One text for each question that shows; one text when there is none.
+const texts = ref<string[]>([""])
+const tab = ref(0)
+const text = computed({
+  get: () => texts.value[tab.value] ?? "",
+  set: (t: string) => { texts.value = texts.value.map((x, i) => (i === tab.value ? t : x)) },
+})
+const joined = (list: string[]) => list.filter((x) => x.trim()).join("\n\n")
+const allText = computed(() => joined(texts.value))
+/** Changes the attachment references in every text. */
+const inTexts = (change: (t: string) => string) => { texts.value = texts.value.map(change) }
 const sending = ref(false)
 const stopping = ref(false)
 const last = computed(() => lastSent(props.sessions))
@@ -84,6 +106,39 @@ watch(() => props.sessions, (s) => {
 }, { immediate: true })
 const busy = computed(() => props.runningAgents.includes(agent.value))
 
+// The questions: `asked` with its picks. They change only when other questions
+// open or these close; the text stays in the box either way.
+const asked = ref<Asked | null>(null)
+const picks = ref<string[][]>([])
+/** The questions that showed: the button does not go back to them. */
+const seen = ref(new Set<number>())
+/** The questions of the last send: the log can still show them as open for a moment. */
+const answeredId = ref<string | null>(null)
+const answers = computed<Answer[]>(() => texts.value.map((other, i) => ({ picks: picks.value[i] ?? [], other })))
+const showing = computed(() => (asked.value && !props.disabled && !busy.value && props.sessions.length ? asked.value : null))
+watch(() => showing.value?.agent ?? null, (a) => { asking.value = a })
+function setAsked(next: Asked | null) {
+  const text = allText.value
+  asked.value = next
+  picks.value = next ? next.questions.map(() => []) : []
+  texts.value = next ? next.questions.map((_, i) => (i ? "" : text)) : [text]
+  tab.value = 0
+  seen.value = new Set([0])
+}
+/** The question that the button goes to; null: it sends. A question that you saw can stay without an answer. */
+const nextTab = computed(() => (showing.value ? nextUnanswered(tab.value, answers.value, seen.value) : null))
+watch(tab, (t) => { seen.value = new Set(seen.value).add(t) })
+function pick(label: string) {
+  const q = showing.value?.questions[tab.value]
+  if (!q || sending.value) return
+  const first = !isAnswered(answers.value[tab.value])
+  picks.value = picks.value.map((p, i) => (i === tab.value ? togglePick(q, p, label) : p))
+  // The first pick of a one-answer question goes on, unless there is a preview to look at.
+  if (!first || q.multi || q.choices.some((c) => c.preview)) return
+  const next = nextUnanswered(tab.value, answers.value)
+  if (next !== null) tab.value = next
+}
+
 // Attachments, in the order they were added. An upload has `name` once it
 // is stored; a project file has `path` from the start.
 interface Attachment {
@@ -100,17 +155,23 @@ const attachments = ref<Attachment[]>([])
 let nextN = 1
 const ready = (a: Attachment) => !!(a.name || a.path)
 const uploading = computed(() => attachments.value.some((a) => !ready(a) && !a.failed))
-const hasText = computed(() => !!text.value.trim())
+const hasText = computed(() => (showing.value ? answers.value.some(isAnswered) : !!allText.value))
 const canSend = computed(() => !props.disabled && !sending.value && !uploading.value && hasText.value)
 const canStop = computed(() => busy.value && !!props.stop && !hasText.value)
 
 // The draft in localStorage (lib/drafts.ts). Attachments go in once they are stored.
 type Kept = Pick<Attachment, "n" | "kind" | "label" | "name" | "path" | "size">
-interface Draft { text: string; attachments?: Kept[]; images?: { n: number; name: string }[]; agent: string | null; model: string | null }
+interface Draft { asked?: Asked; picks?: string[][]; texts?: string[]; text: string; attachments?: Kept[]; images?: { n: number; name: string }[]; agent: string | null; model: string | null }
 function loadDraft() {
   const d = readDraft(props.draftKey) as Partial<Draft> | null
   if (!d || typeof d.text !== "string") return
-  text.value = d.text
+  texts.value = [d.text]
+  if (d.asked && Array.isArray(d.picks) && Array.isArray(d.texts) && d.texts.length === d.asked.questions.length) {
+    asked.value = d.asked
+    picks.value = d.picks
+    texts.value = d.texts
+    seen.value = new Set([0])
+  }
   picked.value = typeof d.agent === "string" ? d.agent : null
   // Drafts from before kept "" for "not picked" when no harness was picked.
   pickedModel.value = typeof d.model === "string" && (d.model || picked.value) ? d.model : null
@@ -123,10 +184,24 @@ function loadDraft() {
   nextN = Math.max(0, ...attachments.value.map((a) => a.n)) + 1
 }
 loadDraft()
-watch([text, attachments, picked, pickedModel], () => {
+// The open questions of the chosen harness, else the ones an undo took back. Nothing changes before the log is here.
+watch(() => {
+  if (props.disabled || !props.sessions.length) return undefined
+  const a = asked.value
+  // An undo stops the turn: wait until it shows as stopped.
+  if (busy.value) return a?.sent ? undefined : null
+  const open = askedBy(props.sessions, agent.value)
+  if (open && open.id !== answeredId.value) return open
+  return a && a.agent === agent.value && takenBack(a, props.sessions) ? a : null
+}, (next) => {
+  if (next !== undefined && next?.id !== asked.value?.id) setAsked(next)
+}, { immediate: true })
+watch([texts, picks, attachments, picked, pickedModel], () => {
   const kept: Kept[] = attachments.value.filter(ready).map(({ n, kind, label, name, path, size }) => ({ n, kind, label, name, path, size }))
-  if (!text.value && !kept.length) return writeDraft(props.draftKey, null)
-  const d: Draft = { text: text.value, attachments: kept, agent: picked.value, model: pickedModel.value }
+  const hasPicks = picks.value.some((p) => p.length)
+  if (!texts.value.some(Boolean) && !kept.length && !hasPicks) return writeDraft(props.draftKey, null)
+  const answer = asked.value ? { asked: asked.value, picks: picks.value, texts: texts.value } : {}
+  const d: Draft = { ...answer, text: asked.value ? allText.value : text.value, attachments: kept, agent: picked.value, model: pickedModel.value }
   writeDraft(props.draftKey, d)
 }, { deep: true })
 
@@ -168,11 +243,11 @@ function forget(a: Attachment) {
 }
 function remove(a: Attachment) {
   forget(a)
-  text.value = dropRef(text.value, a.n)
+  inTexts((t) => dropRef(t, a.n))
 }
 // An attachment whose every reference left the text goes too.
-watch(text, (t) => {
-  const refs = new Set(attachmentRefs(t))
+watch(texts, (all) => {
+  const refs = new Set(all.flatMap(attachmentRefs))
   for (const a of attachments.value) if (!refs.has(a.n)) forget(a)
 })
 onBeforeUnmount(() => { for (const a of attachments.value) if (a.preview) URL.revokeObjectURL(a.preview) })
@@ -214,7 +289,7 @@ async function addFiles(files: File[]) {
         // The server decides by the bytes: fix the reference when it disagrees with the browser's type.
         if (r.kind !== a.kind) {
           const [from, to] = r.kind === "image" ? ["File", "Image"] : ["Image", "File"]
-          text.value = text.value.replaceAll(`[${from} #${a.n}]`, `[${to} #${a.n}]`)
+          inTexts((t) => t.replaceAll(`[${from} #${a.n}]`, `[${to} #${a.n}]`))
         }
         patch(a.n, { name: r.name, kind: r.kind })
       },
@@ -247,7 +322,18 @@ function attach(dt: DataTransfer) {
   if (path) return void addPaths(path.split("\n").filter(Boolean))
   void addFiles([...dt.files])
 }
-defineExpose({ restore, attach, canTake })
+/** Picks choice n (from 1) of the question that shows. False: there is none. */
+function choose(n: number): boolean {
+  const c = showing.value?.questions[tab.value].choices[n - 1]
+  if (c) pick(c.label)
+  return !!c
+}
+function submitAnswer(): boolean {
+  if (!showing.value) return false
+  void submit()
+  return true
+}
+defineExpose({ restore, attach, canTake, choose, submitAnswer })
 
 function onPaste(e: ClipboardEvent) {
   const files = [...(e.clipboardData?.files ?? [])]
@@ -316,17 +402,25 @@ const where = (a: Attachment) => {
 }
 
 async function submit() {
+  if (sending.value) return
+  if (nextTab.value !== null) { tab.value = nextTab.value; return }
   if (!canSend.value) return
+  const a = showing.value
+  const message = a ? answerText(a.questions, answers.value) : text.value
   const m = model.value.trim() || undefined
-  const refs = new Set(attachmentRefs(text.value))
+  const refs = new Set(attachmentRefs(message))
   const live = attachments.value.filter((a) => ready(a) && refs.has(a.n))
   const images = live.filter((a) => a.kind === "image" && a.name).map((a) => ({ n: a.n, name: a.name! }))
   const files = live.filter((a) => a.kind === "file").map((a) => (a.path ? { n: a.n, path: a.path } : { n: a.n, name: a.name! }))
   sending.value = true
   error.value = null
   try {
-    await props.send({ agent: agent.value, model: m, message: text.value, images, files })
-    text.value = ""
+    await props.send({ agent: agent.value, model: m, message, images, files, ...(a ? { asked: a } : {}) })
+    if (a) answeredId.value = a.id
+    asked.value = null
+    picks.value = []
+    tab.value = 0
+    texts.value = [""]
     nextN = 1
   } catch (e) {
     error.value = (e as Error).message
@@ -350,7 +444,7 @@ function onEnter(e: KeyboardEvent) {
   e.preventDefault()
   void submit()
 }
-const buttonTip = computed(() => (canStop.value ? `Stop the ${agentLabel(agent.value)} turn`
+const buttonTip = computed(() => (nextTab.value !== null ? "Next question" : canStop.value ? `Stop the ${agentLabel(agent.value)} turn`
   : busy.value ? `${agentLabel(agent.value)} is working. The message runs when its turn ends.` : props.submitLabel))
 // One font and size for the box and the copy behind it, so the marks line up.
 const textClass = "px-2 py-1.5 text-sm leading-6 whitespace-pre-wrap [overflow-wrap:anywhere]"
@@ -361,6 +455,8 @@ const textClass = "px-2 py-1.5 text-sm leading-6 whitespace-pre-wrap [overflow-w
     <div class="relative flex flex-col gap-1.5 rounded-xl border bg-background p-2 shadow-xs focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50"
       :class="dragging && 'border-ring ring-[3px] ring-ring/50'"
       @dragover="onDragOver" @dragleave="dragging = false" @drop="onDrop">
+      <QuestionBox v-if="showing" v-model:tab="tab" :questions="showing.questions" :answers="answers" :number-keys="numberKeys" :disabled="sending"
+        @pick="pick" @next="submit" />
       <ul v-if="attachments.length" class="flex flex-wrap gap-2 px-1 pt-1" aria-label="Attachments">
         <li v-for="a in attachments" :key="a.n" class="group relative" @mouseenter="hovered = a.n" @mouseleave="hovered = null"
           @focusin="hovered = a.n" @focusout="hovered = null">
@@ -436,9 +532,10 @@ const textClass = "px-2 py-1.5 text-sm leading-6 whitespace-pre-wrap [overflow-w
           <TooltipTrigger as-child>
             <span class="ml-auto inline-flex" tabindex="-1">
               <Button :type="canStop ? 'button' : 'submit'" size="icon-sm" :aria-label="buttonTip"
-                :disabled="canStop ? stopping : !canSend" @click.prevent="onButton">
+                :disabled="nextTab === null && (canStop ? stopping : !canSend)" @click.prevent="onButton">
                 <LoaderCircle v-if="sending || stopping" class="animate-spin" />
                 <Square v-else-if="canStop" class="fill-current" />
+                <ArrowRight v-else-if="nextTab !== null" />
                 <ListPlus v-else-if="busy" />
                 <ArrowUp v-else />
               </Button>

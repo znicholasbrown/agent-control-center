@@ -12,6 +12,7 @@ import { renderDoc } from "../dashboard/web-src/src/lib/markdown-view.ts";
 import { moveTab, startingTabs, stepTab, tabHotkey, withTab, withoutTab } from "../dashboard/web-src/src/lib/tabs.ts";
 import { renderMarkdown } from "../dashboard/web-src/src/lib/markdown.ts";
 import { parseDiff } from "../dashboard/web-src/src/lib/diff.ts";
+import { answersByTurn, answerText, askedBy, nextUnanswered, openQuestions, readAnswers, takenBack, togglePick, withoutQuotes } from "../dashboard/web-src/src/lib/questions.ts";
 import type { ChatItem } from "../dashboard/web-src/src/lib/types.ts";
 
 const at = "2026-12-14T10:00:00Z";
@@ -675,4 +676,75 @@ test("mergeRecent keeps each harness and model once, newest first, at most max",
   assert.deepEqual(mergeRecent(list, seen).map((r) => `${r.agent}:${r.model}@${r.at.slice(11, 13)}`),
     ["claude:claude-opus-5-5@12", "codex:gpt-6.2-sol@11", "codex:gpt-6.1-terra@09"]);
   assert.equal(mergeRecent(list, seen, 2).length, 2);
+});
+
+const color = { question: "Which color?\nPick one.", header: "Color", multi: false, choices: [{ label: "Red", description: "" }, { label: "Blue", description: "" }] };
+const parts = { question: "Which parts?", header: "", multi: true, choices: [{ label: "A", description: "" }, { label: "B", description: "" }] };
+
+test("an answer reads back from its message", () => {
+  const cases = [
+    [{ picks: ["Blue"], other: "" }, { picks: ["A", "B"], other: "" }],
+    [{ picks: [], other: "Green\n\n- not a choice" }, { picks: ["A"], other: "and more" }],
+  ];
+  for (const c of cases) assert.deepEqual(readAnswers(answerText([color, parts], c), [color, parts]), c);
+  assert.equal(answerText([color], [{ picks: ["Blue"], other: "" }]), "> Which color?\n> Pick one.\n- Blue");
+  assert.equal(readAnswers("Blue, please", [color]), null);
+  assert.equal(readAnswers("anything", []), null);
+});
+
+test("an answer marks the questions it leaves out", () => {
+  const left = [{ picks: ["Red"], other: "" }, { picks: [], other: " " }];
+  const text = answerText([color, parts], left);
+  assert.equal(text, "> Which color?\n> Pick one.\n- Red\n\n> Which parts?\nNo answer");
+  assert.deepEqual(readAnswers(text, [color, parts]), [{ picks: ["Red"], other: "" }, { picks: [], other: "" }]);
+  assert.equal(withoutQuotes(text).trim().split("\n")[0], "- Red");
+});
+
+test("a pick replaces, adds in the question's order, or goes away", () => {
+  assert.deepEqual(togglePick(color, ["Red"], "Blue"), ["Blue"]);
+  assert.deepEqual(togglePick(color, ["Red"], "Red"), []);
+  assert.deepEqual(togglePick(parts, ["B"], "A"), ["A", "B"]);
+  assert.deepEqual(togglePick(parts, ["A", "B"], "A"), ["B"]);
+});
+
+test("the next question has no answer, wraps around, and can skip the ones you saw", () => {
+  const no = { picks: [], other: "" }, yes = { picks: ["x"], other: "" };
+  assert.equal(nextUnanswered(0, [yes, yes, no]), 2);
+  assert.equal(nextUnanswered(2, [no, yes, yes]), 0);
+  assert.equal(nextUnanswered(2, [no, yes, yes], new Set([0, 2])), null);
+  assert.equal(nextUnanswered(0, [no]), null);
+});
+
+test("open questions of a harness, and the ones an undo took back", () => {
+  const ask: ChatItem = { type: "question", at, questions: [color] };
+  const log = (items: ChatItem[], running = false) =>
+    [{ meta: { dispatch_id: "d1", agent: "claude" }, items, running, stale: false }] as unknown as Parameters<typeof askedBy>[0];
+  const asked = askedBy(log([user("a"), ask]), "claude");
+  assert.deepEqual(asked, { id: "d1:1", agent: "claude", questions: [color] });
+  assert.equal(askedBy(log([user("a"), ask]), "codex"), null);
+  assert.equal(askedBy(log([user("a"), ask], true), "claude"), null);
+  const sent = answerText([color], [{ picks: ["Red"], other: "" }]);
+  const answeredLog = [user("a"), ask, user(sent), { type: "stopped", at } as ChatItem];
+  assert.equal(askedBy(log(answeredLog), "claude"), null);
+  assert.equal(takenBack({ ...asked!, sent }, log(answeredLog)), true);
+  assert.equal(takenBack(asked!, log(answeredLog)), false);
+  assert.equal(takenBack({ ...asked!, sent }, log([...answeredLog, user("next")])), false);
+});
+
+test("the turn that answers has the questions and the answers, also after a stopped answer", () => {
+  const sent = answerText([color], [{ picks: ["Red"], other: "" }]);
+  const t = (key: string, text: string, questions = [] as typeof color[]) => ({ key, dispatchId: "d1", text, questions });
+  const m = answersByTurn([t("1", "a", [color]), t("2", sent), t("3", sent), t("4", "b")]);
+  assert.deepEqual([...m.keys()], ["2", "3"]);
+  assert.deepEqual(m.get("2")!.answers, [{ picks: ["Red"], other: "" }]);
+});
+
+test("a question is open until the next message, and belongs to its turn", () => {
+  const ask: ChatItem = { type: "question", at, questions: [color] };
+  const end: ChatItem = { type: "turn_end", at, ok: true, exit_code: 0, tokens };
+  assert.deepEqual(openQuestions([user("a"), ask, { ...ask, questions: [parts] }, end]), [color, parts]);
+  assert.deepEqual(openQuestions([user("a"), ask, end, user("b")]), []);
+  const [t] = chatTurns([user("a"), ask, end], false);
+  assert.deepEqual(t.questions, [color]);
+  assert.equal((t.end as { ok: boolean }).ok, true);
 });

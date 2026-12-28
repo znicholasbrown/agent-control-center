@@ -1,7 +1,7 @@
 // The dispatch session's items grouped into turns: each user message starts a
 // turn, and the tool lines, agent text, and end that follow belong to it.
 // Pure, so the unit tests import it without the page (tests/web-chat.test.ts).
-import type { ChatEvent, ChatItem, HarnessSession, SessionLogs, Goal, Tokens } from "./types"
+import type { ChatEvent, ChatItem, HarnessSession, Question, SessionLogs, Goal, Tokens } from "./types"
 
 export const STALE_ERROR = "The turn stopped without finishing"
 
@@ -17,6 +17,8 @@ export interface ChatTurn {
   work: WorkItem[]
   /** The paths the turn's edit tools changed, once each, as the tools gave them (absolute or relative to the session's cwd). */
   edits: string[]
+  /** The questions the agent asked in the turn, with their choices. */
+  questions: Question[]
   /** null while the turn runs. */
   end: TurnEnd | "stopped" | null
 }
@@ -26,11 +28,11 @@ export interface ChatTurn {
 function grouped(items: ChatItem[], stale: boolean): { turn: ChatTurn; first: ChatItem; last: ChatItem }[] {
   const out: { turn: ChatTurn; first: ChatItem; last: ChatItem }[] = []
   const current = (i: ChatItem): ChatTurn => {
-    if (!out.length) out.push({ turn: { user: "", agent: [], tools: [], work: [], edits: [], end: null }, first: i, last: i })
+    if (!out.length) out.push({ turn: { user: "", agent: [], tools: [], work: [], edits: [], questions: [], end: null }, first: i, last: i })
     return out[out.length - 1].turn
   }
   for (const i of items) {
-    if (i.type === "user") out.push({ turn: { user: i.text, agent: [], tools: [], work: [], edits: [], end: null }, first: i, last: i })
+    if (i.type === "user") out.push({ turn: { user: i.text, agent: [], tools: [], work: [], edits: [], questions: [], end: null }, first: i, last: i })
     else if (i.type === "agent") {
       const t = current(i)
       t.agent.push(i.text)
@@ -42,6 +44,7 @@ function grouped(items: ChatItem[], stale: boolean): { turn: ChatTurn; first: Ch
       t.work.push({ kind: "tool", name: i.name, summary: i.summary })
       if (i.action === "edit") for (const p of i.paths ?? []) if (!t.edits.includes(p)) t.edits.push(p)
     }
+    else if (i.type === "question") current(i).questions.push(...i.questions)
     else if (i.type === "stopped") current(i).end = "stopped"
     else current(i).end = { ok: i.ok, error: i.error ?? null, tokens: i.tokens, ...(i.model ? { model: i.model } : {}), ...(i.error_kind ? { error_kind: i.error_kind } : {}) }
     out[out.length - 1].last = i
