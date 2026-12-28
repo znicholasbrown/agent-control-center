@@ -188,7 +188,7 @@ const openPalette = () => { paletteOpen.value = true }
     <NewProjectDialog />
     <NewGoalDialog />
     <CenterFavicon />
-    <Toaster position="bottom-center" rich-colors />
+    <Toaster position="bottom-center" rich-colors close-button />
   </TooltipProvider>
   </ConfigProvider>
 </template>
