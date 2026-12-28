@@ -410,7 +410,7 @@ Releases, and Settings. The page opens on the Queue.
 
 | View | What it shows |
 |---|---|
-| Queue | Every session that is not archived or snoozed, from the status page or a terminal, one card at a time. Sessions that wait for your reply come first: questions, then the longest wait. Lost, working, idle, and ended sessions follow. The count on the icon is the sessions that wait for you. |
+| Queue | Every session that is not archived or snoozed, from the status page or a terminal, one card at a time. Sessions that wait for your reply come first: questions, then the longest wait. Lost, working, idle, and ended sessions follow. The count on the icon is the sessions that wait for you. The page around the card is dim until the mouse or keyboard focus is in the icon bar or the header. |
 | Focus | The session tabs. Opens the last tab you used, or a New session tab. |
 | Goals | Goals by goal file `status:` and project status: Active, Paused, Needs cleanup, and Finished. |
 | Projects | A card per project: status, disk use, and clones that no worktree or open goal uses. Finished projects have their own tab. |
