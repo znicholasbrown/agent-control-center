@@ -35,6 +35,11 @@ for agent in claude codex; do
 # One JSON line per run: the argv, the folder, and the dispatch env.
 # An unset variable logs as __unset__, so that unset and empty differ.
 argv="\$(printf '%s\\0' "\$@" | jq -Rsc 'split("\\u0000")[:-1]')"
+# Claude gets its message on stdin: log it as the last argument, where Codex has it.
+case "$agent \$*" in
+  claude*stream-json*) IFS= read -r line
+    argv="\$(jq -c --argjson l "\$line" '. + [\$l.message.content]' <<<"\$argv")" ;;
+esac
 jq -nc --arg name "$agent" --arg cwd "\$(pwd -P)" --arg mode "\${ACC_MODE-__unset__}" \\
   --arg goal "\${ACC_GOAL-__unset__}" --arg chat "\${ACC_CHAT-__unset__}" --arg agent "\${ACC_AGENT-__unset__}" \\
   --arg path0 "\${PATH%%:*}" --argjson argv "\$argv" \\
@@ -73,11 +78,17 @@ unset ACC_CHAT ACC_AGENT ACC_GOAL
 DEMO="$(cd "$C/projects/demo" && pwd -P)"
 CD="$C/.state/sessions"
 DD="$C/.state/dispatch"
+# What a harness without a question tool gets before the line about secrets.
+ASK_HELP='To ask the user a question with choices, run `acc ask "<question>" --choice "<label>: <description>" --choice ...` and end your turn. '
+SECRETS='Answers to your questions are stored on disk: never ask for a password, a token, or another secret.'
 ATTACH_HELP='When this session starts work on a goal, attach it with `acc session attach <goal>`. A session has one goal: attaching a goal detaches the current one. Detach a finished one with `acc session detach <goal>`. For new work, create the goal with `goal-new <goal>`, and its worktree with `wt-new <repo> <goal>` when you start to edit code, then attach the goal.'
+# TO: the harness, claude by default.
 chat_prompt() {
   printf 'You work in the control-center project demo, in %s.\nGoal:\n' "$C/projects/demo"
   for t in "$@"; do printf -- '- demo/%s: read %s first.\n' "$t" "$C/projects/demo/goals/$t.md"; done
-  printf '%s' "$ATTACH_HELP"
+  printf '%s\n' "$ATTACH_HELP"
+  [ "${TO-claude}" != codex ] || printf '%s' "$ASK_HELP"
+  printf '%s' "$SECRETS"
 }
 
 fail=0
@@ -144,7 +155,7 @@ check "a codex send creates a second dispatch in the chat" \
 check "the codex note lists the Claude session" \
   'grep -qxF -- "- Claude $cl: 1 new turn since your last message. Log: $DD/$cl/turns.jsonl" <<<"$(last_user "$cx" note)"'
 check "the codex first prompt is the chat prompt, the note, then the message" \
-  '[ "$(jq -r ".argv[-1]" "$STUB_LOG")" = "$(chat_prompt t1)"$'"'"'\n\n'"'"'"$(last_user "$cx" note)"$'"'"'\n\ntwo'"'"' ]'
+  '[ "$(jq -r ".argv[-1]" "$STUB_LOG")" = "$(TO=codex chat_prompt t1)"$'"'"'\n\n'"'"'"$(last_user "$cx" note)"$'"'"'\n\ntwo'"'"' ]'
 check "the title stays after the second message" '[ "$(jq -r .title "$CD/$chat/meta.json")" = "Fix the login page" ]'
 
 reset

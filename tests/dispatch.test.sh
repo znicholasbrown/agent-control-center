@@ -20,7 +20,7 @@ printf -- '---\nname: Demo\nslug: demo\nstatus: active\nrepos: []\n---\n' >"$C/p
 # Each `acc dispatch <project>/<goal>` starts its own one-goal chat. Notes
 # only list the sessions of one chat, so the groups that test notes add the
 # second session with `acc session send`.
-for t in t1 nomsg cx model notes iso idle par stop cstop; do
+for t in t1 nomsg cx model notes iso idle par stop cstop ask; do
   printf -- '---\nstatus: active\n---\nBody\n' >"$C/projects/demo/goals/$t.md"
 done
 # A goal bound to a worktree: its dispatches still run in the project folder.
@@ -38,6 +38,11 @@ for agent in claude codex; do
 # One JSON line per run: the argv, the folder, and the dispatch env.
 # The argv goes through stdin: jq would read "-p" and similar as its own options.
 argv="\$(printf '%s\\0' "\$@" | jq -Rsc 'split("\\u0000")[:-1]')"
+# Claude gets its message on stdin: log it as the last argument, where Codex has it.
+case "$agent \$*" in
+  claude*stream-json*) IFS= read -r line
+    argv="\$(jq -c --argjson l "\$line" '. + [\$l.message.content]' <<<"\$argv")" ;;
+esac
 jq -nc --arg name "$agent" --arg cwd "\$(pwd -P)" --arg mode "\${ACC_MODE-}" --arg goal "\${ACC_GOAL-}" \\
   --argjson argv "\$argv" '{name: \$name, argv: \$argv, cwd: \$cwd, mode: \$mode, goal: \$goal}' >>"\$STUB_LOG"
 echo "STUB_ARGV=\$*" >>"\$STUB_LOG.argv"
@@ -65,6 +70,17 @@ if [ -n "\${STUB_SLEEP-}" ]; then
   # sleep must not hold stdout open after this script is killed
   sleep "\$STUB_SLEEP" </dev/null >/dev/null 2>&1 &
   wait \$!
+fi
+# STUB_RUN: a command that the agent runs during its turn
+[ -n "\${STUB_RUN-}" ] && eval "\$STUB_RUN"
+# STUB_ASK: after a control request, read the runner's reply, then wait for the end of stdin
+if [ -n "\${STUB_ASK-}" ]; then
+  while IFS= read -r l <&3; do
+    printf '%s\n' "\$l"
+    case "\$l" in *control_request*) IFS= read -r reply; echo "\$reply" >"$TMP/reply" ;; esac
+  done 3<"\$fixture"
+  cat >/dev/null
+  exit 0
 fi
 echo "this line is not JSON"
 tail -n +\$((early + 1)) "\$fixture"
@@ -104,11 +120,17 @@ export HOME="$H"
 export PATH="$STUBS:$PATH"
 
 DEMO="$(cd "$C/projects/demo" && pwd -P)"
+# What a harness without a question tool gets before the line about secrets.
+ASK_HELP='To ask the user a question with choices, run `acc ask "<question>" --choice "<label>: <description>" --choice ...` and end your turn. '
+SECRETS='Answers to your questions are stored on disk: never ask for a password, a token, or another secret.'
 # The first prompt of a dispatch: the chat prompt with its one goal.
+# $2: the harness, claude by default.
 prompt_for() {
   printf 'You work in the control-center project demo, in %s.\nGoal:\n- demo/%s: read %s first.\n' \
     "$C/projects/demo" "$1" "$C/projects/demo/goals/$1.md"
   printf '%s\n' 'When this session starts work on a goal, attach it with `acc session attach <goal>`. A session has one goal: attaching a goal detaches the current one. Detach a finished one with `acc session detach <goal>`. For new work, create the goal with `goal-new <goal>`, and its worktree with `wt-new <repo> <goal>` when you start to edit code, then attach the goal.'
+  [ "${2-}" != codex ] || printf '%s' "$ASK_HELP"
+  printf '%s\n' "$SECRETS"
 }
 PROMPT="$(prompt_for t1)"
 DD="$C/.state/dispatch"
@@ -147,7 +169,7 @@ check "items are user, tool, agent, turn_end" '[ "$(types "$id")" = "user,tool,a
 check "user item text is the message" '[ "$(jq -r "select(.type==\"user\").text" "$DD/$id/turns.jsonl")" = hello ]'
 check "items carry a time" '[ "$(jq -r "select(.at == null) | .type" "$DD/$id/turns.jsonl")" = "" ]'
 check "turn_end ok with tokens" 'jq -e "select(.type==\"turn_end\") | .ok == true and .exit_code == 0 and .tokens.output == 95" "$DD/$id/turns.jsonl" >/dev/null'
-want="$(jq -nc --arg id "$id" --arg p "$PROMPT"$'\n\nhello' '["-p","--session-id",$id,"--permission-mode","auto","--output-format","stream-json","--verbose","--",$p]')"
+want="$(jq -nc --arg id "$id" --arg p "$PROMPT"$'\n\nhello' '["-p","--session-id",$id,"--permission-mode","auto","--output-format","stream-json","--verbose","--input-format","stream-json","--permission-prompt-tool","stdio","--disallowedTools=EnterPlanMode,ExitPlanMode,SendToProject,SendToProjectContext",$p]')"
 check "stub argv is the first-turn line" '[ "$(jq -c .argv "$STUB_LOG")" = "$want" ]'
 check "harness runs in the project folder" '[ "$(jq -r .cwd "$STUB_LOG")" = "$DEMO" ]'
 check "env has ACC_MODE=dispatched and ACC_GOAL" '[ "$(jq -r "[.mode,.goal]|join(\",\")" "$STUB_LOG")" = "dispatched,demo/t1" ]'
@@ -161,13 +183,13 @@ first="$id"
 reset
 disp --id "$first" --wait "go on"
 check "--id prints the same id" '[ $rc = 0 ] && [ "$id" = "$first" ]'
-want="$(jq -nc --arg id "$first" '["-p","--resume",$id,"--permission-mode","auto","--output-format","stream-json","--verbose","--","go on"]')"
+want="$(jq -nc --arg id "$first" '["-p","--resume",$id,"--permission-mode","auto","--output-format","stream-json","--verbose","--input-format","stream-json","--permission-prompt-tool","stdio","--disallowedTools=EnterPlanMode,ExitPlanMode,SendToProject,SendToProjectContext","go on"]')"
 check "later Claude turn uses --resume" '[ "$(jq -c .argv "$STUB_LOG")" = "$want" ]'
 check "later turn appends user go on" '[ "$(jq -r "select(.type==\"user\").text" "$DD/$id/turns.jsonl" | tail -1)" = "go on" ]'
 reset
 disp --id "$first" --wait -- "- fix the tests"
 check "a message that starts with a dash: --wait exits 0" '[ $rc = 0 ]'
-check "a message that starts with a dash follows --" '[ "$(jq -c ".argv[-2:]" "$STUB_LOG")" = "[\"--\",\"- fix the tests\"]" ]'
+check "a message that starts with a dash goes on stdin" '[ "$(jq -r ".argv[-1]" "$STUB_LOG")" = "- fix the tests" ]'
 
 # --- a goal with a worktree ----------------------------------------------------------
 reset
@@ -184,14 +206,14 @@ check "no message: prompt is the chat prompt only" '[ "$(jq -r ".argv[-1]" "$STU
 # --- model --------------------------------------------------------------------------
 reset
 disp demo/t1 --model opus-x --wait hi
-check "--model goes before the prompt" '[ "$(jq -c ".argv[-4:-2]" "$STUB_LOG")" = "[\"--model\",\"opus-x\"]" ]'
+check "--model goes last" '[ "$(jq -c ".argv[-3:-1]" "$STUB_LOG")" = "[\"--model\",\"opus-x\"]" ]'
 
 # --- Codex -------------------------------------------------------------------------
 reset
 disp demo/cx --agent codex --wait hello
 check "codex first turn exits 0" '[ $rc = 0 ]'
 check "codex meta session_id is the thread id" '[ "$(jq -r .session_id "$DD/$id/meta.json")" = 01a2771f-5993-75b3-ace7-616e0f506fd2 ]'
-want="$(jq -nc --arg p "$(prompt_for cx)"$'\n\nhello' '["exec","--json","--approve-for-me","--",$p]')"
+want="$(jq -nc --arg p "$(prompt_for cx codex)"$'\n\nhello' '["exec","--json","--approve-for-me","--",$p]')"
 check "codex first-turn argv" '[ "$(jq -c .argv "$STUB_LOG")" = "$want" ]'
 check "codex items" '[ "$(types "$id")" = "user,agent,tool,agent,turn_end" ]'
 codex_id="$id"
@@ -272,7 +294,7 @@ check "the stopped turn pushed" '[ "$(tail -1 "$TMP/sync.log")" = push ]'
 check "--stop exits 1 when no turn runs" '[ $rc = 1 ]'
 reset
 disp --id "$stop" --wait more
-want="$(jq -nc --arg id "$stop" '["-p","--resume",$id,"--permission-mode","auto","--output-format","stream-json","--verbose","--","more"]')"
+want="$(jq -nc --arg id "$stop" '["-p","--resume",$id,"--permission-mode","auto","--output-format","stream-json","--verbose","--input-format","stream-json","--permission-prompt-tool","stdio","--disallowedTools=EnterPlanMode,ExitPlanMode,SendToProject,SendToProjectContext","more"]')"
 check "after a stopped first Claude turn, --id resumes the session" '[ $rc = 0 ] && [ "$(jq -c .argv "$STUB_LOG")" = "$want" ]'
 
 # --- stop a harness that ignores SIGTERM ----------------------------------------------------
@@ -422,7 +444,7 @@ csend() { "$ACC" chat send "$(jq -r .chat_id "$DD/$1/meta.json")" --agent "$2" -
 csend "$na" codex two
 nb="$id"
 want="$(note1 Claude "$na" "1 new turn since your last message")"
-check "a first turn puts the note between the goal prompt and the message" '[ "$(jq -r ".argv[-1]" "$STUB_LOG")" = "$(prompt_for notes)"$'"'"'\n\n'"'"'"$want"$'"'"'\n\ntwo'"'"' ]'
+check "a first turn puts the note between the goal prompt and the message" '[ "$(jq -r ".argv[-1]" "$STUB_LOG")" = "$(prompt_for notes codex)"$'"'"'\n\n'"'"'"$want"$'"'"'\n\ntwo'"'"' ]'
 check "the first turn stores the note on the user item" '[ "$(jq -r "select(.type==\"user\").note" "$DD/$nb/turns.jsonl")" = "$want" ]'
 reset
 disp --id "$na" --wait three
@@ -501,5 +523,24 @@ check "a turn on B runs while A runs a turn" '[ $rc = 0 ] && [ -e "$DD/$pa/turn.
 got="$(jq -rs "map(select(.type==\"user\"))[-1].note" "$DD/$pb/turns.jsonl")"
 check "B's note says that A runs a turn now" '[ "$(wc -l <<<"$got" | tr -d " ")" = 3 ] && sed -n 2p <<<"$got" | grep -qxE -- "- Claude $pa: [0-9]+ new turns? since your last message, running a turn now\. Log: $DD/$pa/turns\.jsonl"'
 wait_for 10 'unlocked "$pa"'
+
+# --- questions ----------------------------------------------------------------------------------
+reset
+STUB_ASK=1 STUB_FIXTURE="$FIX/claude-question.jsonl" disp demo/ask --wait hello
+qa="$id"
+check "a turn that ends with a question exits 0" '[ $rc = 0 ] && [ "$(types "$qa")" = user,question,turn_end ]'
+check "the question keeps its choices" '[ "$(jq -c "select(.type==\"question\").questions[0] | [.question, .multi, [.choices[].label]]" "$DD/$qa/turns.jsonl")" = "[\"Which color do you want?\",false,[\"Red\",\"Blue\"]]" ]'
+check "the agent is told to end its turn" '[ "$(jq -r .response.response.behavior "$TMP/reply")" = deny ] && grep -q "End your turn now" "$TMP/reply"'
+reset
+csend "$qa" codex hi
+qc="$id"
+ask="acc ask 'Which one?' --choice 'One: the first: it is small' --choice Two --multi"
+STUB_RUN="$ask >$TMP/ask.out" disp --id "$qc" --wait again
+check "acc ask in a Codex turn stores the question" '[ $rc = 0 ] && [ "$(jq -c "select(.type==\"question\").questions" "$DD/$qc/turns.jsonl")" = "[{\"question\":\"Which one?\",\"header\":\"\",\"multi\":true,\"choices\":[{\"label\":\"One\",\"description\":\"the first: it is small\"},{\"label\":\"Two\",\"description\":\"\"}]}]" ]'
+check "acc ask tells the agent to end its turn" 'grep -q "End your turn now" "$TMP/ask.out"'
+env -u ACC_SESSION "$ACC" ask "Which one?" 2>"$TMP/err"; rc=$?
+check "acc ask outside a turn exits 2" '[ $rc = 2 ] && grep -q "^acc: ask works only in a turn" "$TMP/err"'
+"$ACC" ask --choice a 2>"$TMP/err"; rc=$?
+check "acc ask without a question exits 2 with usage" '[ $rc = 2 ] && grep -q "^usage: acc ask" "$TMP/err"'
 
 exit $fail
