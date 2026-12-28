@@ -243,6 +243,8 @@ async function onScrollTurn(turn: string) {
 // before its turn starts; Stop drops them all and the thread hands their text
 // back to the message box (restore).
 const composer = ref<InstanceType<typeof ChatComposer> | null>(null)
+/** The harness whose questions the message box shows. */
+const asking = ref<string | null>(null)
 const queued = computed(() => logs.value
   .flatMap((x) => (x.queue ?? []).map((q) => ({ ...q, harness: x.meta.agent, dispatchId: x.meta.dispatch_id, text: splitAttachments(q.message).text })))
   .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0)))
@@ -333,7 +335,7 @@ watch(log, async (l, old) => {
           <div class="mx-auto w-full max-w-[780px] px-5 py-6">
             <p v-if="loadError && !log" class="text-sm text-destructive" role="alert">Could not load this session: {{ loadError }}</p>
             <p v-else-if="!log" class="text-sm text-muted-foreground">Loading…</p>
-            <ChatThread v-else ref="thread" :chat-id="id" :project="log.chat.project ?? ''" :sessions="logs" :events="log.chat.events" :show="show" :running-ids="runningIds" :send="send"
+            <ChatThread v-else ref="thread" :chat-id="id" :project="log.chat.project ?? ''" :sessions="logs" :events="log.chat.events" :show="show" :running-ids="runningIds" :asking="asking" :send="send"
               @changed="reload" @error="onError" @open-file="onOpenFile" />
           </div>
         </div>
@@ -375,7 +377,7 @@ watch(log, async (l, old) => {
             </section>
             <p v-if="error" class="mt-2 text-sm text-destructive" role="alert">{{ error }}</p>
           </template>
-          <ChatComposer v-if="!outside" v-show="!terminal" ref="composer" v-model:error="error" :draft-key="id" :chat="id" :project="log?.chat.project ?? undefined" :sessions="logs" :running-agents="runningAgents"
+          <ChatComposer v-if="!outside" v-show="!terminal" ref="composer" v-model:error="error" v-model:asking="asking" :draft-key="id" :chat="id" :project="log?.chat.project ?? undefined" :sessions="logs" :running-agents="runningAgents"
             :send="send" :stop="stop" :disabled="!log || !!terminal" />
         </div>
       </div>

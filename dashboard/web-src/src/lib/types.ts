@@ -144,7 +144,7 @@ export interface HarnessSession {
   /** Null when the agent has no resume command. */
   resume: string | null
   /** Set when the page started the session without a terminal (a dispatch). */
-  dispatch?: { id: string; running: boolean; failed: boolean; tokens: Tokens; agent?: string; isolated?: boolean; chat_id?: string | null } | null
+  dispatch?: { id: string; running: boolean; failed: boolean; tokens: Tokens; agent?: string; isolated?: boolean; chat_id?: string | null; /** It asked a question that has no answer yet. */ asks?: boolean } | null
   /** Set when a session's session runs in a terminal now (mode is then interactive). */
   terminal?: { pid: number }
   /**
@@ -174,6 +174,11 @@ export interface SubagentRecord {
 /** Token counts of a dispatched session, summed over its turns. */
 export interface Tokens { input: number; output: number; cache_read: number }
 
+/** preview: text that shows what the choice means, such as a layout or code. */
+export interface Choice { label: string; description: string; preview?: string }
+/** One question an agent asks you. No choices: you answer in text. You can always answer in text instead. */
+export interface Question { question: string; header: string; multi: boolean; choices: Choice[] }
+
 /** One stored item of a dispatched session (server dispatch-types.ts). */
 export type ChatItem =
   // model: the model the turn ran with (null: the harness default).
@@ -183,6 +188,8 @@ export type ChatItem =
   | { type: "agent"; text: string; at: string }
   // paths and action: the files a Read or edit tool touched (other tools have neither).
   | { type: "tool"; name: string; summary: string; at: string; paths?: string[]; action?: "read" | "edit" }
+  // The turn ends after it; the next user message is the answer (lib/questions.ts).
+  | { type: "question"; at: string; questions: Question[] }
   | { type: "turn_end"; at: string; ok: boolean; exit_code: number | null; tokens: Tokens | null; error?: string; error_kind?: "auth"; model?: string }
   | { type: "stopped"; at: string }
 
