@@ -136,7 +136,8 @@ printf '{"type":"user","text":"yo","at":"2026-12-14T11:00:01Z"}\n' >"$C/.state/d
 # isolation in its own file, as `acc dispatch --isolate` writes it
 DID3=bbbbbbbb-0000-0000-0000-000000000003
 mkdir -p "$C/.state/dispatch/$DID3"
-printf '{"dispatch_id":"%s","agent":"claude","model":null,"goal":"p/u","cwd":"/x","session_id":"s3","created_at":"2026-12-14T12:00:00Z"}\n' "$DID3" >"$C/.state/dispatch/$DID3/meta.json"
+# No turns, so its age comes from created_at: a fixed date would pass the 14-day limit and drop the row.
+printf '{"dispatch_id":"%s","agent":"claude","model":null,"goal":"p/u","cwd":"/x","session_id":"s3","created_at":"%s"}\n' "$DID3" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$C/.state/dispatch/$DID3/meta.json"
 touch "$C/.state/dispatch/$DID3/isolated"
 cat >"$C/bin/acc" <<'STUB'
 #!/usr/bin/env bash
