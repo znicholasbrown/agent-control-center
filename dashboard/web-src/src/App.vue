@@ -27,6 +27,7 @@ import NewProjectDialog from "@/components/app/NewProjectDialog.vue"
 import NewGoalDialog from "@/components/app/NewGoalDialog.vue"
 import SelectionBar from "@/components/app/SelectionBar.vue"
 import PageTitle from "@/components/app/PageTitle.vue"
+import QueueScreen from "@/components/app/QueueScreen.vue"
 import CenterFavicon from "@/components/app/CenterFavicon.vue"
 import QueueView from "@/views/QueueView.vue"
 import GoalsView from "@/views/GoalsView.vue"
@@ -42,6 +43,7 @@ import { ago } from "@/lib/format"
 import { connection, lastGood, now, refreshing, requestRefresh, snapshot, startLive } from "@/lib/store"
 import { newProjectOpen, openNewGoal, pageSessionId, paletteOpen, ui } from "@/lib/ui"
 import { useShortcuts } from "@/lib/keyboard"
+import { queuePile } from "@/lib/queue-actions"
 import { useSessionTabs } from "@/lib/session-tabs"
 import { mode } from "@/lib/theme"
 import { keepAwakeWhileWorking } from "@/lib/wake-lock"
@@ -84,6 +86,8 @@ const updated = computed(() => {
 })
 const readErrors = computed(() => (snapshot.value && !snapshot.value.loading ? [...snapshot.value.errors, ...snapshot.value.network.errors].filter((e) => !e.startsWith("fetch ")) : []))
 const theme = computed({ get: () => mode.value, set: (v) => { mode.value = v } })
+/** With no card to look at, the Queue page stays plain. */
+const queueScreen = computed(() => ui.view === "queue" && !!snapshot.value && !snapshot.value.loading && queuePile.value.length > 0)
 const openPalette = () => { paletteOpen.value = true }
 </script>
 
@@ -95,14 +99,15 @@ const openPalette = () => { paletteOpen.value = true }
   <TooltipProvider :delay-duration="300">
     <!-- The sidebar is the icon rail. -->
     <SidebarProvider>
-      <AppSidebar />
+      <AppSidebar data-app-nav />
+      <QueueScreen v-if="queueScreen" />
       <!-- The Queue fills the window: its card has one size for the window. -->
       <SidebarInset class="min-w-0" :class="ui.view === 'queue' && 'h-svh overflow-hidden'">
         <!-- The session pages fill the window with their own header. -->
         <SessionPage v-if="ui.view === 'session'" :key="pageSessionId ?? ''" />
         <NewSessionPage v-else-if="ui.view === 'session-new'" />
         <template v-else>
-        <header ref="header" class="sticky top-0 z-20 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80">
+        <header ref="header" data-app-nav class="sticky top-0 z-20 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80">
           <div class="flex flex-wrap items-center gap-x-4 gap-y-3 px-5 py-4 sm:flex-nowrap md:px-8">
             <!-- The title does not shrink; the filter box gives up width first. -->
             <div class="min-w-0 max-w-full shrink-0">
@@ -142,7 +147,7 @@ const openPalette = () => { paletteOpen.value = true }
           </div>
         </header>
 
-        <div id="content" class="@container flex-1" :class="ui.view === 'queue' ? 'flex min-h-0 flex-col bg-muted/30' : 'px-5 pb-20 md:px-8'">
+        <div id="content" class="@container flex-1" :class="ui.view === 'queue' ? ['flex min-h-0 flex-col', queueScreen ? 'relative z-30' : 'bg-muted/30'] : 'px-5 pb-20 md:px-8'">
           <Alert v-if="connection === 'down'" variant="destructive" class="mt-4">
             <AlertTitle>Server not responding</AlertTitle>
             <AlertDescription>
