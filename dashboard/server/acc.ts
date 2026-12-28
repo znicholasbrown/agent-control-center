@@ -493,7 +493,7 @@ function turnEnv(root: string, meta: DispatchMeta, chat: ChatMeta | null): NodeJ
   const { ACC_GOAL: _t, ACC_SESSION: _s, ACC_CHAT: _c, ACC_AGENT: _a, ...env } = process.env;
   const goals = chat ? attachedGoals(chat).map((t) => t.goal) : meta.goal ? [meta.goal] : [];
   return {
-    ...env, PATH: [path.join(root, "bin"), env.PATH].filter(Boolean).join(path.delimiter),
+    ...HARNESSES[meta.agent]?.env, ...env, PATH: [path.join(root, "bin"), env.PATH].filter(Boolean).join(path.delimiter),
     ACC_MODE: "dispatched", ACC_AGENT: meta.agent,
     ...(chat ? { ACC_SESSION: chat.chat_id, ACC_CHAT: chat.chat_id } : {}),
     ...(goals.length === 1 ? { ACC_GOAL: goals[0] } : {}),

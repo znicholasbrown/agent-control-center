@@ -43,8 +43,8 @@ case "$agent \$*" in
   claude*stream-json*) IFS= read -r line
     argv="\$(jq -c --argjson l "\$line" '. + [\$l.message.content]' <<<"\$argv")" ;;
 esac
-jq -nc --arg name "$agent" --arg cwd "\$(pwd -P)" --arg mode "\${ACC_MODE-}" --arg goal "\${ACC_GOAL-}" \\
-  --argjson argv "\$argv" '{name: \$name, argv: \$argv, cwd: \$cwd, mode: \$mode, goal: \$goal}' >>"\$STUB_LOG"
+jq -nc --arg name "$agent" --arg cwd "\$(pwd -P)" --arg mode "\${ACC_MODE-}" --arg goal "\${ACC_GOAL-}" --arg artifact "\${CLAUDE_CODE_ARTIFACT-}\${CLAUDE_CODE_ARTIFACT_AUTO_OPEN-}" \\
+  --argjson argv "\$argv" '{name: \$name, argv: \$argv, cwd: \$cwd, mode: \$mode, goal: \$goal, artifact: \$artifact}' >>"\$STUB_LOG"
 echo "STUB_ARGV=\$*" >>"\$STUB_LOG.argv"
 fixture="\${STUB_FIXTURE-}"
 if [ -z "\$fixture" ]; then
@@ -173,6 +173,7 @@ want="$(jq -nc --arg id "$id" --arg p "$PROMPT"$'\n\nhello' '["-p","--session-id
 check "stub argv is the first-turn line" '[ "$(jq -c .argv "$STUB_LOG")" = "$want" ]'
 check "harness runs in the project folder" '[ "$(jq -r .cwd "$STUB_LOG")" = "$DEMO" ]'
 check "env has ACC_MODE=dispatched and ACC_GOAL" '[ "$(jq -r "[.mode,.goal]|join(\",\")" "$STUB_LOG")" = "dispatched,demo/t1" ]'
+check "claude gets the artifact tools, and opens no browser" '[ "$(jq -r .artifact "$STUB_LOG")" = "10" ]'
 check "sync log is pull then push" '[ "$(cat "$TMP/sync.log")" = "$(printf "pull\npush")" ]'
 check "no lock remains" 'unlocked "$id"'
 check "turn file is gone" '[ ! -e "$DD/$id/next-turn.json" ]'
