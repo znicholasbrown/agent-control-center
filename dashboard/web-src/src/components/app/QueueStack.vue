@@ -357,12 +357,12 @@ const bottomActions = computed<KeyAction[]>(() => [
       <div class="col-start-3 row-start-3 pt-1.5 pl-2.5">
         <Tooltip>
           <TooltipTrigger as-child>
-            <span tabindex="0" role="img" :aria-label="`Queue, ${pile.length} waiting`"
+            <span tabindex="0" role="img" :aria-label="`Queue, ${pile.length} ${pile.length === 1 ? 'session' : 'sessions'}`"
               class="inline-flex items-center gap-1 rounded-full bg-foreground px-2.5 py-1 text-xs font-semibold text-background tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-ring">
               <Layers class="size-3.5" aria-hidden="true" />{{ pile.length }}
             </span>
           </TooltipTrigger>
-          <TooltipContent side="left">Queue, {{ pile.length }} waiting</TooltipContent>
+          <TooltipContent side="left">Queue, {{ pile.length }} {{ pile.length === 1 ? "session" : "sessions" }}</TooltipContent>
         </Tooltip>
       </div>
     </div>

@@ -11,16 +11,18 @@ const s = (o: Partial<Session>): Session => ({ id: "x", project: "p", title: "t"
   turns: 1, auto_title_turns: null, archived: false, resume: null, terminal: null, snoozed_until: null, origin: "app", ...o });
 const NOW = Date.parse("2026-12-22T12:00:00Z");
 
-test("pileOf keeps waiting app sessions, questions first, oldest first", () => {
+test("pileOf keeps every session not set aside: questions, the longest wait, then the rest by state", () => {
   const list = [
     s({ id: "a", last_at: "2026-12-21T00:00:00Z" }),
     s({ id: "b", last_at: "2026-12-20T00:00:00Z" }),
     s({ id: "q", last_at: "2026-12-21T05:00:00Z" }),
-    s({ id: "w", state: "working" }), s({ id: "t", origin: "terminal" }), s({ id: "r", archived: true }),
+    s({ id: "e", state: "ended", origin: "terminal" }), s({ id: "i", state: "idle" }),
+    s({ id: "w1", state: "working" }), s({ id: "w2", state: "working", origin: "terminal", last_at: "2026-12-22T00:00:00Z" }),
+    s({ id: "l", state: "lost" }), s({ id: "t", origin: "terminal", last_at: "2026-12-18T00:00:00Z" }), s({ id: "r", archived: true }),
     s({ id: "z", snoozed_until: "2026-12-22T13:00:00Z" }), s({ id: "y", snoozed_until: "2026-12-22T11:00:00Z" }),
     s({ id: "n", state: "needs-you", last_at: "2026-12-19T00:00:00Z" }),
   ];
-  assert.deepEqual(pileOf(list, (x) => x.id === "q", NOW).map((x) => x.id), ["q", "n", "b", "y", "a"]);
+  assert.deepEqual(pileOf(list, (x) => x.id === "q", NOW).map((x) => x.id), ["q", "t", "n", "b", "y", "a", "l", "w2", "w1", "i", "e"]);
 });
 
 test("newestSummary reads the newest row that has a summary", () => {
@@ -99,7 +101,7 @@ test("goalSessions: the sessions attached to the goal now, newest first", () => 
   assert.deepEqual(goalSessions({ sessions: list }, "p/none"), []);
 });
 
-test("goalPile keeps the open sessions in pile order", () => {
+test("goalPile keeps the sessions not set aside in pile order", () => {
   const list = [
     s({ id: "a", last_at: "2026-12-21T00:00:00Z" }),
     s({ id: "b", last_at: "2026-12-20T00:00:00Z" }),
@@ -107,7 +109,7 @@ test("goalPile keeps the open sessions in pile order", () => {
     s({ id: "w", state: "working" }), s({ id: "e", state: "ended" }), s({ id: "t", origin: "terminal" }),
     s({ id: "r", archived: true }), s({ id: "z", snoozed_until: "2026-12-22T13:00:00Z" }),
   ];
-  assert.deepEqual(goalPile(list, (x) => x.id === "q", NOW).map((x) => x.id), ["q", "b", "a"]);
+  assert.deepEqual(goalPile(list, (x) => x.id === "q", NOW).map((x) => x.id), ["q", "b", "t", "a", "w", "e"]);
   // A detached card leaves the pile; keepCurrent keeps the current one when it is still there.
   const pile = goalPile(list.filter((x) => x.id !== "b"), (x) => x.id === "q", NOW);
   assert.equal(pile[keepCurrent(pile, "a")].id, "a");

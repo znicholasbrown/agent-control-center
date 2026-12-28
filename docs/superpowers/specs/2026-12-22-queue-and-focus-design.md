@@ -29,7 +29,7 @@ Goals:
 Non-goals (this round):
 - Cleanup. It is set aside. The Worktrees tab will likely carry most cleanup later.
 - Mobile and touch. Desktop first.
-- Terminal sessions in Queue. They stay in Focus, with "Take over here".
+- "Take over here" in Queue. A terminal session's card has no reply box; Open in Focus has the button.
 - Inline diffs in Queue.
 
 Anti-goals (the work fails if these happen, even if features work):
@@ -74,9 +74,8 @@ Boards: AC1 to AC3 (page "Round 14"), AA6 (left-move motion, page "Round 12").
 
 ### 6.1 Which sessions are in the pile
 
-- App sessions only (sessions started from the app, not from a terminal). A terminal session never appears in Queue.
-- Sessions that wait on the user: a turn ended and the session is not archived and not snoozed. (Today's "waiting" and "needs you" states.) An archived session returns to the pile when a new turn ends (see 10.1).
-- Order: sessions that ask a question first, then finished turns; oldest first within each group. "Asks a question" comes from the summarizer (see 9.4).
+- Changed 2026-12-27 at the user's request: every session that is not archived and not snoozed, in any state, from the app or a terminal. (Before: only app sessions that wait on the user.) An archived session returns to the pile when a new turn ends (see 10.1).
+- Order: sessions that ask a question first, then finished turns; oldest first within each group. Then lost, working, idle, and ended sessions; newest first within each group. The rail's count covers only sessions that wait on the user. "Asks a question" comes from the summarizer (see 9.4).
 
 ### 6.2 Layout
 

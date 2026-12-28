@@ -1,17 +1,17 @@
 <script setup lang="ts">
-// The Queue (/queue): the app sessions that wait for you, in the card stack.
+// The Queue (/queue): every session that is not archived or snoozed, in the card stack.
 import { computed } from "vue"
 import { Layers } from "@lucide/vue"
 import EmptyState from "@/components/app/EmptyState.vue"
 import QueueStack from "@/components/app/QueueStack.vue"
 import { setAside } from "@/lib/queue"
-import { currentId, front, waitingPile } from "@/lib/queue-actions"
+import { currentId, front, queuePile } from "@/lib/queue-actions"
 import { now, sessions } from "@/lib/store"
 import type { Session } from "@/lib/types"
 
-/** The waiting sessions, with a card that an undo put back although it is not one of them yet. */
+/** The Queue's sessions, with a card that an undo put back although it is not one of them yet. */
 const pile = computed<Session[]>(() => {
-  const list = [...waitingPile.value]
+  const list = [...queuePile.value]
   if (front.value && !list.some((s) => s.id === front.value)) {
     const back = sessions.value.find((s) => s.id === front.value)
     if (back && !setAside(back, now.value)) list.unshift(back)

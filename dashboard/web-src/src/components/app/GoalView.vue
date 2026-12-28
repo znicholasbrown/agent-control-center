@@ -3,7 +3,7 @@
 // More actions, and its short summary; the session cards row (the dotted New
 // session card, then one small card per session attached to the goal); and the
 // worktree graph. A small card opens the Queue card stack over the dimmed page,
-// with the goal's open sessions as its pile. The stack keeps its own current
+// with the goal's sessions that are not set aside as its pile. The stack keeps its own current
 // card, so the Queue page's stays. As a card is addressed, its spot in the row
 // shows it coming back.
 import { computed, nextTick, onBeforeUnmount, ref } from "vue"
@@ -38,8 +38,8 @@ const overlay = ref(false)
 /** The card the stack opens on. */
 const startId = ref<string | null>(null)
 /**
- * A card the stack shows although it is not in the pile (a working session you
- * selected, or a reply you undid), until you archive or snooze it.
+ * A card the stack shows although it is not in the pile (a reply you undid),
+ * until you archive or snooze it.
  */
 const extra = ref<string | null>(null)
 const pile = computed(() => goalPile(list.value, (s) => asking.value.has(s.id), now.value))
