@@ -7,7 +7,7 @@ import { SendHorizontal } from "@lucide/vue"
 import { stopTurn, unqueue } from "./dispatch"
 import { readDraft, writeDraft } from "./drafts"
 import { fileName } from "./files"
-import { HOLD_MS, UNDO_MS, newestSummary, pileOf, waits } from "./queue"
+import { HOLD_MS, UNDO_MS, UNDO_TOAST_MS, newestSummary, pileOf, waits } from "./queue"
 import { fetchSession, sendToSession, type Attachments } from "./session-api"
 import { fetchState, harnessSessions, now, sessions } from "./store"
 import { router, ui, viewTo } from "./ui"
@@ -94,6 +94,8 @@ let holds = 0
  * send; until UNDO_MS after the send, undo stops the turn, or takes the reply out
  * of the line when it still waits for a turn that ran before it. Both put the text
  * back and show the card on top: in `showCard`, else on the Queue page (toTop).
+ * The toast goes away sooner, after UNDO_TOAST_MS or when you close it; that
+ * neither cancels the send nor ends the undo (Cmd+Z).
  */
 export function holdReply(id: string, title: string, b: ReplyPayload, showCard?: (id: string) => boolean) {
   // A new reply ends the undo of the one before it: that turn is over.
@@ -101,11 +103,10 @@ export function holdReply(id: string, title: string, b: ReplyPayload, showCard?:
   const hold = ++holds
   const toastId = `queue-send-${hold}`
   const replaced = () => newest.get(id)?.hold !== hold
-  const end = Date.now() + HOLD_MS + UNDO_MS
+  const end = Date.now() + UNDO_TOAST_MS
   let sending: Promise<boolean> | null = null
   let sentAt = 0
   let undone = false
-  let closer = 0
 
   const show = () => toast(title, {
     id: toastId,
@@ -113,9 +114,12 @@ export function holdReply(id: string, title: string, b: ReplyPayload, showCard?:
     icon: markRaw(SendHorizontal),
     duration: Number.POSITIVE_INFINITY,
     position: "bottom-left",
+    // Without this, the next tick would bring a closed toast back.
+    onDismiss: () => window.clearInterval(tick),
     action: { label: "Undo", onClick: () => void undo() },
   })
   const tick = window.setInterval(show, 1000)
+  const closer = window.setTimeout(() => close(), UNDO_TOAST_MS)
   const close = () => {
     window.clearInterval(tick)
     window.clearTimeout(closer)
@@ -153,7 +157,6 @@ export function holdReply(id: string, title: string, b: ReplyPayload, showCard?:
   const timer = window.setTimeout(() => {
     unsent.delete(id)
     sentAt = Date.now()
-    closer = window.setTimeout(close, UNDO_MS)
     sending = sendToSession(id, b.agent, b.message, b.model, { images: b.images, files: b.files }).then(
       async () => {
         await fetchState()
