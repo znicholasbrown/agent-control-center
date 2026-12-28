@@ -18,6 +18,8 @@ export interface Harness {
   // The first line for stdin, which stays open until parseLine says `done`, so
   // that the runner can answer the harness (StreamUpdate.reply).
   input?(message: string): string;
+  // Environment variables for a headless turn. The same variable in the runner's own environment wins.
+  env?: Record<string, string>;
   // Reads one output line of a headless turn. Never throws.
   parseLine(line: string): StreamUpdate;
   // True when the error text of a failed turn says that the harness has no valid
@@ -303,6 +305,10 @@ export const HARNESSES: Record<string, Harness> = {
     firstTurn: (_prompt, model, dispatchId) => ["claude", "-p", "--session-id", dispatchId, ...CLAUDE_TURN, ...(model ? ["--model", model] : [])],
     nextTurn: (sessionId, _message, model) => ["claude", "-p", "--resume", sessionId, ...CLAUDE_TURN, ...(model ? ["--model", model] : [])],
     input: (message) => JSON.stringify({ type: "user", message: { role: "user", content: message } }),
+    // `claude -p` leaves its Artifact tools out by default. The first variable adds them; the docs do
+    // not list it (seen in 2.1.358). The user's settings and organization can still turn them off. The
+    // second one keeps a turn from opening a browser tab: the agent gives the link in its reply.
+    env: { CLAUDE_CODE_ARTIFACT: "1", CLAUDE_CODE_ARTIFACT_AUTO_OPEN: "0" },
     parseLine: parseClaude,
     isAuthError: () => false,
     login: {

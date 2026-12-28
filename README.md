@@ -213,6 +213,12 @@ refuses an action, the agent ends its turn and asks you a question. Your
 reply continues the session. Codex dispatch needs the Codex hooks
 trusted once: run `/hooks` in Codex.
 
+Claude Code can create and update private artifact pages on claude.ai
+during these turns, such as a design board. The agent gives the link in
+its reply. It cannot delete a page, because that needs a confirmation.
+Set `CLAUDE_CODE_ARTIFACT=0` in the environment of the status page or of
+`acc dispatch` to turn this off.
+
 A session is one conversation with an agent. It starts on the status
 page, with `acc session new` or `acc dispatch`, or in a terminal when
 you run `claude` or `codex` inside the center. All of them are in one
