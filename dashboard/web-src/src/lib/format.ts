@@ -60,6 +60,14 @@ export function ago(iso: string | null | undefined): string {
   return d === 1 ? "1 day ago" : `${d} days ago`
 }
 
+/** ago(), with weeks, months, and years for older times: "2 weeks ago". For messages, which can be old. */
+export function agoDate(iso: string, nowMs = Date.now()): string {
+  const d = Math.floor((nowMs - Date.parse(iso)) / 86400e3)
+  if (!(d >= 7)) return ago(iso)
+  const [n, unit] = d < 30 ? [Math.floor(d / 7), "week"] : d < 365 ? [Math.floor(d / 30), "month"] : [Math.floor(d / 365), "year"]
+  return `${plural(n as number, unit as string)} ago`
+}
+
 /** How long since a time, without "ago": "3 min", "5 h", "2 days". */
 export function since(iso: string | null | undefined): string {
   if (!iso) return "unknown"

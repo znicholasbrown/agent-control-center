@@ -10,6 +10,7 @@
 // file in the project; a click asks the page to open it (open-file). `show`
 // filters the turns by harness ("all", or one harness); attach lines always show.
 // A message's pasted images show as thumbnails under it; a click opens one in ImageViewer.
+// A message's date shows after its sender while you hover or focus the message.
 // Links in agent text: a web link opens in a new tab; a file link (lib/markdown.ts
 // fileLinks) asks the server which project file it names, then opens it (open-file).
 import { computed, nextTick, ref, watch } from "vue"
@@ -21,13 +22,14 @@ import IconTip from "./IconTip.vue"
 import HarnessMark from "./HarnessMark.vue"
 import ImageViewer from "./ImageViewer.vue"
 import WorkingRing from "./WorkingRing.vue"
-import { plural } from "@/lib/format"
+import { agoDate, plural } from "@/lib/format"
 import { elapsed, useSecondClock } from "@/lib/clock"
 import { renderMarkdown } from "@/lib/markdown"
 import { agentLabel, chatEntries, goalChat, modelLabel, signInKeys, type GoalTurn, type ModelChoice, projectPathOf, splitAttachments, splitWork, type SentFile, type SessionLog, type WorkItem } from "@/lib/chat"
 import { fetchModels, imageUrl, resolveSessionPath, uploadUrl, type Attachments } from "@/lib/session-api"
 import FileIcon from "./files/FileIcon.vue"
 import { centerPath, fileName } from "@/lib/files"
+import { now } from "@/lib/store"
 import type { ChatEvent } from "@/lib/types"
 
 const props = defineProps<{
@@ -52,7 +54,7 @@ const clock = useSecondClock()
 // key: stable while the session grows (a turn's key and its part of the turn),
 // so an open fold stays on its entry when a running turn above it gains items.
 type Entry = { key: string } & (
-  | { kind: "msg"; who: "user" | "agent"; text: string; harness: string; model: string | null; note?: string | null; images?: { n: number; name: string }[]; files?: SentFile[]; terminal?: boolean }
+  | { kind: "msg"; who: "user" | "agent"; at: string; text: string; harness: string; model: string | null; note?: string | null; images?: { n: number; name: string }[]; files?: SentFile[]; terminal?: boolean }
   | { kind: "event"; event: ChatEvent }
   | { kind: "work"; items: WorkItem[]; running: boolean }
   | { kind: "files"; paths: string[] }
@@ -86,12 +88,12 @@ const entries = computed<Entry[]>(() => {
     if (t.user) {
       // Attachments show as thumbnails and file chips, not as the file lines the agent got.
       const u = splitAttachments(t.user)
-      out.push({ key: `${t.key}:user`, kind: "msg", who: "user", text: u.text, harness: t.harness, model: t.model, note: t.note, images: u.images, files: u.files, terminal: t.terminal })
+      out.push({ key: `${t.key}:user`, kind: "msg", who: "user", at: t.at, text: u.text, harness: t.harness, model: t.model, note: t.note, images: u.images, files: u.files, terminal: t.terminal })
     }
     // The reply (the last text) stays open; the texts and tools before it fold.
     const { work, reply } = splitWork(t.work)
     if (work.length) out.push({ key: `${t.key}:steps`, kind: "work", items: work, running: t.end === null })
-    if (reply !== null) out.push({ key: `${t.key}:agent`, kind: "msg", who: "agent", text: reply, harness: t.harness, model: t.model })
+    if (reply !== null) out.push({ key: `${t.key}:agent`, kind: "msg", who: "agent", at: t.until, text: reply, harness: t.harness, model: t.model })
     const paths = [...new Set(t.edits.flatMap((p) => centerPath(p, t.cwd, props.project) ?? []))]
     if (paths.length) out.push({ key: `${t.key}:files`, kind: "files", paths })
     if (t.end === "stopped") out.push({ key: `${t.key}:end`, kind: "stopped" })
@@ -101,6 +103,7 @@ const entries = computed<Entry[]>(() => {
   return out
 })
 const who = (by: string) => (by === "user" ? "You" : agentLabel(by))
+const fullDate = (at: string) => new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
 const goalSlug = (goal: string) => goal.split("/").slice(1).join("/") || goal
 
 const open = ref(new Set<string>())
@@ -245,16 +248,21 @@ const running = computed(() => props.sessions
         <li :data-turn="turnOf(m.key)" v-else-if="m.kind === 'stopped'" class="flex items-center gap-2 text-xs text-muted-foreground">
           <Square class="size-3.5" aria-hidden="true" />You stopped this turn
         </li>
-        <li :data-turn="turnOf(m.key)" v-else class="flex gap-2.5" :class="m.who === 'user' && 'justify-end'">
+        <li :data-turn="turnOf(m.key)" v-else class="group/msg flex gap-2.5" :class="m.who === 'user' && 'justify-end'">
           <HarnessMark v-if="m.who === 'agent'" :agent="m.harness" class="mt-0.5 self-start" />
           <div class="min-w-0" :class="m.who === 'user' ? 'max-w-[85%] rounded-2xl rounded-br-md bg-muted px-3.5 py-2.5' : 'flex-1'">
-            <p v-if="m.who === 'user'" class="mb-1 flex items-center gap-1.5 text-[13px] text-muted-foreground">
-              <IconTip v-if="m.terminal" :icon="Terminal" label="Sent in the terminal" icon-class="size-3" />
-              <IconTip v-else :icon="SendHorizontal" :label="`Sent to ${agentLabel(m.harness)}`" icon-class="size-3" class="opacity-70" />
-              <HarnessMark :agent="m.harness" icon-class="size-3" class="opacity-80" />
-              <span v-if="modelName(m.harness, m.model)" class="truncate">{{ modelName(m.harness, m.model) }}</span>
+            <p class="mb-1 flex items-center gap-1.5 text-[13px] text-muted-foreground">
+              <template v-if="m.who === 'user'">
+                <IconTip v-if="m.terminal" :icon="Terminal" label="Sent in the terminal" icon-class="size-3" />
+                <IconTip v-else :icon="SendHorizontal" :label="`Sent to ${agentLabel(m.harness)}`" icon-class="size-3" class="opacity-70" />
+                <HarnessMark :agent="m.harness" icon-class="size-3" class="opacity-80" />
+              </template>
+              <span class="truncate">{{ modelName(m.harness, m.model) ?? agentLabel(m.harness) }}</span>
+              <!-- It keeps its space while hidden, so nothing moves when it shows. -->
+              <span v-if="m.at" class="flex shrink-0 items-center gap-1.5 opacity-0 transition-opacity duration-150 group-focus-within/msg:opacity-100 group-hover/msg:opacity-100">
+                <span aria-hidden="true">·</span><time :datetime="m.at" :title="fullDate(m.at)">{{ agoDate(m.at, now) }}</time>
+              </span>
             </p>
-            <p v-else-if="modelName(m.harness, m.model)" class="mb-1 text-[13px] text-muted-foreground">{{ modelName(m.harness, m.model) }}</p>
             <div v-if="m.who === 'agent'" class="prose-goal text-sm [overflow-wrap:anywhere]" v-html="html(m.text)" />
             <p v-else class="text-sm leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">{{ m.text }}</p>
             <ul v-if="m.images?.length" class="mt-2 flex flex-wrap gap-2" aria-label="Pasted images">

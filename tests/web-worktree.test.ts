@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { orderWorktrees, stageOf, type Stage } from "../dashboard/web-src/src/lib/worktree-stage.ts";
 import { goalGraph, leadOf, newestAt, type RepoGraph } from "../dashboard/web-src/src/lib/worktree-graph.ts";
-import { stageWords } from "../dashboard/web-src/src/lib/format.ts";
+import { agoDate, stageWords } from "../dashboard/web-src/src/lib/format.ts";
 import type { MergeState, PullRequest, Worktree } from "../dashboard/web-src/src/lib/types.ts";
 
 const w = (o: Partial<Worktree> & { m?: MergeState } = {}): Worktree => ({ id: "w", project: "p", repo: "r", name: "n", path: "/x",
@@ -147,4 +147,15 @@ test("newestAt: compares times, not text, across time offsets; null when none is
   assert.equal(newestAt(goalGraph(["a", "b"], [a, b])[0].stacks.flatMap((s) => s.nodes)), "2026-12-23T20:00:00+02:00");
   const c = w({ id: "c", last_activity: null, head: undefined });
   assert.equal(newestAt(goalGraph(["c"], [c])[0].stacks[0].nodes), null);
+});
+
+test("agoDate: weeks, months, and years for an old message", () => {
+  const now = Date.now(), at = (days: number) => new Date(now - days * 86400e3 - 1000).toISOString();
+  assert.equal(agoDate(at(0), now), "just now");
+  assert.equal(agoDate(at(1), now), "1 day ago");
+  assert.equal(agoDate(at(6), now), "6 days ago");
+  assert.equal(agoDate(at(7), now), "1 week ago");
+  assert.equal(agoDate(at(14), now), "2 weeks ago");
+  assert.equal(agoDate(at(45), now), "1 month ago");
+  assert.equal(agoDate(at(800), now), "2 years ago");
 });
