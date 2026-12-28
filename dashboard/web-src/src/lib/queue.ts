@@ -47,12 +47,27 @@ export const setAside = (s: Session, nowMs: number): boolean =>
 export const newestSummary = (rows: HarnessSession[]) =>
   [...rows].sort((a, b) => (b.last_activity ?? "").localeCompare(a.last_activity ?? "")).find((r) => r.summary)?.summary ?? null
 
-/** The sessions that wait for your reply: questions first, then the longest wait. */
+/** True when the session waits for your reply. */
+export const waits = (s: Pick<Session, "state">): boolean => s.state === "waiting" || s.state === "needs-you"
+
+/** The states that do not wait for you, in Queue order. */
+const REST = ["lost", "working", "idle", "ended"]
+
+/**
+ * Every session that is not set aside, from the app or a terminal. First those
+ * that wait for your reply: questions, then the longest wait. Then the rest by
+ * state (REST), newest activity first.
+ */
 export function pileOf(sessions: Session[], asks: (s: Session) => boolean, nowMs: number): Session[] {
+  const rank = (s: Session) => {
+    if (waits(s)) return asks(s) ? 0 : 1
+    const i = REST.indexOf(s.state)
+    return 2 + (i < 0 ? REST.length : i)
+  }
   return sessions
-    .filter((s) => s.origin === "app" && !setAside(s, nowMs) && (s.state === "waiting" || s.state === "needs-you"))
-    .sort((a, b) => Number(asks(b)) - Number(asks(a))
-      || Date.parse(a.last_at) - Date.parse(b.last_at)
+    .filter((s) => !setAside(s, nowMs))
+    .sort((a, b) => rank(a) - rank(b)
+      || (Date.parse(a.last_at) - Date.parse(b.last_at)) * (waits(a) ? 1 : -1)
       || a.id.localeCompare(b.id))
 }
 
@@ -61,7 +76,7 @@ export const goalSessions = (snapshot: Pick<Snapshot, "sessions">, goalId: strin
   snapshot.sessions.filter((s) => s.goals.includes(goalId))
     .sort((a, b) => Date.parse(b.last_at) - Date.parse(a.last_at) || a.id.localeCompare(b.id))
 
-/** A goal's sessions that wait for you, in Queue order: the pile of the goal page's overlay. */
+/** A goal's sessions that are not set aside, in Queue order: the pile of the goal page's overlay. */
 export const goalPile = (sessions: Session[], asks: (s: Session) => boolean, nowMs: number): Session[] =>
   pileOf(sessions, asks, nowMs)
 

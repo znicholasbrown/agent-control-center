@@ -4,10 +4,10 @@
 import { computed, markRaw, ref } from "vue"
 import { toast } from "vue-sonner"
 import { SendHorizontal } from "@lucide/vue"
-import { stopTurn } from "./dispatch"
+import { stopTurn, unqueue } from "./dispatch"
 import { readDraft, writeDraft } from "./drafts"
 import { fileName } from "./files"
-import { HOLD_MS, UNDO_MS, newestSummary, pileOf } from "./queue"
+import { HOLD_MS, UNDO_MS, newestSummary, pileOf, waits } from "./queue"
 import { fetchSession, sendToSession, type Attachments } from "./session-api"
 import { fetchState, harnessSessions, now, sessions } from "./store"
 import { router, ui, viewTo } from "./ui"
@@ -21,8 +21,10 @@ export const asking = computed(() => {
   for (const r of harnessSessions.value) rows.set(r.chat_id, [...(rows.get(r.chat_id) ?? []), r])
   return new Set([...rows].filter(([, r]) => newestSummary(r)?.asks).map(([id]) => id))
 })
-/** The sessions that wait for you, in Queue order. The Queue page and the rail's count both use it. */
-export const waitingPile = computed(() => pileOf(sessions.value, (s) => asking.value.has(s.id), now.value))
+/** The Queue page's sessions, in Queue order. */
+export const queuePile = computed(() => pileOf(sessions.value, (s) => asking.value.has(s.id), now.value))
+/** Those that wait for you: the rail's count. */
+export const waitingPile = computed(() => queuePile.value.filter(waits))
 
 /** The card the page shows. */
 export const currentId = ref<string | null>(null)
@@ -89,7 +91,8 @@ let holds = 0
 
 /**
  * Holds a reply for HOLD_MS, then sends it. Undo during the hold cancels the
- * send; until UNDO_MS after the send, undo stops the turn. Both put the text
+ * send; until UNDO_MS after the send, undo stops the turn, or takes the reply out
+ * of the line when it still waits for a turn that ran before it. Both put the text
  * back and show the card on top: in `showCard`, else on the Queue page (toTop).
  */
 export function holdReply(id: string, title: string, b: ReplyPayload, showCard?: (id: string) => boolean) {
@@ -132,7 +135,11 @@ export function holdReply(id: string, title: string, b: ReplyPayload, showCard?:
       try {
         const log = await fetchSession(id)
         if (replaced()) return
-        for (const s of log.sessions) if (s.running) await stopTurn(s.meta.dispatch_id)
+        // The server can add attachment paths after the text, so compare the start.
+        const queued = log.sessions.flatMap((s) => (s.queue ?? []).map((q) => ({ ...q, dispatch: s.meta.dispatch_id })))
+          .filter((q) => q.message.startsWith(b.message.trimEnd())).at(-1)
+        if (queued) await unqueue(queued.dispatch, queued.qid)
+        else for (const s of log.sessions) if (s.running) await stopTurn(s.meta.dispatch_id)
       } catch (e) {
         toast.error((e as Error).message)
       }

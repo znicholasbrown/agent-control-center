@@ -63,6 +63,9 @@ const runningAgents = computed(() => logs.value
   .filter((x) => x.running || runningIds.value.includes(x.meta.dispatch_id))
   .map((x) => x.meta.agent))
 
+// A session that ran outside every project continues only in a terminal, as on the session page.
+const outside = computed(() => !!log.value && !log.value.chat.project)
+
 const sending = computed(() => held.value.get(id) ?? null)
 const sendingText = computed(() => (sending.value === null ? "" : splitAttachments(sending.value).text))
 
@@ -115,8 +118,8 @@ defineExpose({ focusReply: () => root.value?.querySelector("textarea")?.focus() 
       </div>
     </div>
     <div class="shrink-0 px-5 pb-4">
-      <p v-if="session.terminal" class="flex items-center gap-2 py-2 text-sm text-muted-foreground">
-        <IconTip :icon="Terminal" label="Running in a terminal" icon-class="size-4" />
+      <p v-if="session.terminal || outside" class="flex items-center gap-2 py-2 text-sm text-muted-foreground">
+        <IconTip :icon="Terminal" :label="session.terminal ? 'Running in a terminal' : 'Continue in a terminal'" icon-class="size-4" />
       </p>
       <ChatComposer v-else :key="draftRevs[session.id] ?? 0" v-model:error="error" :draft-key="session.id" :chat="session.id"
         :project="log?.chat.project ?? undefined" :sessions="logs" :running-agents="runningAgents" :send="send" :stop="stop"
