@@ -15,7 +15,7 @@
 // is a sheet over the page instead of a column, and starts closed.
 import { computed, nextTick, ref, watch } from "vue"
 import { useMediaQuery } from "@vueuse/core"
-import { Ellipsis, ListEnd, Loader2, PanelRight, Paperclip, Terminal, X } from "@lucide/vue"
+import { Ellipsis, ListEnd, Loader2, PanelRight, Paperclip, SendHorizontal, Terminal, X } from "@lucide/vue"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet"
@@ -30,7 +30,7 @@ import IconTip from "@/components/app/IconTip.vue"
 import SessionHeader from "@/components/app/SessionHeader.vue"
 import TabBar from "@/components/app/TabBar.vue"
 import { AGENTS, agentLabel, sessionLogTitle, logLoader, splitAttachments, withRecordItems } from "@/lib/chat"
-import { stopTurn, unqueue } from "@/lib/dispatch"
+import { gotDuring, queueInstead, stopTurn, unqueue } from "@/lib/dispatch"
 import { focusRename, renamingTab } from "@/lib/session-tabs"
 import { fetchSession, sendToSession, takeOverSession, type Attachments } from "@/lib/session-api"
 import { copy } from "@/lib/actions"
@@ -198,8 +198,11 @@ async function stop(agent: string) {
   if (!s) return
   const queued = s.queue ?? []
   await stopTurn(s.meta.dispatch_id)
-  if (queued.length) composer.value?.restore(queued.map((q) => q.message))
   await reload()
+  // Not the ones that the agent got just before the stop.
+  const items = logs.value.find((x) => x.meta.dispatch_id === s.meta.dispatch_id)?.items ?? []
+  const dropped = queued.filter((q) => !gotDuring(items, q.message, Date.parse(q.at)))
+  if (dropped.length) composer.value?.restore(dropped.map((q) => q.message))
 }
 
 // Files dropped anywhere on the session column go to the message box.
@@ -239,18 +242,22 @@ async function onScrollTurn(turn: string) {
   await thread.value?.scrollToTurn(turn)
 }
 
-// Messages that wait for a running turn, oldest first. Remove takes one out
-// before its turn starts; Stop drops them all and the thread hands their text
-// back to the message box (restore).
+// Messages that the agent does not have yet, oldest first. Claude gets one at
+// its next step (now), unless you queue it instead; the others wait for the turn
+// to end. Remove takes one out. Stop drops them all and hands their text back to
+// the message box (restore).
 const composer = ref<InstanceType<typeof ChatComposer> | null>(null)
 /** The harness whose questions the message box shows. */
 const asking = ref<string | null>(null)
 const queued = computed(() => logs.value
-  .flatMap((x) => (x.queue ?? []).map((q) => ({ ...q, harness: x.meta.agent, dispatchId: x.meta.dispatch_id, text: splitAttachments(q.message).text })))
+  .flatMap((x) => (x.queue ?? []).map((q) => ({ ...q, harness: x.meta.agent, dispatchId: x.meta.dispatch_id,
+    text: splitAttachments(q.message).text })))
   .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0)))
-async function removeQueued(q: { qid: string; dispatchId: string }) {
+const removeQueued = (q: { qid: string; dispatchId: string }) => changeQueued(unqueue, q)
+const queueForNext = (q: { qid: string; dispatchId: string }) => changeQueued(queueInstead, q)
+async function changeQueued(change: typeof unqueue, q: { qid: string; dispatchId: string }) {
   try {
-    await unqueue(q.dispatchId, q.qid)
+    await change(q.dispatchId, q.qid)
   } catch (e) {
     error.value = (e as Error).message
   }
@@ -340,18 +347,24 @@ watch(log, async (l, old) => {
           </div>
         </div>
         <div class="mx-auto w-full max-w-[780px] shrink-0 px-5 pb-5">
-          <ul v-if="queued.length" class="mb-2 flex flex-col gap-1.5" aria-label="Queued messages">
+          <ul v-if="queued.length" class="mb-2 flex flex-col gap-1.5" aria-label="Waiting messages">
             <li v-for="q in queued" :key="q.qid" class="flex items-start gap-2 rounded-lg border border-dashed bg-muted/40 py-1.5 pr-1.5 pl-3 text-sm">
-              <ListEnd class="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <component :is="q.now ? SendHorizontal : ListEnd" class="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
               <div class="min-w-0 flex-1">
-                <p class="text-xs font-medium text-muted-foreground">Queued for {{ agentLabel(q.harness) }}</p>
+                <p class="text-xs font-medium text-muted-foreground">{{ q.now ? `${agentLabel(q.harness)} gets this at its next step` : `Queued for ${agentLabel(q.harness)}` }}</p>
                 <p class="line-clamp-2 whitespace-pre-wrap [overflow-wrap:anywhere]">{{ q.text }}</p>
               </div>
+              <Tooltip v-if="q.now">
+                <TooltipTrigger as-child>
+                  <Button variant="outline" size="xs" @click="queueForNext(q)">Queue instead</Button>
+                </TooltipTrigger>
+                <TooltipContent>{{ agentLabel(q.harness) }} gets the message after this turn ends</TooltipContent>
+              </Tooltip>
               <Tooltip>
                 <TooltipTrigger as-child>
-                  <Button variant="ghost" size="icon-xs" aria-label="Remove queued message" @click="removeQueued(q)"><X /></Button>
+                  <Button variant="ghost" size="icon-xs" aria-label="Remove message" @click="removeQueued(q)"><X /></Button>
                 </TooltipTrigger>
-                <TooltipContent>Remove queued message</TooltipContent>
+                <TooltipContent>Remove message</TooltipContent>
               </Tooltip>
             </li>
           </ul>

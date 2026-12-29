@@ -2,7 +2,7 @@
 // Run: tests/web-chat.test.sh (node --test tests/web-chat.test.ts)
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { STALE_ERROR, agentLabel, sessionLogTitle, pendingGoalStep, chatEntries, chatTurns, findSession, lastSent, logLoader, logTurns, modelSuggestions, newestDispatch, recordItems, sessionTokens, showTurns, targetSession, goalChat, signInKeys } from "../dashboard/web-src/src/lib/chat.ts";
+import { STALE_ERROR, agentLabel, sessionLogTitle, pendingGoalStep, chatEntries, chatTurns, findSession, gotDuring, lastSent, logLoader, logTurns, modelSuggestions, newestDispatch, recordItems, sessionTokens, showTurns, targetSession, turnParts, goalChat, signInKeys } from "../dashboard/web-src/src/lib/chat.ts";
 import { SESSION_GLYPH, isUnread, sessionGlyph } from "../dashboard/web-src/src/lib/session-state.ts";
 import { asksOnRow, sessionsByGoal, goalGlyph, newest } from "../dashboard/web-src/src/lib/goal-list.ts";
 import { matchItem, parse } from "../dashboard/web-src/src/lib/query.ts";
@@ -26,6 +26,26 @@ test("two turns come out in order", () => {
   const turns = chatTurns([user("first"), agent("one"), end(true), user("second"), agent("two"), end(true)], false);
   assert.deepEqual(turns.map((t) => [t.user, t.agent]), [["first", ["one"]], ["second", ["two"]]]);
   assert.deepEqual(turns[0].end, { ok: true, error: null, tokens });
+});
+
+test("gotDuring finds a message that the agent got during a turn, not an older one with the same text", () => {
+  const items: ChatItem[] = [user("yes"), { type: "user", text: "yes\n\n[Image #1]: /a.png", at, during: true }];
+  assert.equal(gotDuring(items, "yes", Date.parse(at) + 400), true, "the log has no milliseconds");
+  assert.equal(gotDuring(items, "yes", Date.parse(at) + 1000), false);
+  assert.equal(gotDuring([user("yes")], "yes", 0), false, "it started the turn");
+});
+
+test("a message during a turn stays in that turn, at the place where the agent got it", () => {
+  const during = (text: string): ChatItem => ({ type: "user", text, at, during: true });
+  const [t, ...more] = chatTurns([user("a"), agent("note"), tool("Bash", "ls"), during("also b"), tool("Bash", "pwd"), agent("both"), end(true)], false);
+  assert.equal(more.length, 0);
+  assert.equal(t.user, "a");
+  const parts = turnParts(t.work);
+  assert.deepEqual(parts.map((p) => [p.work.length, p.reply, p.next?.text ?? null]), [[2, null, "also b"], [1, "both", null]]);
+  // The agent had replied already: that reply stays open.
+  const [late] = chatTurns([user("a"), agent("done"), during("also b"), agent("b too"), end(true)], false);
+  assert.deepEqual(turnParts(late.work).map((p) => p.reply), ["done", "b too"]);
+  assert.deepEqual(turnParts([]), [{ work: [], reply: null, next: null }]);
 });
 
 test("tool lines go with the turn they ran in", () => {

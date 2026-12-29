@@ -585,7 +585,7 @@ test("a notice says how the turn ended, and a stopped turn gives none", () => {
 test("turn commands match the documented argv", () => {
   const c = HARNESSES.claude;
   const flags = ["--permission-mode", "auto", "--output-format", "stream-json", "--verbose", "--input-format", "stream-json",
-    "--permission-prompt-tool", "stdio", "--disallowedTools=EnterPlanMode,ExitPlanMode,SendToProject,SendToProjectContext"];
+    "--replay-user-messages", "--permission-prompt-tool", "stdio", "--disallowedTools=EnterPlanMode,ExitPlanMode,SendToProject,SendToProjectContext"];
   assert.deepEqual(c.firstTurn("hi", null, "d1"), ["claude", "-p", "--session-id", "d1", ...flags]);
   assert.deepEqual(c.firstTurn("hi", "m", "d1"), ["claude", "-p", "--session-id", "d1", ...flags, "--model", "m"]);
   assert.deepEqual(c.nextTurn("s1", "more", null), ["claude", "-p", "--resume", "s1", ...flags]);
@@ -621,6 +621,37 @@ test("claude parser reads the recorded turn", () => {
     { type: "agent", text: "The command ran and printed `sample-ok`." },
   ]);
   assert.deepEqual(r.tokens, { input: 4 + 44386, output: 95, cache_read: 67891 });
+});
+
+test("claude parser: a repeated message from stdin says that the agent has it", () => {
+  const h = HARNESSES.claude;
+  const line = JSON.parse(h.during!("also this", "u1"));
+  assert.deepEqual(line, { type: "user", uuid: "u1", message: { role: "user", content: "also this" } });
+  assert.deepEqual(h.parseLine(JSON.stringify({ ...line, isReplay: true })), { items: [], received: "u1" });
+  assert.deepEqual(h.parseLine(JSON.stringify(line)), { items: [] }, "a tool result is a user event too");
+  assert.equal(HARNESSES.codex.during, undefined);
+  const back = JSON.parse(h.takeBack!("u1"));
+  assert.deepEqual(back.request, { subtype: "cancel_async_message", message_uuid: "u1" });
+  const answer = (response: object) => h.parseLine(JSON.stringify({ type: "control_response", response: { request_id: back.request_id, ...response } }));
+  assert.deepEqual(answer({ subtype: "success", response: { cancelled: true } }), { items: [], takenBack: { id: "u1", ok: true } });
+  assert.deepEqual(answer({ subtype: "success", response: { cancelled: false } }), { items: [], takenBack: { id: "u1", ok: false } });
+  assert.deepEqual(answer({ subtype: "error", error: "unknown" }), { items: [], takenBack: { id: "u1", ok: false } });
+});
+
+test("a message during a turn starts no turn for the notes and the turn start", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "acc-during-"));
+  const id = "aaaaaaaa-0000-0000-0000-0000000000d1";
+  createDispatch(root, { dispatch_id: id, agent: "claude", model: null, cwd: "/x", session_id: id, created_at: "2026-12-14T10:00:00Z" });
+  appendItems(root, id, [
+    { type: "user", text: "a", at: "2026-12-14T10:00:01Z" },
+    { type: "user", text: "b", at: "2026-12-14T10:00:05Z", during: true },
+    { type: "turn_end", at: "2026-12-14T10:00:09Z", ok: true, exit_code: 0, tokens: null },
+  ]);
+  const v = viewDispatch(root, id)!;
+  assert.deepEqual([v.turn_at, v.turns], ["2026-12-14T10:00:01Z", 1]);
+  const own = readItems(root, id);
+  // The chat turn runs to its turn_end: the same message in the transcript is not a terminal turn.
+  assert.equal(withTerminalTurns(own, [{ type: "user", text: "b", at: "2026-12-14T10:00:06Z" }]).length, own.length);
 });
 
 test("claude parser: a question goes on the page and ends the turn; other requests are denied", () => {

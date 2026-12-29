@@ -6,8 +6,8 @@ import type { ChatEvent, ChatItem, HarnessSession, Question, SessionLogs, Goal, 
 export const STALE_ERROR = "The turn stopped without finishing"
 
 export interface TurnEnd { ok: boolean; error: string | null; tokens: Tokens | null; /** The model the harness reported it ran. */ model?: string; /** "auth": the harness has no valid login. */ error_kind?: "auth" }
-/** One part of a turn's work, in the order the agent did it: a text it wrote, or a tool it ran. */
-export type WorkItem = { kind: "text"; text: string } | { kind: "tool"; name: string; summary: string }
+/** One part of a turn's work, in order: a text the agent wrote, a tool it ran, or a message it got from you during the turn. */
+export type WorkItem = { kind: "text"; text: string } | { kind: "tool"; name: string; summary: string } | { kind: "user"; text: string; at: string }
 
 export interface ChatTurn {
   user: string
@@ -32,7 +32,8 @@ function grouped(items: ChatItem[], stale: boolean): { turn: ChatTurn; first: Ch
     return out[out.length - 1].turn
   }
   for (const i of items) {
-    if (i.type === "user") out.push({ turn: { user: i.text, agent: [], tools: [], work: [], edits: [], questions: [], end: null }, first: i, last: i })
+    if (i.type === "user" && i.during) current(i).work.push({ kind: "user", text: i.text, at: i.at })
+    else if (i.type === "user") out.push({ turn: { user: i.text, agent: [], tools: [], work: [], edits: [], questions: [], end: null }, first: i, last: i })
     else if (i.type === "agent") {
       const t = current(i)
       t.agent.push(i.text)
@@ -118,10 +119,12 @@ export interface SessionLog {
   stale: boolean
   /** Messages sent while a turn ran; they run as the next turn (server dispatch.ts). */
   queue?: QueuedMessage[]
+  /** The harness takes a message during a turn. */
+  during?: boolean
 }
 
-/** A message that waits for the running turn of its session to end. */
-export interface QueuedMessage { qid: string; message: string; model: string | null; at: string }
+/** A message that the agent does not have yet. */
+export interface QueuedMessage { qid: string; message: string; model: string | null; at: string; /** The agent gets it during this turn; without it, the message waits for the next turn. */ now?: true; /** The harness has it; the agent does not have it yet. */ sent?: true }
 
 /**
  * A turn of a session. ChatTurn.agent holds the reply texts, so the
@@ -220,6 +223,16 @@ export function lastSent(sessions: SessionLog[]): { agent: string; model: string
     if (!users) see(s.meta.agent, s.meta.model, s.meta.created_at)
   }
   return { agent: last.agent, model: last.model }
+}
+
+/**
+ * The agent got the message during a turn, at `since` (ms) or later. The server can
+ * add attachment paths after the text, so this compares the start.
+ */
+export function gotDuring(items: ChatItem[], message: string, since: number): boolean {
+  // The log's times have no milliseconds.
+  const from = Math.floor(since / 1000) * 1000
+  return items.some((i) => i.type === "user" && !!i.during && Date.parse(i.at) >= from && i.text.startsWith(message.trimEnd()))
 }
 
 /** The distinct models used with that harness on the goal, newest first. */
@@ -375,6 +388,28 @@ export function splitWork(work: WorkItem[]): { work: WorkItem[]; reply: string |
   for (let i = work.length - 1; i >= 0; i--) if (work[i].kind === "text") { last = i; break }
   if (last < 0) return { work, reply: null }
   return { work: work.filter((_, i) => i !== last), reply: (work[last] as { text: string }).text }
+}
+
+/** A part of a turn between two of your messages: its folded work, the reply that shows, then the message that came next. */
+export interface TurnPart { work: WorkItem[]; reply: string | null; next: { text: string; at: string } | null }
+
+/**
+ * A turn's work, cut at each message you sent during it. The last part shows
+ * the turn's reply (splitWork). An earlier part shows a reply only when the
+ * agent had finished it: its text is the last thing before your message.
+ */
+export function turnParts(work: WorkItem[]): TurnPart[] {
+  const out: TurnPart[] = []
+  let items: WorkItem[] = []
+  for (const w of work) {
+    if (w.kind !== "user") items.push(w)
+    else {
+      const done = items.at(-1)?.kind === "text"
+      out.push({ ...(done ? splitWork(items) : { work: items, reply: null }), next: { text: w.text, at: w.at } })
+      items = []
+    }
+  }
+  return [...out, { ...splitWork(items), next: null }]
 }
 
 // The Attach goal list's groups, in this order: a session can pick up active,

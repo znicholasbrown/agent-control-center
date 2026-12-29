@@ -41,7 +41,7 @@ import { chatTerminal, readRecord, takeOver } from "./terminal.ts";
 import { cancelLogin, loginStatuses, readLogin, sendLoginCode, startLogin } from "./login.ts";
 import { HARNESSES } from "./harness.ts";
 import { harnessModels } from "./models.ts";
-import { dequeue, dispatchDir, type DispatchMeta, isIsolated, lockState, readItems, readMeta, readQueue, updateMeta } from "./dispatch.ts";
+import { dequeue, takeBack, dispatchDir, type DispatchMeta, isIsolated, lockState, readItems, readMeta, readQueue, updateMeta } from "./dispatch.ts";
 import type { ChatItem } from "./dispatch-types.ts";
 import { fileURLToPath } from "node:url";
 import { ValueError, asciiJson, isFile, iso, now, pyStr, truthy } from "./util.ts";
@@ -562,7 +562,8 @@ export function makeServer(state: State, token: string,
       const { chat, views } = found;
       const sessions = views
         .sort((a, b) => (a.meta.created_at < b.meta.created_at ? -1 : a.meta.created_at > b.meta.created_at ? 1 : 0))
-        .map((v) => ({ meta: v.meta, items: chatItems(root, v.meta), running: v.running, stale: v.stale, queue: readQueue(root, v.id) }));
+        .map((v) => ({ meta: v.meta, items: chatItems(root, v.meta), running: v.running, stale: v.stale, queue: readQueue(root, v.id),
+          during: !!HARNESSES[v.meta.agent]?.during }));
       return send(res, 200, { chat, goals: attachedGoals(chat), sessions });
     }
     if (p === "/api/session/subagent" || p === "/api/session/subagents") {
@@ -1045,13 +1046,17 @@ export function makeServer(state: State, token: string,
       if (typeof body.isolated !== "boolean") return send(res, 400, { error: "isolated must be true or false" });
       return acc("dispatch-isolate", id, ["--isolate", id, body.isolated ? "on" : "off"], () => ({ ok: true }));
     }
-    if (p === "/api/dispatch/unqueue") {
-      // Remove one queued message before its turn starts. Under the dispatch guard (dispatch.ts).
+    if (p === "/api/dispatch/unqueue" || p === "/api/dispatch/queue") {
+      // Remove one message before the agent has it, or make it wait for the next turn. Under the dispatch guard (dispatch.ts).
       const id = dispatchId();
       if (!id) return send(res, 400, { error: "bad dispatch id" });
       const qid = str("qid");
       if (!/^[0-9a-f-]{36}$/.test(qid)) return send(res, 400, { error: "bad queued message id" });
-      if (!dequeue(state.center.root, id, qid)) return send(res, 409, { error: "That message is no longer queued: its turn started." });
+      const back = await takeBack(state.center.root, id, qid);
+      if (back === null) return send(res, 409, { error: "The agent did not answer in time. Try again." });
+      if (!back || (p === "/api/dispatch/unqueue" && !dequeue(state.center.root, id, qid))) {
+        return send(res, 409, { error: "The agent already has that message." });
+      }
       return send(res, 200, { ok: true });
     }
     if (p === "/api/dispatch/stop") {

@@ -54,6 +54,27 @@ if [ -n "\${STUB_SLEEP-}" ]; then
   sleep "\$STUB_SLEEP" </dev/null >/dev/null 2>&1 &
   wait \$!
 fi
+# STUB_NOW: take messages from stdin during the turn, as Claude does. "step": each message
+# before the result. "late": one after the first result. "lost": two results, no receipt.
+# "back" and "kept": the runner takes the message back, before and after the agent read it.
+# "backlate": as "back", after the first result.
+if [ -n "\${STUB_NOW-}" ]; then
+  say() { echo '{"type":"assistant","message":{"content":[{"type":"text","text":"'"\$1"'"}]}}'; }
+  result() { echo '{"type":"result","is_error":false,"usage":{"input_tokens":1,"output_tokens":2}}'; }
+  cancelled() { jq -c --argjson ok "\$2" '{type: "control_response", response: {subtype: "success", request_id, response: {cancelled: \$ok}}}' <<<"\$1"; }
+  receipt() { jq -c '. + {isReplay: true}' <<<"\$1"; }
+  IFS= read -r l
+  case "\$STUB_NOW" in
+    step) receipt "\$l"; say both; result ;;
+    late) say first; result; receipt "\$l"; say second; result ;;
+    lost) result; result ;;
+    back) IFS= read -r b; cancelled "\$b" true; say alone; result ;;
+    kept) IFS= read -r b; cancelled "\$b" false; receipt "\$l"; say both; result ;;
+    backlate) result; IFS= read -r b; cancelled "\$b" true ;;
+  esac
+  cat >/dev/null
+  exit 0
+fi
 cat "\$fixture"
 STUB
   chmod +x "$STUBS/$agent"
@@ -310,10 +331,10 @@ check "a chat without goals says so in the first prompt" 'grep -qF "No goal is a
 reset
 STUB_SLEEP=3 run session send "$two" --agent claude -- one
 busy="$out"
-run session send "$two" --agent claude -- again
-check "a send while the turn runs is queued" \
+run session send "$two" --agent claude --queue -- again
+check "a send with --queue while the turn runs is queued" \
   '[ $rc = 0 ] && grep -qE "^queued [0-9a-f-]{36}$" <<<"$out" && [ "$(wc -l <"$DD/$busy/queue.jsonl" | tr -d " ")" = 1 ]'
-run session send "$two" --agent claude --model opus -- third
+run session send "$two" --agent claude --queue --model opus -- third
 check "a second send joins the queue" '[ $rc = 0 ] && [ "$(wc -l <"$DD/$busy/queue.jsonl" | tr -d " ")" = 2 ]'
 "$ACC" dispatch --wait-idle "$busy" >/dev/null 2>&1
 check "the queued messages run as one next turn, with the newest model" \
@@ -321,20 +342,73 @@ check "the queued messages run as one next turn, with the newest model" \
 check "the queue is empty after it ran" '[ ! -e "$DD/$busy/queue.jsonl" ] && [ ! -e "$DD/$busy/turn.lock" ]'
 check "env: ACC_GOAL is the goal of the chat" '[ "$(tail -1 "$STUB_LOG" | jq -r .goal)" = demo/t2 ]'
 STUB_SLEEP=3 run session send "$two" --agent claude -- four
-run session send "$two" --agent claude -- five
+run session send "$two" --agent claude --queue -- five
 run dispatch --stop "$busy"
 check "stop drops the queued messages" '[ $rc = 0 ] && [ ! -e "$DD/$busy/queue.jsonl" ]'
 "$ACC" dispatch --wait-idle "$busy" >/dev/null 2>&1
 check "a stopped turn runs no queued message" '! grep -q "\"five\"" "$DD/$busy/turns.jsonl"'
 # A login failure would fail every queued message too, so they wait for the next turn that has a login.
 STUB_SLEEP=2 STUB_FIXTURE="$FIX/claude-signed-out.jsonl" run session send "$two" --agent claude -- six
-run session send "$two" --agent claude -- seven
+run session send "$two" --agent claude --queue -- seven
 "$ACC" dispatch --wait-idle "$busy" >/dev/null 2>&1
 check "a turn that fails on login keeps the queued messages" \
   '[ "$(last_user "$busy" text)" = six ] && [ "$(wc -l <"$DD/$busy/queue.jsonl" | tr -d " ")" = 1 ] && [ ! -e "$DD/$busy/turn.lock" ]'
 run session send "$two" --agent claude -- six
 "$ACC" dispatch --wait-idle "$busy" >/dev/null 2>&1
 check "the kept messages run after the next turn" '[ "$(last_user "$busy" text)" = seven ] && [ ! -e "$DD/$busy/queue.jsonl" ]'
+
+# --- a message during the turn ----------------------------------------------------------------
+# The items of the newest turn: the type of each, with the text of the messages during it.
+turn_items() { jq -sc '. as $a | ([range(length) | select($a[.].type == "user" and ($a[.].during | not))] | last) as $n
+  | [.[$n:][] | if .during then "during:" + .text elif .type == "agent" then .text else .type end]' "$DD/$busy/turns.jsonl"; }
+STUB_NOW=step run session send "$two" --agent claude --model opus -- eight
+run session send "$two" --agent claude -- nine
+check "a send while the turn runs gives the message to the running turn" '[ $rc = 0 ] && grep -qE "^queued [0-9a-f-]{36}$" <<<"$out"'
+"$ACC" dispatch --wait-idle "$busy" --timeout 20 >/dev/null 2>&1
+check "the agent gets the message during the turn, and no turn follows" \
+  '[ "$(turn_items)" = "[\"user\",\"during:nine\",\"both\",\"turn_end\"]" ] && [ ! -e "$DD/$busy/queue.jsonl" ]'
+check "the message has the model of the turn" '[ "$(jq -r "select(.during) | .model" "$DD/$busy/turns.jsonl")" = opus ]'
+STUB_NOW=late run session send "$two" --agent claude -- ten
+run session send "$two" --agent claude -- eleven
+"$ACC" dispatch --wait-idle "$busy" --timeout 20 >/dev/null 2>&1
+check "a message after the last step gets its answer in the same turn" \
+  '[ "$(turn_items)" = "[\"user\",\"first\",\"during:eleven\",\"second\",\"turn_end\"]" ] && [ ! -e "$DD/$busy/queue.jsonl" ]'
+check "the turn counts the tokens of both answers" '[ "$(tail -1 "$DD/$busy/turns.jsonl" | jq -c "[.tokens.input, .tokens.output]")" = "[2,4]" ]'
+STUB_NOW=lost run session send "$two" --agent claude -- twelve
+# The next turn has the same stub, and gets no message: Stop ends it.
+run session send "$two" --agent claude -- thirteen
+for _ in $(seq 1 100); do [ "$(last_user "$busy" text)" = thirteen ] && break; sleep 0.1; done
+check "a message that the agent never got runs as the next turn" '[ "$(turn_items)" = "[\"user\"]" ] && [ "$(last_user "$busy" text)" = thirteen ]'
+run dispatch --stop "$busy"
+"$ACC" dispatch --wait-idle "$busy" --timeout 20 >/dev/null 2>&1
+# Queue instead: sends $2 during a turn of the stub mode $1, and takes it back once the harness has it.
+take_back() {
+  STUB_NOW="$1" run session send "$two" --agent claude --model opus -- start
+  run session send "$two" --agent claude -- "$2"
+  for _ in $(seq 1 100); do grep -q '"sent":true' "$DD/$busy/queue.jsonl" 2>/dev/null && break; sleep 0.1; done
+  back="$(node --input-type=module -e 'const [file, root, id] = process.argv.slice(1);
+    const m = await import(file); console.log(await m.takeBack(root, id, m.readQueue(root, id)[0]?.qid ?? ""))' \
+    "$C/dashboard/server/dispatch.ts" "$C" "$busy")"
+}
+take_back back fourteen
+for _ in $(seq 1 100); do [ "$(last_user "$busy" text)" = fourteen ] && break; sleep 0.1; done
+check "a message taken back runs as the next turn" \
+  '[ "$back" = true ] && ! jq -e "select(.during and .text == \"fourteen\")" "$DD/$busy/turns.jsonl" >/dev/null && [ "$(last_user "$busy" text)" = fourteen ]'
+run dispatch --stop "$busy"; "$ACC" dispatch --wait-idle "$busy" --timeout 20 >/dev/null 2>&1
+take_back kept fifteen
+"$ACC" dispatch --wait-idle "$busy" --timeout 20 >/dev/null 2>&1
+check "a message that the agent already read stays in the turn" \
+  '[ "$back" = false ] && [ "$(turn_items)" = "[\"user\",\"during:fifteen\",\"both\",\"turn_end\"]" ] && [ ! -e "$DD/$busy/queue.jsonl" ]'
+take_back backlate sixteen
+for _ in $(seq 1 100); do [ "$(last_user "$busy" text)" = sixteen ] && break; sleep 0.1; done
+check "a message taken back after the last answer lets the turn end" '[ "$back" = true ] && [ "$(last_user "$busy" text)" = sixteen ]'
+run dispatch --stop "$busy"; "$ACC" dispatch --wait-idle "$busy" --timeout 20 >/dev/null 2>&1
+STUB_SLEEP=2 run session send "$two" --agent claude --model opus -- seventeen
+run session send "$two" --agent claude --model haiku -- eighteen
+"$ACC" dispatch --wait-idle "$busy" --timeout 20 >/dev/null 2>&1
+check "a message for another model waits for the next turn" \
+  '[ "$(last_user "$busy" text)" = eighteen ] && [ "$(last_user "$busy" model)" = haiku ]'
+
 before="$(ndisp)"
 run session send "$two" --agent nope -- hi
 check "an unknown agent exits 2 and creates no dispatch" '[ $rc = 2 ] && one_err && grep -q "unknown agent" "$TMP/err" && [ "$(ndisp)" = "$before" ]'

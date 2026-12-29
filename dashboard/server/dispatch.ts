@@ -4,7 +4,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import type { ChatItem, Tokens } from "./dispatch-types.ts";
+import { startsTurn, type ChatItem, type Tokens } from "./dispatch-types.ts";
 import { isDir, iso, mtime, now, parseTime, ValueError } from "./util.ts";
 
 export interface DispatchMeta {
@@ -299,6 +299,7 @@ export function closeStale(root: string, id: string): boolean {
     appendItems(root, id, [{
       type: "turn_end", at: iso(now()) as string, ok: false, exit_code: null, tokens: null, error: STALE_TURN_ERROR,
     }]);
+    unmarkQueue(root, id);
     fs.rmSync(file(root, id, "turn.lock"), { force: true });
     return true;
   });
@@ -332,7 +333,7 @@ export function viewDispatch(root: string, id: string): DispatchView | null {
     tokens,
     turns: finished.length,
     last_end_at: finished.length ? finished[finished.length - 1].at : null,
-    turn_at: items.findLast((i) => i.type === "user")?.at ?? null,
+    turn_at: items.findLast(startsTurn)?.at ?? null,
     asks: state !== "running" && items.findLast((i) => i.type === "user" || i.type === "question")?.type === "question",
   };
 }
@@ -379,9 +380,20 @@ export function pruneDispatches(root: string, days: number): void {
 // When the turn ends, the runner takes every queued message and runs them as
 // the next turn (finishTurn). Both sides decide under the dispatch's guard,
 // so a message is never queued just after the runner found the queue empty.
-
-/** A message that waits for the running turn to end. */
-export interface QueuedMessage { qid: string; message: string; model: string | null; at: string }
+//
+// A message for a harness that takes one during a turn is marked (now). The runner
+// gives it to the harness (takeNow, sent), and removes it when the agent has it
+// (removeReceived). Until then you can take it back (takeBack), and it waits for the
+// next turn. One that the agent never got stays in the queue too, so it is not lost.
+export interface QueuedMessage {
+  qid: string; message: string; model: string | null; at: string;
+  /** The agent gets it during the running turn. */
+  now?: true;
+  /** The runner gave it to the harness; the agent does not have it yet. */
+  sent?: true;
+  /** You want it back from the harness (takeBack). */
+  back?: true;
+}
 
 function readQueueFile(root: string, id: string): QueuedMessage[] {
   if (!ID_RE.test(id)) return [];
@@ -397,7 +409,8 @@ function readQueueFile(root: string, id: string): QueuedMessage[] {
     try {
       const q = JSON.parse(line);
       if (typeof q?.qid === "string" && typeof q?.message === "string") {
-        out.push({ qid: q.qid, message: q.message, model: typeof q.model === "string" ? q.model : null, at: String(q.at ?? "") });
+        out.push({ qid: q.qid, message: q.message, model: typeof q.model === "string" ? q.model : null, at: String(q.at ?? ""),
+          ...(q.now === true ? { now: true } : {}), ...(q.sent === true ? { sent: true } : {}), ...(q.back === true ? { back: true } : {}) });
       }
     } catch {
       // a torn line: skip it
@@ -423,21 +436,99 @@ export function readQueue(root: string, id: string): QueuedMessage[] {
  * Queues the message when a turn runs and returns it; returns null, and
  * queues nothing, when no turn runs (the caller starts a turn instead).
  */
-export function enqueueIfRunning(root: string, id: string, message: string, model: string | null, qid: string, at: string): QueuedMessage | null {
+export function enqueueIfRunning(root: string, id: string, message: string, model: string | null, qid: string, at: string, now = false): QueuedMessage | null {
   return withGuard(dispatchDir(root, id), `dispatch ${id}`, () => {
     if (lockState(root, id) !== "running") return null;
-    const q: QueuedMessage = { qid, message, model, at };
+    const q: QueuedMessage = { qid, message, model, at, ...(now ? { now: true } : {}) };
     writeQueueFile(root, id, [...readQueueFile(root, id), q]);
     return q;
   });
 }
 
-/** Removes one queued message. False when it is not in the queue (it ran, or was removed). */
+/**
+ * The marked messages that the harness does not have yet, oldest first. Marks them as sent.
+ * model: the model of the running turn. A message that names another one waits for the next turn.
+ */
+export function takeNow(root: string, id: string, model: string | null): QueuedMessage[] {
+  const isNew = (q: QueuedMessage) => q.now && !q.sent;
+  if (!readQueueFile(root, id).some(isNew)) return []; // the usual case, without the guard
+  return withGuard(dispatchDir(root, id), `dispatch ${id}`, () => {
+    const queue = readQueueFile(root, id);
+    const out: QueuedMessage[] = [];
+    for (const q of queue.filter(isNew)) {
+      if (q.model && q.model !== model) {
+        delete q.now;
+      } else {
+        q.sent = true;
+        out.push(q);
+      }
+    }
+    writeQueueFile(root, id, queue);
+    return out;
+  });
+}
+
+const TAKE_BACK_MS = 4000;
+
+/**
+ * Makes a message wait for the next turn. When the harness has it, the runner asks for it
+ * back, and this waits for the answer. False: the agent has it, or it is not in the queue.
+ * Null: no answer came in time.
+ */
+export async function takeBack(root: string, id: string, qid: string): Promise<boolean | null> {
+  const asked = withGuard(dispatchDir(root, id), `dispatch ${id}`, () => {
+    const queue = readQueueFile(root, id);
+    const q = queue.find((x) => x.qid === qid);
+    if (!q) return false;
+    if (q.sent) q.back = true;
+    else delete q.now;
+    writeQueueFile(root, id, queue);
+    return !!q.sent;
+  });
+  for (const end = Date.now() + TAKE_BACK_MS; Date.now() < end; await new Promise((r) => setTimeout(r, 50))) {
+    const q = readQueueFile(root, id).find((x) => x.qid === qid);
+    // Gone: the agent has it, or the turn ended meanwhile and the message is in the next one.
+    if (!q) return asked && !readItems(root, id).some((i) => i.type === "user" && i.qid === qid);
+    if (!q.sent) return true;
+    if (!asked || !q.back) return false; // the harness said no
+  }
+  return null;
+}
+
+/** The harness's answer about a message that you want back. ok: the agent will not get it during this turn. */
+export function tookBack(root: string, id: string, qid: string, ok: boolean): void {
+  withGuard(dispatchDir(root, id), `dispatch ${id}`, () => {
+    const queue = readQueueFile(root, id);
+    const q = queue.find((x) => x.qid === qid);
+    if (!q) return;
+    delete q.back;
+    if (ok) {
+      delete q.now;
+      delete q.sent;
+    }
+    writeQueueFile(root, id, queue);
+  });
+}
+
+/** Removes a sent message that the agent has now. */
+export function removeReceived(root: string, id: string, qid: string): void {
+  withGuard(dispatchDir(root, id), `dispatch ${id}`, () => {
+    writeQueueFile(root, id, readQueueFile(root, id).filter((q) => q.qid !== qid));
+  });
+}
+
+/** A queue that no turn works on: its messages wait for the next turn, so no message is marked. */
+function unmarkQueue(root: string, id: string): void {
+  const queue = readQueueFile(root, id);
+  if (queue.some((q) => q.now)) writeQueueFile(root, id, queue.map(({ now: _n, sent: _s, back: _b, ...q }) => q));
+}
+
+/** Removes one queued message. False when it is not in the queue (it ran, or was removed), or the harness has it. */
 export function dequeue(root: string, id: string, qid: string): boolean {
   return withGuard(dispatchDir(root, id), `dispatch ${id}`, () => {
     const queue = readQueueFile(root, id);
     const rest = queue.filter((q) => q.qid !== qid);
-    if (rest.length === queue.length) return false;
+    if (rest.length === queue.length || queue.some((q) => q.qid === qid && q.sent)) return false;
     writeQueueFile(root, id, rest);
     return true;
   });
@@ -494,6 +585,7 @@ export function finishTurn(root: string, id: string, pid: number, keepQueue = fa
       writeQueueFile(root, id, []);
       return { message: joinQueued(queue.map((q) => q.message)), model: queue[queue.length - 1].model };
     }
+    unmarkQueue(root, id);
     releaseLock(root, id, pid);
     return null;
   });

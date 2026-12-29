@@ -7,7 +7,7 @@ import { getJSON, post } from "./store"
 import type { DispatchLog } from "./types"
 
 export {
-  AGENTS, agentLabel, chatEntries, chatTurns, findSession, lastSent, logLoader, logTurns, modelSuggestions, newestDispatch,
+  AGENTS, agentLabel, chatEntries, chatTurns, findSession, gotDuring, lastSent, logLoader, logTurns, modelSuggestions, newestDispatch,
   sessionTokens, showTurns, STALE_ERROR, targetSession, goalChat, type ChatEntry, type ChatTurn, type GoalTurn,
 } from "./chat"
 
@@ -18,9 +18,14 @@ export async function sendMessage(id: string, message: string, model?: string): 
   await post("/api/dispatch/send", model ? { id, message, model } : { id, message })
 }
 
-/** Removes a queued message before its turn starts. Refused (409) once the turn started. */
+/** Removes a message before the agent has it. Refused (409) after that. */
 export async function unqueue(id: string, qid: string): Promise<void> {
   await post("/api/dispatch/unqueue", { id, qid })
+}
+
+/** Makes a message for the running turn wait for the next turn. Refused (409) once the agent has it. */
+export async function queueInstead(id: string, qid: string): Promise<void> {
+  await post("/api/dispatch/queue", { id, qid })
 }
 
 /** Stops the turn and drops the session's queued messages. */
