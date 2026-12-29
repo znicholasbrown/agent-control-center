@@ -14,6 +14,8 @@ export interface Notice {
   agent: string;
   kind: NoticeKind;
   title: string;
+  /** The session runs in a terminal, not on the status page. */
+  terminal: boolean;
   /** The reply, the question, the error, or what the agent asks for. Empty when not known. */
   text: string;
 }
@@ -51,6 +53,7 @@ export function noticeOf(root: string, row: Obj): Notice | null {
   const chat = loadChat(root, session)?.chat;
   const notice = (kind: NoticeKind, text: unknown): Notice => ({
     session, agent: row.agent, kind, title: (chat && displayTitle(chat)) || row.title || "Session",
+    terminal: row.mode !== "dispatched",
     text: typeof text === "string" ? text.trim().slice(0, TEXT_MAX) : "",
   });
   // A session in a terminal: its record has the state and the texts.

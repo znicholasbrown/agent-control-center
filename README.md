@@ -371,10 +371,12 @@ CLI has stored, so an expired login can still show as signed in.
 Turn on `Desktop notifications` in Settings to hear from your agents
 while you work in another window. You get a notification when an agent
 finishes a turn, asks a question, fails, or waits for a permission, also
-for a session in a terminal. A click opens the session. Nothing shows
+for a session in a terminal. Settings also lets you pick which of these
+events notify you, leave out sessions in a terminal, hide the text of
+the reply, question, or error, turn off the sound, and send a test. A click opens the session. Nothing shows
 for the session or the Queue that you look at, or for a turn that you
 stopped. The page must be open in a tab; the tab can be hidden. The
-choice is kept in the browser.
+choices are kept in the browser.
 
 The message box keeps your draft in the browser for each session, so a
 reload or a visit to another session does not lose it. A send clears it.

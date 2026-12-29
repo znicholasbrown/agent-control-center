@@ -4,8 +4,9 @@
 // (dashboard/server/summarizer.ts). Two columns, packed like masonry.
 import { computed, onMounted, ref, watch } from "vue"
 import { toast } from "vue-sonner"
-import { Check, Copy, FlaskConical, Server } from "@lucide/vue"
+import { BellRing, Check, Copy, FlaskConical, Server } from "@lucide/vue"
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
@@ -19,7 +20,7 @@ import { agentLabel } from "@/lib/chat"
 import { ago } from "@/lib/format"
 import { loginStatuses, type LoginStatus } from "@/lib/login"
 import { SETTINGS_ICON } from "@/lib/icons"
-import { canNotify, notificationsBlocked, notificationsOn, setNotifications } from "@/lib/notifications"
+import { canNotify, noticeOptions, notificationsBlocked, notificationsOn, sendTest, setNotifications } from "@/lib/notifications"
 
 interface Known { name: string; bin: string; command: string; auto: boolean; found: boolean }
 interface Settings {
@@ -33,6 +34,18 @@ interface Settings {
   server: { root: string; port: number; pid: number; started_at: string; url: string; commands: { label: string; command: string }[] }
 }
 interface TestResult { ok: boolean; ms: number; doing: string | null; needs_you: string | null; output: string; error: string | null; command: string }
+
+const NOTICE_KINDS = [
+  { kind: "finished", label: "Finishes a turn" },
+  { kind: "question", label: "Asks a question" },
+  { kind: "failed", label: "Fails" },
+  { kind: "blocked", label: "Waits for a permission" },
+] as const
+const NOTICE_OPTIONS = [
+  { key: "terminal", label: "Include sessions in a terminal" },
+  { key: "text", label: "Show the reply, question, or error" },
+  { key: "sound", label: "Play a sound" },
+] as const
 
 const CLI_KEY = "acc.summaries.cli"
 const OTHER = "other"
@@ -141,6 +154,21 @@ const short = (cmd: string) => (settings.value ? cmd.split(settings.value.server
       </header>
       <p v-if="!canNotify" class="border-t px-5 py-4 text-muted-foreground">This browser has no notifications.</p>
       <p v-else-if="notificationsBlocked" class="border-t px-5 py-4 text-muted-foreground">The browser blocks notifications from this page. Allow them in its site settings, then load the page again.</p>
+      <div v-else-if="notificationsOn" class="flex flex-col gap-4 border-t p-5">
+        <fieldset class="flex flex-col gap-2">
+          <legend class="mb-2 text-xs font-medium text-muted-foreground">Notify when an agent</legend>
+          <label v-for="k in NOTICE_KINDS" :key="k.kind" class="flex w-fit items-center gap-2">
+            <Checkbox v-model="noticeOptions.kinds[k.kind]" />{{ k.label }}
+          </label>
+        </fieldset>
+        <fieldset class="flex flex-col gap-2">
+          <legend class="mb-2 text-xs font-medium text-muted-foreground">Options</legend>
+          <label v-for="o in NOTICE_OPTIONS" :key="o.key" class="flex w-fit items-center gap-2">
+            <Checkbox v-model="noticeOptions[o.key]" />{{ o.label }}
+          </label>
+        </fieldset>
+        <Button variant="outline" size="sm" class="w-fit" @click="sendTest"><BellRing />Send a test notification</Button>
+      </div>
     </section>
 
     <section class="mb-6 break-inside-avoid rounded-xl border bg-card text-sm" aria-labelledby="summaries-h">

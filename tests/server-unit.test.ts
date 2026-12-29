@@ -569,7 +569,7 @@ test("a notice says how the turn ended, and a stopped turn gives none", () => {
   const at = "2026-12-14T10:00:01Z";
   const row = (d: object = {}) => ({ id, chat_id: chat.chat_id, agent: "claude", mode: "dispatched", state: "waiting", dispatch: { id, failed: false, asks: false, ...d } });
   const end = (ok: boolean, error?: string): ChatItem => ({ type: "turn_end", at, ok, exit_code: ok ? 0 : 1, tokens: null, ...(error ? { error } : {}) });
-  const base = { session: chat.chat_id, agent: "claude", title: "Login work" };
+  const base = { session: chat.chat_id, agent: "claude", title: "Login work", terminal: false };
   appendItems(root, id, [{ type: "user", text: "a", at }, { type: "agent", text: "All done.", at }, end(true)]);
   assert.deepEqual(noticeOf(root, row()), { ...base, kind: "finished", text: "All done." });
   appendItems(root, id, [{ type: "user", text: "b", at }, end(false, "boom")]);
@@ -579,7 +579,7 @@ test("a notice says how the turn ended, and a stopped turn gives none", () => {
   appendItems(root, id, [{ type: "user", text: "d", at }, { type: "stopped", at }]);
   assert.equal(noticeOf(root, row()), null);
   const terminal = { ...row(), mode: "interactive", state: "needs-you", dispatch: null, notification: "Claude needs your permission to use Bash" };
-  assert.deepEqual(noticeOf(root, terminal), { ...base, kind: "blocked", text: "Claude needs your permission to use Bash" });
+  assert.deepEqual(noticeOf(root, terminal), { ...base, terminal: true, kind: "blocked", text: "Claude needs your permission to use Bash" });
 });
 
 test("turn commands match the documented argv", () => {
