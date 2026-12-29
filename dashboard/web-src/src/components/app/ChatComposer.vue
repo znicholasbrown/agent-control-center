@@ -105,6 +105,9 @@ watch(() => props.sessions, (s) => {
   noteModels(goalChat(s).flatMap((t) => (t.model ? [{ agent: t.harness, model: t.model, at: t.at }] : [])))
 }, { immediate: true })
 const busy = computed(() => props.runningAgents.includes(agent.value))
+/** The agent gets a message during its turn: it can take one, and the turn runs the picked model. */
+const during = computed(() => busy.value && props.sessions.some((s) => s.meta.agent === agent.value && s.during)
+  && (!model.value || goalChat(props.sessions).filter((t) => t.harness === agent.value).at(-1)?.picked === model.value))
 
 // The questions: `asked` with its picks. They change only when other questions
 // open or these close; the text stays in the box either way.
@@ -445,7 +448,8 @@ function onEnter(e: KeyboardEvent) {
   void submit()
 }
 const buttonTip = computed(() => (nextTab.value !== null ? "Next question" : canStop.value ? `Stop the ${agentLabel(agent.value)} turn`
-  : busy.value ? `${agentLabel(agent.value)} is working. The message runs when its turn ends.` : props.submitLabel))
+  : during.value ? `${agentLabel(agent.value)} is working. It reads the message at its next step.`
+    : busy.value ? `${agentLabel(agent.value)} is working. The message runs when its turn ends.` : props.submitLabel))
 // One font and size for the box and the copy behind it, so the marks line up.
 const textClass = "px-2 py-1.5 text-sm leading-6 whitespace-pre-wrap [overflow-wrap:anywhere]"
 </script>
@@ -536,7 +540,7 @@ const textClass = "px-2 py-1.5 text-sm leading-6 whitespace-pre-wrap [overflow-w
                 <LoaderCircle v-if="sending || stopping" class="animate-spin" />
                 <Square v-else-if="canStop" class="fill-current" />
                 <ArrowRight v-else-if="nextTab !== null" />
-                <ListPlus v-else-if="busy" />
+                <ListPlus v-else-if="busy && !during" />
                 <ArrowUp v-else />
               </Button>
             </span>

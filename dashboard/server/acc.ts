@@ -17,7 +17,7 @@ import { statusMain } from "./cli.ts";
 import {
   appendItems, chatDispatches, closeStale, createDispatch, type DispatchMeta, dispatchDir, dispatchIds, lockState, pruneDispatches,
   readItems, readLock, readMeta, releaseLock, setIsolated, takeLock, updateMeta, viewDispatch, writeLock,
-  clearQueue, enqueueIfRunning, finishTurn, removeReceived, takeNow,
+  clearQueue, enqueueIfRunning, finishTurn, readQueue, removeReceived, takeNow, tookBack,
 } from "./dispatch.ts";
 import { startsTurn, type ChatItem, type ErrorKind, type Question, type Tokens } from "./dispatch-types.ts";
 import { ASKED, chatPrompt, codexHooksTrusted, HARNESSES, goalPrompt } from "./harness.ts";
@@ -217,7 +217,7 @@ const DISPATCH_KEEP_DAYS = 30;
 // The runner waits this long for the parent to name it in the lock.
 const OWNER_WAIT_MS = 5000;
 const WAIT_POLL_MS = 100;
-// How often the runner looks for messages to give the agent during its turn (Send now).
+// How often the runner looks for messages to give the agent during its turn.
 const NOW_POLL_MS = 300;
 // A stop sends SIGTERM to the harness's process group, and SIGKILL this
 // long after if the turn has not ended.
@@ -626,7 +626,15 @@ async function turnMain(root: string, id: string): Promise<number> {
           // Messages the harness got during the turn, that the agent does not have yet.
           // late: the agent answered once since, without it.
           const pending = new Map<string, { text: string; late: boolean }>();
+          // The messages that the runner asked the harness to give back.
+          const asking = new Set<string>();
+          // The agent answered, and the turn goes on only for a message that it does not have yet.
+          let waiting = false;
           let inputOpen = !!harness.input;
+          const closeInput = () => {
+            inputOpen = false;
+            child.stdin?.end();
+          };
           let nowTimer: NodeJS.Timeout | undefined;
           let done = false;
           let drainTimer: NodeJS.Timeout | undefined;
@@ -673,18 +681,24 @@ async function turnMain(root: string, id: string): Promise<number> {
             // A turn without a login answers nothing: its messages stay in the queue.
             if (got && errorKind !== "auth") {
               pending.delete(u.received as string);
-              appendItems(root, id, [{ type: "user", text: got.text, at: stamp(), model, during: true }]);
+              waiting = false;
+              appendItems(root, id, [{ type: "user", text: got.text, at: stamp(), model, during: true, qid: u.received as string }]);
               removeReceived(root, id, u.received as string);
+            }
+            if (u.takenBack) {
+              const { id: qid, ok } = u.takenBack;
+              asking.delete(qid);
+              if (ok) pending.delete(qid);
+              tookBack(root, id, qid, ok);
+              if (waiting && !pending.size) closeInput();
             }
             if (u.done) {
               // A message that came too late for this answer gets its own: the harness gives one
               // more result. Wait for that one time only, so that the turn always ends.
               const more = errorKind !== "auth" && u.errorKind !== "auth" && [...pending.values()].some((p) => !p.late);
               for (const p of pending.values()) p.late = true;
-              if (!more) {
-                inputOpen = false;
-                child.stdin?.end();
-              }
+              waiting = more;
+              if (!more) closeInput();
             }
             if (u.sessionId && meta.session_id === null) {
               meta.session_id = u.sessionId;
@@ -712,9 +726,14 @@ async function turnMain(root: string, id: string): Promise<number> {
             nowTimer = setInterval(() => {
               if (!inputOpen || stopping) return;
               try {
-                for (const q of takeNow(root, id)) {
+                for (const q of takeNow(root, id, model)) {
                   pending.set(q.qid, { text: q.message, late: false });
                   child.stdin?.write(harness.during!(q.message, q.qid) + "\n");
+                }
+                for (const q of readQueue(root, id)) {
+                  if (!q.back || !harness.takeBack || asking.has(q.qid) || !pending.has(q.qid)) continue;
+                  asking.add(q.qid);
+                  child.stdin?.write(harness.takeBack(q.qid) + "\n");
                 }
               } catch (e: any) {
                 // The guard is busy: the next look tries again.
@@ -820,7 +839,7 @@ async function askMain(args: string[], root: string): Promise<number> {
 // dispatches run in the project folder. Goals attach to it and detach from it.
 
 const CHAT_USAGE = "usage: acc session new <project> [--goal <goal>] [--title <title>]"
-  + " | send <session> --agent claude|codex [--model <model>] [--wait] [--now] -- <message>"
+  + " | send <session> --agent claude|codex [--model <model>] [--wait] [--queue] -- <message>"
   + " | adopt <session> | attach [<session>] <goal> | detach [<session>] <goal> | rename <session> <title> | rename <session> --auto"
   + " | archive <session>... | unarchive <session>..."
   + " | snooze --until <iso> <session>... | unsnooze <session>... | rm <session> | ls [<project>] [--all] [--json]"
@@ -885,11 +904,11 @@ function titleFrom(message: string): string {
 
 /**
  * Send a message to the chat's session of this harness: find that dispatch or
- * create it, then start the turn. While a turn runs, the message is queued;
- * with sendNow the agent gets it during that turn. The caller checks the agent and Codex trust.
+ * create it, then start the turn. While a turn runs, the agent gets the
+ * message during it, or after it with queueIt or a harness that takes none during a turn. The caller checks the agent and Codex trust.
  */
 async function sendChat(
-  root: string, chatId: string, agent: string, message: string, model: string | null, wait: boolean, sendNow = false,
+  root: string, chatId: string, agent: string, message: string, model: string | null, wait: boolean, queueIt = false,
 ): Promise<number> {
   let id = "";
   let created = false;
@@ -932,11 +951,11 @@ async function sendChat(
   // One writer at a time: while the session runs in a terminal, the chat does not send.
   const record = meta.session_id ? readRecord(root, meta.session_id) : null;
   if (record && isLiveTerminal(record)) return errorLine(IN_TERMINAL);
-  // A turn runs: the message waits in the queue and runs as the next turn, or goes into this one (sendNow).
+  // A turn runs: the message goes into it, or waits in the queue and runs as the next turn.
   if (lockState(root, id) === "running") {
     let queued;
     try {
-      queued = enqueueIfRunning(root, id, message, model ?? meta.model, crypto.randomUUID(), stamp(), sendNow);
+      queued = enqueueIfRunning(root, id, message, model ?? meta.model, crypto.randomUUID(), stamp(), !queueIt && !!HARNESSES[agent]?.during);
     } catch (e: any) {
       return errorLine(`acc: ${e.message}`);
     }
@@ -989,7 +1008,7 @@ async function chatMain(args: string[], root: string): Promise<number> {
     const a = rest[i];
     if (tail || !a.startsWith("-")) positional.push(a);
     else if (a === "--") tail = true;
-    else if (a === "--wait" || a === "--json" || a === "--all" || a === "--auto" || a === "--now") flags.add(a.slice(2));
+    else if (a === "--wait" || a === "--json" || a === "--all" || a === "--auto" || a === "--queue") flags.add(a.slice(2));
     else if (["--goal", "--title", "--agent", "--model", "--until"].includes(a) && rest[i + 1] !== undefined) {
       (opts[a.slice(2)] ??= []).push(rest[++i]);
     } else return errorLine(CHAT_USAGE);
@@ -1028,17 +1047,16 @@ async function chatMain(args: string[], root: string): Promise<number> {
 
   if (sub === "send") {
     const agent = one("agent");
-    if (extra(["agent", "model", "wait", "now"]) || !agent || positional.length !== 2 || !positional[1]) {
+    if (extra(["agent", "model", "wait", "queue"]) || !agent || positional.length !== 2 || !positional[1]) {
       return errorLine(CHAT_USAGE);
     }
     const chat = findChat(root, positional[0]);
     if (typeof chat === "string") return errorLine(chat);
     if (!HARNESSES[agent]) return errorLine(unknownAgent(agent));
     if (codexRefused(agent)) return errorLine(CODEX_UNTRUSTED);
-    if (flags.has("now") && !HARNESSES[agent].during) return errorLine(`acc: ${agent} takes no message during a turn; send it without --now`);
     const message = argText(positional[1]);
     if (!message) return errorLine(CHAT_USAGE);
-    return sendChat(root, chat.chat_id, agent, message, one("model") ?? null, flags.has("wait"), flags.has("now"));
+    return sendChat(root, chat.chat_id, agent, message, one("model") ?? null, flags.has("wait"), flags.has("queue"));
   }
 
   if (sub === "adopt") {

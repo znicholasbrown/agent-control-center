@@ -2,7 +2,7 @@
 // Run: tests/web-chat.test.sh (node --test tests/web-chat.test.ts)
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { STALE_ERROR, agentLabel, sessionLogTitle, pendingGoalStep, chatEntries, chatTurns, findSession, lastSent, logLoader, logTurns, modelSuggestions, newestDispatch, recordItems, sessionTokens, showTurns, targetSession, turnParts, goalChat, signInKeys } from "../dashboard/web-src/src/lib/chat.ts";
+import { STALE_ERROR, agentLabel, sessionLogTitle, pendingGoalStep, chatEntries, chatTurns, findSession, gotDuring, lastSent, logLoader, logTurns, modelSuggestions, newestDispatch, recordItems, sessionTokens, showTurns, targetSession, turnParts, goalChat, signInKeys } from "../dashboard/web-src/src/lib/chat.ts";
 import { SESSION_GLYPH, isUnread, sessionGlyph } from "../dashboard/web-src/src/lib/session-state.ts";
 import { asksOnRow, sessionsByGoal, goalGlyph, newest } from "../dashboard/web-src/src/lib/goal-list.ts";
 import { matchItem, parse } from "../dashboard/web-src/src/lib/query.ts";
@@ -26,6 +26,13 @@ test("two turns come out in order", () => {
   const turns = chatTurns([user("first"), agent("one"), end(true), user("second"), agent("two"), end(true)], false);
   assert.deepEqual(turns.map((t) => [t.user, t.agent]), [["first", ["one"]], ["second", ["two"]]]);
   assert.deepEqual(turns[0].end, { ok: true, error: null, tokens });
+});
+
+test("gotDuring finds a message that the agent got during a turn, not an older one with the same text", () => {
+  const items: ChatItem[] = [user("yes"), { type: "user", text: "yes\n\n[Image #1]: /a.png", at, during: true }];
+  assert.equal(gotDuring(items, "yes", Date.parse(at) + 400), true, "the log has no milliseconds");
+  assert.equal(gotDuring(items, "yes", Date.parse(at) + 1000), false);
+  assert.equal(gotDuring([user("yes")], "yes", 0), false, "it started the turn");
 });
 
 test("a message during a turn stays in that turn, at the place where the agent got it", () => {

@@ -119,12 +119,12 @@ export interface SessionLog {
   stale: boolean
   /** Messages sent while a turn ran; they run as the next turn (server dispatch.ts). */
   queue?: QueuedMessage[]
-  /** The harness takes a message during a turn (Send now). */
+  /** The harness takes a message during a turn. */
   during?: boolean
 }
 
-/** A message that waits for the running turn of its session to end. */
-export interface QueuedMessage { qid: string; message: string; model: string | null; at: string; /** Send now: the agent gets it during this turn. */ now?: true; /** The harness has it, so it cannot be removed. */ sent?: true }
+/** A message that the agent does not have yet. */
+export interface QueuedMessage { qid: string; message: string; model: string | null; at: string; /** The agent gets it during this turn; without it, the message waits for the next turn. */ now?: true; /** The harness has it; the agent does not have it yet. */ sent?: true }
 
 /**
  * A turn of a session. ChatTurn.agent holds the reply texts, so the
@@ -223,6 +223,16 @@ export function lastSent(sessions: SessionLog[]): { agent: string; model: string
     if (!users) see(s.meta.agent, s.meta.model, s.meta.created_at)
   }
   return { agent: last.agent, model: last.model }
+}
+
+/**
+ * The agent got the message during a turn, at `since` (ms) or later. The server can
+ * add attachment paths after the text, so this compares the start.
+ */
+export function gotDuring(items: ChatItem[], message: string, since: number): boolean {
+  // The log's times have no milliseconds.
+  const from = Math.floor(since / 1000) * 1000
+  return items.some((i) => i.type === "user" && !!i.during && Date.parse(i.at) >= from && i.text.startsWith(message.trimEnd()))
 }
 
 /** The distinct models used with that harness on the goal, newest first. */

@@ -596,6 +596,12 @@ test("claude parser: a repeated message from stdin says that the agent has it", 
   assert.deepEqual(h.parseLine(JSON.stringify({ ...line, isReplay: true })), { items: [], received: "u1" });
   assert.deepEqual(h.parseLine(JSON.stringify(line)), { items: [] }, "a tool result is a user event too");
   assert.equal(HARNESSES.codex.during, undefined);
+  const back = JSON.parse(h.takeBack!("u1"));
+  assert.deepEqual(back.request, { subtype: "cancel_async_message", message_uuid: "u1" });
+  const answer = (response: object) => h.parseLine(JSON.stringify({ type: "control_response", response: { request_id: back.request_id, ...response } }));
+  assert.deepEqual(answer({ subtype: "success", response: { cancelled: true } }), { items: [], takenBack: { id: "u1", ok: true } });
+  assert.deepEqual(answer({ subtype: "success", response: { cancelled: false } }), { items: [], takenBack: { id: "u1", ok: false } });
+  assert.deepEqual(answer({ subtype: "error", error: "unknown" }), { items: [], takenBack: { id: "u1", ok: false } });
 });
 
 test("a message during a turn starts no turn for the notes and the turn start", () => {

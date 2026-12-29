@@ -40,7 +40,7 @@ import { chatTerminal, readRecord, takeOver } from "./terminal.ts";
 import { cancelLogin, loginStatuses, readLogin, sendLoginCode, startLogin } from "./login.ts";
 import { HARNESSES } from "./harness.ts";
 import { harnessModels } from "./models.ts";
-import { dequeue, dispatchDir, markNow, type DispatchMeta, isIsolated, lockState, readItems, readMeta, readQueue, updateMeta } from "./dispatch.ts";
+import { dequeue, takeBack, dispatchDir, type DispatchMeta, isIsolated, lockState, readItems, readMeta, readQueue, updateMeta } from "./dispatch.ts";
 import type { ChatItem } from "./dispatch-types.ts";
 import { fileURLToPath } from "node:url";
 import { ValueError, asciiJson, isFile, iso, now, pyStr, truthy } from "./util.ts";
@@ -1004,24 +1004,17 @@ export function makeServer(state: State, token: string,
       if (typeof body.isolated !== "boolean") return send(res, 400, { error: "isolated must be true or false" });
       return acc("dispatch-isolate", id, ["--isolate", id, body.isolated ? "on" : "off"], () => ({ ok: true }));
     }
-    if (p === "/api/dispatch/unqueue") {
-      // Remove one queued message before its turn starts. Under the dispatch guard (dispatch.ts).
+    if (p === "/api/dispatch/unqueue" || p === "/api/dispatch/queue") {
+      // Remove one message before the agent has it, or make it wait for the next turn. Under the dispatch guard (dispatch.ts).
       const id = dispatchId();
       if (!id) return send(res, 400, { error: "bad dispatch id" });
       const qid = str("qid");
       if (!/^[0-9a-f-]{36}$/.test(qid)) return send(res, 400, { error: "bad queued message id" });
-      if (!dequeue(state.center.root, id, qid)) return send(res, 409, { error: "That message is no longer queued: the agent has it." });
-      return send(res, 200, { ok: true });
-    }
-    if (p === "/api/dispatch/now") {
-      // Send now: the runner gives the queued message to the agent during the running turn.
-      const id = dispatchId();
-      if (!id) return send(res, 400, { error: "bad dispatch id" });
-      const qid = str("qid");
-      if (!/^[0-9a-f-]{36}$/.test(qid)) return send(res, 400, { error: "bad queued message id" });
-      const agent = readMeta(state.center.root, id)?.agent ?? "";
-      if (!HARNESSES[agent]?.during) return send(res, 409, { error: "This agent takes no message during a turn." });
-      if (!markNow(state.center.root, id, qid)) return send(res, 409, { error: "That message is no longer queued: the turn it waited for ended." });
+      const back = await takeBack(state.center.root, id, qid);
+      if (back === null) return send(res, 409, { error: "The agent did not answer in time. Try again." });
+      if (!back || (p === "/api/dispatch/unqueue" && !dequeue(state.center.root, id, qid))) {
+        return send(res, 409, { error: "The agent already has that message." });
+      }
       return send(res, 200, { ok: true });
     }
     if (p === "/api/dispatch/stop") {

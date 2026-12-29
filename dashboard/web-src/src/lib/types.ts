@@ -184,8 +184,8 @@ export type ChatItem =
   // model: the model the turn ran with (null: the harness default).
   // note: the notes about other sessions that went to the agent before the text.
   // from: "terminal" on a message sent in the terminal (read from the harness transcript).
-  // during: the agent got the message in the middle of the turn (Send now), so it starts no turn.
-  | { type: "user"; text: string; at: string; model?: string | null; note?: string; from?: "terminal"; during?: true }
+  // during: the agent got the message in the middle of the turn , so it starts no turn.
+  | { type: "user"; text: string; at: string; model?: string | null; note?: string; from?: "terminal"; during?: true; qid?: string }
   | { type: "agent"; text: string; at: string }
   // paths and action: the files a Read or edit tool touched (other tools have neither).
   | { type: "tool"; name: string; summary: string; at: string; paths?: string[]; action?: "read" | "edit" }

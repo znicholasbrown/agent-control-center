@@ -22,6 +22,8 @@ export interface Harness {
   // `received` with the same id once the agent has it. Missing: the harness takes no
   // message during a turn.
   during?(message: string, id: string): string;
+  // The stdin line that takes back a message from during(). parseLine reports `takenBack`.
+  takeBack?(id: string): string;
   // Environment variables for a headless turn. The same variable in the runner's own environment wins.
   env?: Record<string, string>;
   // Reads one output line of a headless turn. Never throws.
@@ -178,6 +180,11 @@ function parseClaude(line: string): StreamUpdate {
     // Claude repeats each message from stdin when it puts it in the conversation (--replay-user-messages).
     const id = str(ev.uuid);
     if (id) out.received = id;
+  } else if (ev.type === "control_response" && isObj(ev.response)) {
+    // The answer to takeBack: cancelled is false when the agent already read the message.
+    const r = ev.response;
+    const id = str(r.request_id);
+    if (id) out.takenBack = { id, ok: r.subtype === "success" && isObj(r.response) && r.response.cancelled === true };
   } else if (ev.type === "result") {
     out.done = true;
     if (isObj(ev.usage)) {
@@ -316,6 +323,7 @@ export const HARNESSES: Record<string, Harness> = {
     // Claude takes the message in at its next step. With no step left, it answers the message after
     // the reply, as one more result in the same run (seen in 2.1.358).
     during: (message, id) => JSON.stringify({ type: "user", uuid: id, message: { role: "user", content: message } }),
+    takeBack: (id) => JSON.stringify({ type: "control_request", request_id: id, request: { subtype: "cancel_async_message", message_uuid: id } }),
     // `claude -p` leaves its Artifact tools out by default. The first variable adds them; the docs do
     // not list it (seen in 2.1.358). The user's settings and organization can still turn them off. The
     // second one keeps a turn from opening a browser tab: the agent gives the link in its reply.

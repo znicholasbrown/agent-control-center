@@ -4,7 +4,7 @@
 import { computed, markRaw, ref } from "vue"
 import { toast } from "vue-sonner"
 import { SendHorizontal } from "@lucide/vue"
-import { stopTurn, unqueue } from "./dispatch"
+import { gotDuring, stopTurn, unqueue } from "./dispatch"
 import { readDraft, writeDraft } from "./drafts"
 import { fileName } from "./files"
 import { readAnswers, type Asked } from "./questions"
@@ -98,8 +98,9 @@ let holds = 0
 /**
  * Holds a reply for HOLD_MS, then sends it. Undo during the hold cancels the
  * send; until UNDO_MS after the send, undo stops the turn, or takes the reply out
- * of the line when it still waits for a turn that ran before it. Both put the text
- * back and show the card on top: in `showCard`, else on the Queue page (toTop).
+ * back when the agent does not have it yet. Both put the text back and show the
+ * card on top: in `showCard`, else on the Queue page (toTop). A reply that the
+ * agent got during a turn stays: a stop would end the work from before it too.
  * The toast goes away sooner, after UNDO_TOAST_MS or when you close it; that
  * neither cancels the send nor ends the undo (Cmd+Z).
  */
@@ -148,10 +149,13 @@ export function holdReply(id: string, title: string, b: ReplyPayload, showCard?:
         // The server can add attachment paths after the text, so compare the start.
         const queued = log.sessions.flatMap((s) => (s.queue ?? []).map((q) => ({ ...q, dispatch: s.meta.dispatch_id })))
           .filter((q) => q.message.startsWith(b.message.trimEnd())).at(-1)
+        if (!queued && log.sessions.some((s) => gotDuring(s.items, b.message, sentAt))) throw new Error("The agent already has that message.")
         if (queued) await unqueue(queued.dispatch, queued.qid)
         else for (const s of log.sessions) if (s.running) await stopTurn(s.meta.dispatch_id)
       } catch (e) {
+        // The reply is still with the agent or in its queue: a copy in the box could go out twice.
         toast.error((e as Error).message)
+        return void fetchState()
       }
       await fetchState()
     }
