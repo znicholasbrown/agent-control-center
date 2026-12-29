@@ -2,6 +2,7 @@
 // and the replies that are held or can still be undone. A held reply goes out
 // although you leave /queue before its timer ends.
 import { computed, ref } from "vue"
+import { until } from "@vueuse/core"
 import { gotDuring, stopTurn, unqueue } from "./dispatch"
 import { readDraft, writeDraft } from "./drafts"
 import { fileName } from "./files"
@@ -11,7 +12,7 @@ import { readAnswers, type Asked } from "./questions"
 import { HOLD_MS, UNDO_MS, newestSummary, pileOf, waits } from "./queue"
 import { fetchSession, newSession, sendToSession, type Attachments } from "./session-api"
 import { ApiError, fetchState, harnessSessions, now, sessions } from "./store"
-import { router, ui, viewTo } from "./ui"
+import { queueTo, router, ui } from "./ui"
 import type { HarnessSession } from "./types"
 
 /** asked: the questions that the message answers, so an undo can open them again. */
@@ -30,8 +31,22 @@ export const unreadPile = computed(() => queuePile.value.filter((s) => waits(s) 
 
 /** The card the page shows. */
 export const currentId = ref<string | null>(null)
-/** A card that an undo put back on top; it shows although it is not in the pile yet. */
+/** A card that an undo or a link put on top; it shows although it is not in the pile yet. */
 export const front = ref<string | null>(null)
+/** How long the Queue waits for a card that a link or a notification names. */
+const CARD_WAIT_MS = 5000
+/**
+ * Puts a session's card on top of the Queue. The page's sessions can be old: a
+ * hidden page does not load them, and the server can be a moment behind a
+ * session that comes back. With no such card in time, the first one stays.
+ */
+export async function showInQueue(id: string) {
+  front.value = id
+  currentId.value = id
+  void fetchState()
+  await until(() => queuePile.value.some((s) => s.id === id)).toBe(true, { timeout: CARD_WAIT_MS })
+  if (front.value === id) front.value = null
+}
 /** You use the navigation (the icon rail or the page header): QueueScreen.vue sets it, and the card's key tabs give way. */
 export const inNav = ref(false)
 /** Held replies by session id: the text that is sending. */
@@ -90,7 +105,7 @@ function toTop(id: string, show: ((id: string) => boolean) | undefined, go: bool
   if (show?.(id)) return
   front.value = id
   currentId.value = id
-  if (go && ui.view !== "queue") void router.push(viewTo("queue"))
+  if (go && ui.view !== "queue") void router.push(queueTo(id))
 }
 
 /**

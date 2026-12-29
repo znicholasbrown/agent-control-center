@@ -14,7 +14,7 @@ import { inApp } from "./app-install"
 import { checkWaiting } from "./badge"
 import { noticeIcon } from "./center-tile"
 import { NOTICE_DEFAULTS, noticeText, QUEUE, showsNotice, type Notice, type NoticeOptions, type Watching } from "./notices"
-import { pageSessionId, router, sessionTo, ui } from "./ui"
+import { pageSessionId, queueTo, router, sessionTo, ui } from "./ui"
 
 const RETRY_MS = 60_000
 
@@ -72,7 +72,8 @@ async function show(n: Notice) {
   const shown = await notify(n, `acc.${n.session}`)
   shown.onclick = () => {
     window.focus()
-    void router.push(sessionTo(n.session))
+    // You stay in the Queue when this window shows it.
+    void router.push(ui.view === "queue" ? queueTo(n.session) : sessionTo(n.session))
     shown.close()
   }
 }

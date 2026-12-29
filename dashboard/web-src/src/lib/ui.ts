@@ -35,6 +35,8 @@ export const TAB_TITLE: Record<GoalTab, string> = { active: "Active", paused: "P
 //   /<view>  or  /projects/<slug>       the page
 //   /projects/<slug>/goals/<goal>      one goal as a full page (the panel's expand button)
 //   /queue                                 the sessions that wait for you, one card at a time
+//   /queue/<id>                            the Queue with that session's card on top. The page
+//                                       puts the current card there, with no history entry
 //   /sessions                              Focus: the last session tab, else New session
 //   /sessions/<id>                         one session
 //   /sessions/<id>?goal=<project/goal>     that goal on the session panel's Goal tab
@@ -92,7 +94,7 @@ export const router = createRouter({
     // Links to Home and Needs attention, from before the Queue replaced them.
     { path: "/", redirect: "/queue" },
     { path: "/attention", redirect: "/queue" },
-    ...VIEWS.filter((v) => v !== "focus").map((v) => ({ path: `/${v}`, name: v, component: Empty })),
+    ...VIEWS.filter((v) => v !== "focus").map((v) => ({ path: v === "queue" ? "/queue/:id?" : `/${v}`, name: v, component: Empty })),
     { path: "/sessions", redirect: toFocus },
     { path: "/projects/:slug/sessions", redirect: toFocus },
     { path: "/projects/:slug", name: "project", component: Empty },
@@ -203,6 +205,10 @@ export const goalsTo = (tab: GoalTab = "active", slug: string | null = null) =>
   withQuery({ ...pageOnly, tab: tab === "active" ? null : tab }, slug ? `/projects/${encodeURIComponent(slug)}/goals` : "/goals")
 /** One session. */
 export const sessionTo = (id: string) => withQuery(pageOnly, `/sessions/${encodeURIComponent(id)}`)
+/** The Queue with one session's card on top; with null, the Queue. */
+export const queueTo = (id: string | null) => withQuery(pageOnly, id ? `/queue/${encodeURIComponent(id)}` : "/queue")
+/** The session whose card the Queue's URL names. */
+export const queueUrlId = computed(() => (route.value.name === "queue" && route.value.params.id ? String(route.value.params.id) : null))
 /** The New session screen; with a goal ("project/goal"), that goal attached and its project chosen. */
 export const newSessionTo = (goal?: string) => withQuery({ ...pageOnly, goal: goal ?? null }, "/sessions/new")
 /** The session the session page shows. */

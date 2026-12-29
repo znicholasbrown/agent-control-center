@@ -71,8 +71,8 @@ watch(() => props.active, (active) => {
 }, { immediate: true })
 const index = computed(() => keepCurrent(pile.value, currentId.value))
 const current = computed(() => pile.value[index.value] ?? null)
-// While an undone card is not in the snapshot yet, it stays the one to show.
-watch(() => current.value?.id, (id) => { if (props.active && id && (!front.value || id === front.value)) currentId.value = id }, { immediate: true })
+// While a card that was put on top is not in the snapshot yet, it stays the one to show.
+watch([() => current.value?.id, front], ([id]) => { if (props.active && id && (!front.value || id === front.value)) currentId.value = id }, { immediate: true })
 const behind = computed(() => nextInPile(pile.value, index.value, 3))
 const projectOf = (s: Session) => projects.value.find((p) => p.slug === s.project)
 

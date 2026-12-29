@@ -386,7 +386,8 @@ finishes a turn, asks a question, fails, or waits for a permission,
 also for a session in a terminal. Settings also lets you pick which of
 these events notify you, leave out sessions in a terminal, hide the
 text of the reply, question, or error, turn off the sound, and send a
-test. A click opens the session. The picture is the control center's
+test. A click opens the session: as the top card when the window shows
+the Queue, else on its own page. The picture is the control center's
 icon, with a dot in the color of what happened. Nothing shows for the
 session or the Queue that you look at, or for a turn that you stopped.
 The page must be open in a tab; the tab can be hidden. The choices are
