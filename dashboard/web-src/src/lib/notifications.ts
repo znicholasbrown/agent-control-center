@@ -5,9 +5,13 @@
 // The server sends the notices on /api/notices, also to a hidden tab. One tab
 // holds that stream (a browser lock): each notice shows one time, and many open
 // tabs do not use up the browser's connections to the server. When that tab
-// closes, the next one takes the lock. With no tab open, nothing shows.
+// closes, the next one takes the lock. With no tab open, nothing shows. The
+// installed app takes the lock from a tab: only its own notifications have the
+// control center's name (app-install.ts).
 import { computed, ref, watch } from "vue"
 import { useLocalStorage, useWindowFocus } from "@vueuse/core"
+import { inApp } from "./app-install"
+import { noticeIcon } from "./center-tile"
 import { NOTICE_DEFAULTS, noticeText, QUEUE, showsNotice, type Notice, type NoticeOptions, type Watching } from "./notices"
 import { pageSessionId, router, sessionTo, ui } from "./ui"
 
@@ -34,13 +38,15 @@ export async function setNotifications(on: boolean) {
 /** An example with the current choices. */
 export function sendTest() {
   const n: Notice = { session: "", agent: "claude", kind: "finished", title: "Test notification", terminal: false, text: "The reply shows here." }
-  notify(n, "acc.test")
+  void notify(n, "acc.test")
 }
 
 /** The tag: a newer notification with the same one replaces the older one, and renotify alerts again. */
-function notify(n: Notice, tag: string): Notification {
+async function notify(n: Notice, tag: string): Promise<Notification> {
   const { title, body } = noticeText(n, noticeOptions.value)
-  const options: NotificationOptions & { renotify: boolean } = { body, tag, renotify: true, silent: !noticeOptions.value.sound }
+  const options: NotificationOptions & { renotify: boolean } = {
+    body, tag, icon: await noticeIcon(n.kind), renotify: true, silent: !noticeOptions.value.sound,
+  }
   return new Notification(title, options)
 }
 
@@ -59,9 +65,9 @@ function setWatching(what: Watching) {
   else if (readWatching()?.tab === tab) localStorage.removeItem(WATCHING_KEY)
 }
 
-function show(n: Notice) {
+async function show(n: Notice) {
   if (!showsNotice(n, readWatching()?.what ?? null, noticeOptions.value)) return
-  const shown = notify(n, `acc.${n.session}`)
+  const shown = await notify(n, `acc.${n.session}`)
   shown.onclick = () => {
     window.focus()
     void router.push(sessionTo(n.session))
@@ -76,7 +82,7 @@ function listen(signal: AbortSignal): Promise<void> {
     let retry: number | undefined
     const open = () => {
       events = new EventSource("/api/notices")
-      events.addEventListener("notice", (e) => show(JSON.parse((e as MessageEvent<string>).data) as Notice))
+      events.addEventListener("notice", (e) => void show(JSON.parse((e as MessageEvent<string>).data) as Notice))
       events.onerror = () => {
         // The browser connects again by itself, except after an HTTP error.
         if (events?.readyState === EventSource.CLOSED) retry = window.setTimeout(open, RETRY_MS)
@@ -91,6 +97,27 @@ function listen(signal: AbortSignal): Promise<void> {
   })
 }
 
+/** Listens while this tab holds the lock, until the signal aborts. */
+async function takeTurns(signal: AbortSignal) {
+  let steal = inApp
+  while (!signal.aborted) {
+    const held = new AbortController()
+    const end = () => held.abort()
+    signal.addEventListener("abort", end)
+    try {
+      await navigator.locks.request("acc.notices", steal ? { steal } : { signal }, () => (signal.aborted ? undefined : listen(held.signal)))
+    } catch (e) {
+      // AbortError: turned off while it waited, or the installed app took the lock: wait for it again.
+      if ((e as Error).name !== "AbortError") throw e
+    } finally {
+      held.abort()
+      signal.removeEventListener("abort", end)
+    }
+    // One time only, so that two app windows do not take it from each other without end.
+    steal = false
+  }
+}
+
 /** Call once from the app root. */
 export function startNotifications() {
   if (!canNotify) return
@@ -103,6 +130,6 @@ export function startNotifications() {
     if (!on) return
     const stop = new AbortController()
     onCleanup(() => stop.abort())
-    navigator.locks.request("acc.notices", { signal: stop.signal }, () => listen(stop.signal)).catch(() => { /* turned off while it waited for the lock */ })
+    void takeTurns(stop.signal)
   }, { immediate: true })
 }

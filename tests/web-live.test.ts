@@ -61,8 +61,8 @@ const notice = (kind: Notice["kind"], text: string): Notice => ({ session: "s1",
 const all = NOTICE_DEFAULTS;
 
 test("a notification names the session, the agent, and what happened", () => {
-  assert.deepEqual(noticeText(notice("finished", "\n## **Done**: tests pass\nMore"), all), { title: "Login work", body: "Claude finished: Done: tests pass" });
-  assert.equal(noticeText(notice("question", "Which color?"), all).body, "Claude asks a question: Which color?");
+  assert.deepEqual(noticeText(notice("finished", "\n## **Done**: tests pass\nMore"), all), { title: "Login work", body: "Claude finished\nDone: tests pass" });
+  assert.equal(noticeText(notice("question", "Which color?"), all).body, "Claude asks a question\nWhich color?");
   assert.equal(noticeText({ ...notice("failed", ""), agent: "codex" }, all).body, "Codex could not finish");
   assert.equal(noticeText(notice("finished", "x".repeat(300)), all).body.length, 160);
   assert.equal(noticeText(notice("failed", "secret"), { ...all, text: false }).body, "Claude could not finish");
