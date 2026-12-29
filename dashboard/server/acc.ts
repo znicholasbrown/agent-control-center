@@ -17,10 +17,10 @@ import { statusMain } from "./cli.ts";
 import {
   appendItems, chatDispatches, closeStale, createDispatch, type DispatchMeta, dispatchDir, dispatchIds, lockState, pruneDispatches,
   readItems, readLock, readMeta, releaseLock, setIsolated, takeLock, updateMeta, viewDispatch, writeLock,
-  clearQueue, enqueueIfRunning, finishTurn, readQueue, removeReceived, takeNow, tookBack,
+  clearQueue, enqueueIfRunning, finishTurn, handOver, readQueue, removeReceived, takeNow, tookBack,
 } from "./dispatch.ts";
 import { startsTurn, type ChatItem, type ErrorKind, type Question, type Tokens } from "./dispatch-types.ts";
-import { ASKED, chatPrompt, codexHooksTrusted, HARNESSES, goalPrompt } from "./harness.ts";
+import { ASKED, chatPrompt, codexHooksTrusted, HARNESSES, goalPrompt, takesDuring } from "./harness.ts";
 import { Center } from "./scan.ts";
 import { SNOOZE_MAX_DAYS, snoozeTime } from "./queue-state.ts";
 import { sessionNote } from "./session-note.ts";
@@ -260,7 +260,7 @@ async function dispatchMain(args: string[], root: string): Promise<number> {
     else if (a === "--") rest = true;
     else if (a === "--wait") wait = true;
     else if (
-      ["--agent", "--model", "--id", "--stop", "--turn", "--isolate", "--wait-idle", "--timeout"].includes(a)
+      ["--agent", "--model", "--id", "--stop", "--turn", "--take", "--isolate", "--wait-idle", "--timeout"].includes(a)
       && args[i + 1] !== undefined
     ) {
       opts[a.slice(2)] = args[++i];
@@ -271,6 +271,18 @@ async function dispatchMain(args: string[], root: string): Promise<number> {
   if (opts.turn !== undefined) {
     if (other("turn") || wait || positional.length) return errorLine(DISPATCH_USAGE);
     return turnMain(root, opts.turn);
+  }
+  if (opts.take !== undefined) {
+    // From the harness's session hook, after a tool call of the running turn.
+    if (other("take") || wait || positional.length !== 1) return errorLine(DISPATCH_USAGE);
+    const intro = HARNESSES[findDispatch(root, opts.take)?.agent ?? ""]?.hookIntro;
+    const messages = intro ? handOver(root, opts.take, positional[0], stamp()) : [];
+    if (messages.length) {
+      await writeOut(JSON.stringify({ hookSpecificOutput: {
+        hookEventName: "PostToolUse", additionalContext: [intro, ...messages].join("\n\n"),
+      } }) + "\n");
+    }
+    return 0;
   }
   const migrated = migrate(root);
   if (migrated !== null) return errorLine(migrated);
@@ -492,13 +504,15 @@ function firstPrompt(root: string, meta: DispatchMeta, chat: ChatMeta | null): s
  */
 function turnEnv(root: string, meta: DispatchMeta, chat: ChatMeta | null): NodeJS.ProcessEnv {
   // The runner inherits the caller's environment, which may be another agent's turn.
-  const { ACC_GOAL: _t, ACC_SESSION: _s, ACC_CHAT: _c, ACC_AGENT: _a, ...env } = process.env;
+  const { ACC_GOAL: _t, ACC_SESSION: _s, ACC_CHAT: _c, ACC_AGENT: _a, ACC_DISPATCH: _d, ...env } = process.env;
   const goals = chat ? attachedGoals(chat).map((t) => t.goal) : meta.goal ? [meta.goal] : [];
   return {
     ...HARNESSES[meta.agent]?.env, ...env, PATH: [path.join(root, "bin"), env.PATH].filter(Boolean).join(path.delimiter),
     ACC_MODE: "dispatched", ACC_AGENT: meta.agent,
     ...(chat ? { ACC_SESSION: chat.chat_id, ACC_CHAT: chat.chat_id } : {}),
     ...(goals.length === 1 ? { ACC_GOAL: goals[0] } : {}),
+    // Its session hook asks for the messages of this dispatch.
+    ...(HARNESSES[meta.agent]?.hookIntro ? { ACC_DISPATCH: meta.dispatch_id } : {}),
   };
 }
 
@@ -955,7 +969,7 @@ async function sendChat(
   if (lockState(root, id) === "running") {
     let queued;
     try {
-      queued = enqueueIfRunning(root, id, message, model ?? meta.model, crypto.randomUUID(), stamp(), !queueIt && !!HARNESSES[agent]?.during);
+      queued = enqueueIfRunning(root, id, message, model ?? meta.model, crypto.randomUUID(), stamp(), !queueIt && takesDuring(agent));
     } catch (e: any) {
       return errorLine(`acc: ${e.message}`);
     }

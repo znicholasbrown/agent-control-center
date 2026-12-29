@@ -75,6 +75,17 @@ if [ -n "\${STUB_NOW-}" ]; then
   cat >/dev/null
   exit 0
 fi
+# STUB_HOOK: run the session hook as Codex does after a tool call, once a message waits:
+# for a subagent, for another session, and for the turn's own session.
+if [ -n "\${STUB_HOOK-}" ] && [ ! -e "$TMP/hook.out" ]; then
+  head -1 "\$fixture"
+  for _ in \$(seq 1 100); do grep -q '"now":true' "$C/.state/dispatch/\$ACC_DISPATCH/queue.jsonl" 2>/dev/null && break; sleep 0.1; done
+  sid="\$(head -1 "\$fixture" | jq -r .thread_id)"
+  hook() { jq -nc --arg s "\$1" --arg c "\$PWD" --argjson more "\$2" '{session_id: \$s, cwd: \$c, hook_event_name: "PostToolUse"} + \$more' | "$C/bin/adapters/codex-session.sh"; }
+  { hook "\$sid" '{"agent_id":"sub"}'; hook other '{}'; echo ---; hook "\$sid" '{}'; echo ---; hook "\$sid" '{}'; } >"$TMP/hook.out"
+  sed 1d "\$fixture"
+  exit 0
+fi
 cat "\$fixture"
 STUB
   chmod +x "$STUBS/$agent"
@@ -408,6 +419,19 @@ run session send "$two" --agent claude --model haiku -- eighteen
 "$ACC" dispatch --wait-idle "$busy" --timeout 20 >/dev/null 2>&1
 check "a message for another model waits for the next turn" \
   '[ "$(last_user "$busy" text)" = eighteen ] && [ "$(last_user "$busy" model)" = haiku ]'
+
+# Codex gets the message from its session hook.
+STUB_HOOK=1 run session send "$two" --agent codex -- nineteen
+own="$out"
+run session send "$two" --agent codex --model other -- twenty
+run session send "$two" --agent codex -- "twenty-one"
+"$ACC" dispatch --wait-idle "$own" --timeout 30 >/dev/null 2>&1
+check "the Codex hook gives the message to the turn's own session only, one time" \
+  '[ "$(jq -Rsc "split(\"---\n\") | map(. != \"\")" "$TMP/hook.out")" = "[false,true,false]" ]'
+check "the hook output has the message" \
+  '[[ "$(sed -n 2p "$TMP/hook.out" | jq -r "select(.hookSpecificOutput.hookEventName == \"PostToolUse\") | .hookSpecificOutput.additionalContext")" == *$'"'"'\n\ntwenty-one'"'"' ]]'
+check "the log has the message in the turn, and the one for another model as the next turn" \
+  '[ "$(jq -sc "[.[] | select(.type == \"user\") | [.text, .during == true]]" "$DD/$own/turns.jsonl")" = "[[\"nineteen\",false],[\"twenty-one\",true],[\"twenty\",false]]" ] && [ ! -e "$DD/$own/queue.jsonl" ]'
 
 before="$(ndisp)"
 run session send "$two" --agent nope -- hi

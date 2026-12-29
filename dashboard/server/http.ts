@@ -39,7 +39,7 @@ import { findInChats } from "./chat-find.ts";
 import { readTranscript, withTerminalTurns } from "./chat-transcript.ts";
 import { chatTerminal, readRecord, takeOver } from "./terminal.ts";
 import { cancelLogin, loginStatuses, readLogin, sendLoginCode, startLogin } from "./login.ts";
-import { HARNESSES } from "./harness.ts";
+import { HARNESSES, takesDuring } from "./harness.ts";
 import { harnessModels } from "./models.ts";
 import { dequeue, takeBack, dispatchDir, type DispatchMeta, isIsolated, lockState, readItems, readMeta, readQueue, updateMeta } from "./dispatch.ts";
 import type { ChatItem } from "./dispatch-types.ts";
@@ -563,7 +563,7 @@ export function makeServer(state: State, token: string,
       const sessions = views
         .sort((a, b) => (a.meta.created_at < b.meta.created_at ? -1 : a.meta.created_at > b.meta.created_at ? 1 : 0))
         .map((v) => ({ meta: v.meta, items: chatItems(root, v.meta), running: v.running, stale: v.stale, queue: readQueue(root, v.id),
-          during: !!HARNESSES[v.meta.agent]?.during }));
+          during: takesDuring(v.meta.agent) }));
       return send(res, 200, { chat, goals: attachedGoals(chat), sessions });
     }
     if (p === "/api/session/subagent" || p === "/api/session/subagents") {

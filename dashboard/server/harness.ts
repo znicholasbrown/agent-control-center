@@ -24,6 +24,10 @@ export interface Harness {
   during?(message: string, id: string): string;
   // The stdin line that takes back a message from during(). parseLine reports `takenBack`.
   takeBack?(id: string): string;
+  // For a harness without during(): its session hook gives the agent the messages after
+  // a tool call (`acc dispatch --take`, bin/adapters/codex-session.sh). The hook's
+  // output has this text before the messages.
+  hookIntro?: string;
   // Environment variables for a headless turn. The same variable in the runner's own environment wins.
   env?: Record<string, string>;
   // Reads one output line of a headless turn. Never throws.
@@ -348,6 +352,7 @@ export const HARNESSES: Record<string, Harness> = {
       "resume", sessionId, "--", message,
     ],
     parseLine: parseCodex,
+    hookIntro: "The user sent this message while you work. Take it into account in this turn:",
     isAuthError: (error) => CODEX_AUTH_ERROR.test(error),
     login: {
       args: ["login", "--device-auth"], takesCode: false,
@@ -358,6 +363,9 @@ export const HARNESSES: Record<string, Harness> = {
       codexTurnModel(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), sessionId, since),
   },
 };
+
+/** The agent can get a message during its turn. */
+export const takesDuring = (agent: string): boolean => !!(HARNESSES[agent]?.during || HARNESSES[agent]?.hookIntro);
 
 export function goalPrompt(project: string, goal: string, goalPath: string): string {
   return `Continue the control-center goal ${project}/${goal}. Read ${goalPath} first, then work from its Next steps.`;
