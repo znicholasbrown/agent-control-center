@@ -51,6 +51,7 @@ const ACC_BIN = fileURLToPath(new URL("../../bin/acc", import.meta.url));
 const HTML = "text/html; charset=utf-8";
 // connect-src: the page's live-reload socket runs on the server's own port.
 const CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data: blob:;"
+  + " manifest-src 'self' data:;"
   + " connect-src 'self' ws://127.0.0.1:* ws://localhost:*; frame-ancestors 'none'";
 // Icon files come from other repos. Served alone, an SVG is a document at this
 // origin, so it gets no script and no outside loads even if the import check missed one.

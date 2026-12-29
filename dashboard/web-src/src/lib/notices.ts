@@ -34,10 +34,10 @@ const WHAT: Record<Notice["kind"], string> = {
 
 const BODY_MAX = 160
 
-/** The notification's title (the session) and text (the agent, what happened, and its first line, unless you turned that off). */
+/** The notification's title (the session) and text (the agent and what happened; below it the first line of its text, unless you turned that off). */
 export function noticeText(n: Notice, options: NoticeOptions): { title: string; body: string } {
   const line = options.text && n.text.split("\n").map((l) => l.replace(/[*_`#>]/g, "").trim()).find(Boolean)
-  const body = `${agentLabel(n.agent)} ${WHAT[n.kind]}${line ? `: ${line}` : ""}`
+  const body = `${agentLabel(n.agent)} ${WHAT[n.kind]}${line ? `\n${line}` : ""}`
   return { title: n.title, body: body.length > BODY_MAX ? `${body.slice(0, BODY_MAX - 1)}…` : body }
 }
 

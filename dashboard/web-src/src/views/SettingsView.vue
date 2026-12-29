@@ -20,6 +20,7 @@ import { agentLabel } from "@/lib/chat"
 import { ago } from "@/lib/format"
 import { loginStatuses, type LoginStatus } from "@/lib/login"
 import { SETTINGS_ICON } from "@/lib/icons"
+import { canInstall, inApp, install } from "@/lib/app-install"
 import { canNotify, noticeOptions, notificationsBlocked, notificationsOn, sendTest, setNotifications } from "@/lib/notifications"
 
 interface Known { name: string; bin: string; command: string; auto: boolean; found: boolean }
@@ -169,6 +170,17 @@ const short = (cmd: string) => (settings.value ? cmd.split(settings.value.server
         </fieldset>
         <Button variant="outline" size="sm" class="w-fit" @click="sendTest"><BellRing />Send a test notification</Button>
       </div>
+    </section>
+
+    <section v-if="canInstall && !inApp" class="mb-6 break-inside-avoid rounded-xl border bg-card text-sm" aria-labelledby="app-h">
+      <header class="flex items-start gap-3 p-5">
+        <component :is="SETTINGS_ICON.app" class="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <div class="min-w-0 flex-1">
+          <h2 id="app-h" class="font-semibold">App</h2>
+          <p class="mt-1 text-muted-foreground">Open this page in its own window. While the app is open, notifications show its name and icon.</p>
+        </div>
+        <Button variant="outline" size="sm" class="shrink-0" @click="install">Install</Button>
+      </header>
     </section>
 
     <section class="mb-6 break-inside-avoid rounded-xl border bg-card text-sm" aria-labelledby="summaries-h">
