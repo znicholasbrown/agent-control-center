@@ -68,6 +68,15 @@ export function agoDate(iso: string, nowMs = Date.now()): string {
   return `${plural(n as number, unit as string)} ago`
 }
 
+/** A time ahead, short: "15:30" today, "Mon 10:00" within a week, else "Jan 12, 10:00". In the browser's own time format. */
+export function shortTime(iso: string, nowMs = Date.now()): string {
+  const at = new Date(iso)
+  const time = at.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
+  if (at.toDateString() === new Date(nowMs).toDateString()) return time
+  const soon = at.getTime() - nowMs < 6 * 86400e3
+  return `${at.toLocaleDateString(undefined, soon ? { weekday: "short" } : { month: "short", day: "numeric" })}${soon ? "" : ","} ${time}`
+}
+
 /** How long since a time, without "ago": "3 min", "5 h", "2 days". */
 export function since(iso: string | null | undefined): string {
   if (!iso) return "unknown"

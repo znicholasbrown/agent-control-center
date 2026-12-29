@@ -14,7 +14,8 @@ export const fetchSubagent = (harness: string, id: string) =>
   getJSON<{ record: SubagentRecord; result: string | null }>(`/api/session/subagent?harness=${encodeURIComponent(harness)}&id=${encodeURIComponent(id)}`)
 
 /**
- * Creates the session and sends the first message; returns the session id. When
+ * Creates the session and sends the first message; returns the session id.
+ * follows: the session it follows up on, whose logs the agent gets. When
  * the session was created but the send failed, the rejected ApiError carries
  * the session's id, so the page can open the session and show the error there.
  */
@@ -25,7 +26,7 @@ export type MessageFile = { n: number; name: string } | { n: number; path: strin
 /** What a send carries besides the text. */
 export interface Attachments { images: MessageImage[]; files: MessageFile[] }
 
-export async function newSession(b: { project: string; goals: string[]; agent: string; model?: string; message: string } & Partial<Attachments>): Promise<string> {
+export async function newSession(b: { project: string; goals: string[]; agent: string; model?: string; message: string; follows?: string } & Partial<Attachments>): Promise<string> {
   return (await post<{ id: string }>("/api/session/new", b)).id
 }
 

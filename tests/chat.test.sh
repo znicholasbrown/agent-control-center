@@ -586,4 +586,18 @@ check "after the terminal exits, send resumes the session in its folder" \
 run session adopt nope
 check "adopt of an unknown session exits 2 with one line" '[ $rc = 2 ] && one_err'
 
+# --- follow-up session: --follows -------------------------------------------------------
+run session new demo --follows "$ad"
+fo="$out"
+check "new --follows stores the followed session" '[ $rc = 0 ] && [ "$(jq -r .follows "$CD/$fo/meta.json")" = "$ad" ]'
+run session send "$fo" --agent claude --wait -- "go on"
+fod="$out"
+check "the first turn gets the logs of the followed session" \
+  'n="$(last_user "$fod" note)" && grep -qxF "This session follows up on the session \"Fix the header\":" <<<"$n" && grep -qF -- ". Log: $TMP/transcript.jsonl" <<<"$n"'
+check "the message has no link and no note in it" '[ "$(last_user "$fod" text)" = "go on" ]'
+run session send "$fo" --agent claude --wait -- "and more"
+check "the next turn does not get them again" '[ "$(last_user "$fod" note)" = null ]'
+run session new demo --follows nope
+check "new --follows with an unknown session exits 2 with one line" '[ $rc = 2 ] && one_err'
+
 exit $fail

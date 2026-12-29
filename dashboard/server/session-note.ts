@@ -11,7 +11,18 @@ const TAIL = "Read a log when you need the detail. Before you edit files that a 
 
 const CHANGES_HEAD = "Goal changes since your last message:";
 
+const FOLLOW_TAIL = "Read a log when you need the detail.";
+
 const agentName = (agent: string) => agent.charAt(0).toUpperCase() + agent.slice(1);
+
+/**
+ * The note for the first turn of a session that follows up on another one:
+ * that session's title and the logs of its agents. Null when it has no log.
+ */
+export function followNote(title: string, views: Pick<DispatchView, "id" | "meta">[], logPaths: (v: Pick<DispatchView, "id" | "meta">) => string[]): string | null {
+  const lines = views.flatMap((v) => logPaths(v).map((p) => `- ${agentName(v.meta.agent)} ${v.id}. Log: ${p}`));
+  return lines.length ? [`This session follows up on the session "${title}":`, ...lines, FOLLOW_TAIL].join("\n") : null;
+}
 
 /**
  * The note for the next turn of self, or null when no other session qualifies,

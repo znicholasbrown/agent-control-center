@@ -1,10 +1,15 @@
 <script setup lang="ts">
-// The Queue (/queue): every session that is not archived or snoozed, in the card stack.
+// The Queue (/queue): every session that is not archived or snoozed, in the card
+// stack. With no card, the page offers a new session; the snoozed sessions are
+// below it, their heading at the bottom edge of the window.
 import { computed } from "vue"
-import { Layers } from "@lucide/vue"
-import EmptyState from "@/components/app/EmptyState.vue"
+import { Layers, Plus } from "@lucide/vue"
+import { Button } from "@/components/ui/button"
+import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
+import { Kbd } from "@/components/ui/kbd"
 import QueueStack from "@/components/app/QueueStack.vue"
-import { setAside } from "@/lib/queue"
+import SnoozedSessions from "@/components/app/SnoozedSessions.vue"
+import { setAside, snoozedOf } from "@/lib/queue"
 import { currentId, front, queuePile } from "@/lib/queue-actions"
 import { now, sessions } from "@/lib/store"
 import type { Session } from "@/lib/types"
@@ -18,20 +23,33 @@ const pile = computed<Session[]>(() => {
   }
   return list
 })
+const snoozed = computed(() => snoozedOf(sessions.value, now.value))
 </script>
 
 <template>
   <!-- The stack opens on the card you left. -->
   <QueueStack data-queue-page :sessions="pile" :start="currentId ?? undefined" active>
-    <template #empty>
-      <div class="p-6">
-        <EmptyState what="sessions" title="Queue" :icon="Layers" unfiltered />
+    <template #empty="{ newSession }">
+      <div class="min-h-0 flex-1 overflow-y-auto">
+        <div class="flex flex-col" :class="snoozed.length ? 'min-h-[calc(100%-3.5rem)]' : 'min-h-full'">
+          <Empty>
+            <EmptyHeader>
+              <EmptyMedia variant="icon"><Layers aria-hidden="true" /></EmptyMedia>
+              <EmptyTitle>Queue is empty</EmptyTitle>
+            </EmptyHeader>
+            <EmptyContent>
+              <Button @click="newSession()"><Plus />New session <span class="flex gap-0.5" aria-hidden="true"><Kbd>⇧</Kbd><Kbd>↑</Kbd></span></Button>
+            </EmptyContent>
+          </Empty>
+        </div>
+        <SnoozedSessions v-if="snoozed.length" :sessions="snoozed" class="mx-auto max-w-[1120px] px-5 pb-10" />
       </div>
     </template>
   </QueueStack>
 </template>
 
 <style>
-/* The page never scrolls, so it keeps no scrollbar gutter: the card gets the full width. */
-:root:has([data-queue-page]) { scrollbar-gutter: auto; }
+/* The window never scrolls here, so it keeps no scrollbar gutter: the card gets the full width.
+   Cards that leave move over the icon rail and the header, and are cut only at the window's edge. */
+:root:has([data-queue-page]) { overflow: hidden; scrollbar-gutter: auto; }
 </style>

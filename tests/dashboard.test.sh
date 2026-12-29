@@ -238,6 +238,10 @@ code="$(post "$TOKEN" /api/session/new '{"project":"p","goals":["p/t","p/u"],"ag
 check "chat new answers 200"       "$code" 200
 check "chat new returns the chat id" "$(jq -r .id "$TMP/resp")" "$CID"
 check "chat new passes each goal"  "$(grep '^session new' "$C/acc.args" | tail -1)" "session new p --goal p/t --goal p/u"
+post "$TOKEN" /api/session/new '{"project":"p","agent":"claude","message":"go","follows":"'"$CID"'"}' >/dev/null
+check "chat new passes the followed session" "$(grep '^session new' "$C/acc.args" | tail -1)" "session new p --follows $CID"
+check "chat new: bad followed session is 400" "$(post "$TOKEN" /api/session/new '{"project":"p","agent":"claude","message":"x","follows":"-x"}')" 400
+post "$TOKEN" /api/session/new '{"project":"p","goals":["p/t","p/u"],"agent":"claude","model":"m1","message":"-go"}' >/dev/null
 check "chat new then sends"        "$(tail -1 "$C/acc.args")" "session send $CID --agent claude --model m1 -- -go"
 check "chat new: no message is 400" "$(post "$TOKEN" /api/session/new '{"project":"p","agent":"claude","message":""}')" 400
 check "chat new: no agent is 400"  "$(post "$TOKEN" /api/session/new '{"project":"p","message":"x"}')" 400

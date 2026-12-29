@@ -2,12 +2,13 @@
 // The Queue page's screen: a dim, softly blurred layer over the icon rail, the
 // header, and the page background, under the cards (App.vue puts them above
 // it). It goes away while you use the navigation. It takes no pointer events,
-// so one click on the navigation works through it.
-import { onBeforeUnmount, onMounted, ref } from "vue"
+// so one click on the navigation works through it. It also tells the card's key
+// tabs (inNav), which lie over the edge of the navigation, to fade out then.
+import { onBeforeUnmount, onMounted } from "vue"
+import { inNav } from "@/lib/queue-actions"
 
 /** The navigation: the icon rail and the page header. */
 const NAV = "[data-app-nav]"
-const inNav = ref(false)
 let pointerIn = false
 
 function update() {
@@ -37,6 +38,7 @@ onMounted(() => {
   update()
 })
 onBeforeUnmount(() => {
+  inNav.value = false
   document.removeEventListener("pointerover", onPointer)
   document.documentElement.removeEventListener("pointerleave", onLeaveWindow)
   document.removeEventListener("focusin", onFocus)

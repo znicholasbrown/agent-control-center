@@ -909,11 +909,14 @@ export function makeServer(state: State, token: string,
       }
       if (!agent || agent.startsWith("-") || model.startsWith("-")) return send(res, 400, { error: "bad agent or model" });
       if (!message.trim()) return send(res, 400, { error: "message is required" });
+      // follows: the session this one follows up on; its agent gets that session's logs.
+      const follows = str("follows");
+      if (follows && !CHAT_ID.test(follows)) return send(res, 400, { error: "bad session id" });
       const full = messageWithImages(project);
       if ("error" in full) return send(res, 400, { error: full.error });
       const created = await new Promise<{ id: string } | { code: number; error: string }>((resolve) => {
         const bin = ACC_BIN;
-        execFile(bin, ["session", "new", project, ...goals.flatMap((t: string) => ["--goal", t])],
+        execFile(bin, ["session", "new", project, ...goals.flatMap((t: string) => ["--goal", t]), ...(follows ? ["--follows", follows] : [])],
           { timeout: 15000, encoding: "utf8", env: pageEnv }, (err, stdout, stderr) => {
             if (!err) return resolve({ id: String(stdout).trim() });
             const line = String(stderr).trim().split("\n").filter(Boolean).pop() ?? "";

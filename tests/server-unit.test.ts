@@ -27,7 +27,7 @@ import { Center, unansweredCount } from "../dashboard/server/scan.ts";
 import { noticeOf, NoticeWatch } from "../dashboard/server/notices.ts";
 import { readSessionRecord } from "../dashboard/server/session-record.ts";
 import { migrateStateDirs } from "../dashboard/server/state-dirs.ts";
-import { sessionNote } from "../dashboard/server/session-note.ts";
+import { followNote, sessionNote } from "../dashboard/server/session-note.ts";
 import { shellWriteTargets } from "../dashboard/server/shell-writes.ts";
 import { firstLine as resultFirstLine } from "../dashboard/web-src/src/lib/subagents.ts";
 import { listSubagents, readIndex, readSubagent, refreshIndex } from "../dashboard/server/transcript-index.ts";
@@ -1234,6 +1234,18 @@ test("sessionNote: for this session's first turn, every turn of the other sessio
   const note = noteFor({ [ID_B]: many }, self, [viewFor(ID_B, "codex", "2026-12-14T10:07:00+00:00")]);
   assert.equal(note?.split("\n").length, 3);
   assert.equal(note?.split("\n")[1], `- Codex ${ID_B}: 7 new turns since your last message. Log: ${logOf(ID_B)}`);
+});
+
+test("followNote names the followed session and each log of its agents", () => {
+  const views = [viewFor(ID_A, "claude", "2026-12-15T10:00:00+00:00"), viewFor(ID_B, "codex", "2026-12-15T10:00:00+00:00")];
+  assert.equal(followNote("Fix login", views, (v) => (v.id === ID_A ? ["/t/a.jsonl", logOf(ID_A)] : [logOf(ID_B)])), [
+    'This session follows up on the session "Fix login":',
+    `- Claude ${ID_A}. Log: /t/a.jsonl`,
+    `- Claude ${ID_A}. Log: ${logOf(ID_A)}`,
+    `- Codex ${ID_B}. Log: ${logOf(ID_B)}`,
+    "Read a log when you need the detail.",
+  ].join("\n"));
+  assert.equal(followNote("Fix login", views, () => []), null);
 });
 
 test("sessionNote lists two other sessions, newest activity first", () => {

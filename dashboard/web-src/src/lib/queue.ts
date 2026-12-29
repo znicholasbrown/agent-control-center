@@ -89,6 +89,18 @@ export function keepCurrent(pile: Session[], currentId: string | null): number {
   return Math.max(0, pile.findIndex((s) => s.id === currentId))
 }
 
+/** The position `by` steps from `index` in a pile of n cards. The pile has no ends: after the last card comes the first. */
+export const stepIndex = (index: number, by: number, n: number): number => (((index + by) % n) + n) % n
+
+/** The cards that come after the current one, at most `max`: after the last card comes the first. */
+export const nextInPile = <T>(pile: T[], index: number, max: number): T[] =>
+  Array.from({ length: Math.max(0, Math.min(max, pile.length - 1)) }, (_, i) => pile[stepIndex(index, i + 1, pile.length)])
+
+/** The snoozed sessions, the one that comes back first at the start. Archived ones are out. */
+export const snoozedOf = (sessions: Session[], nowMs: number): Session[] =>
+  sessions.filter((s) => !s.archived && setAside(s, nowMs))
+    .sort((a, b) => Date.parse(a.snoozed_until!) - Date.parse(b.snoozed_until!) || a.id.localeCompare(b.id))
+
 /** A working session with no new log item for this long is stuck (spec 10.3). */
 export const STUCK_MS = 600_000
 

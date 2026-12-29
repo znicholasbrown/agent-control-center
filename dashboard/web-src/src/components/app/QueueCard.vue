@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // One session as the Queue's large card: the project and goal line, the title
-// with the summary, the conversation (earlier turns folded), and the reply box.
+// with the summary, the whole conversation, and the reply box.
 // The card does not send: it emits `sent`, so the page can hold the reply.
-import { computed, nextTick, ref, watch } from "vue"
+import { computed, ref, watch } from "vue"
 import { RouterLink } from "vue-router"
 import { ExternalLink, LoaderCircle, Terminal } from "@lucide/vue"
 import { Button } from "@/components/ui/button"
@@ -17,6 +17,7 @@ import { openFile } from "@/lib/open-files"
 import { newestSummary, stuckMinutes } from "@/lib/queue"
 import { draftRevs, held, type ReplyPayload } from "@/lib/queue-actions"
 import { openQuestions, readAnswers } from "@/lib/questions"
+import { useStickToBottom } from "@/lib/stick-to-bottom"
 import { fetchSession } from "@/lib/session-api"
 import { harnessSessions, now } from "@/lib/store"
 import { router, sessionTo } from "@/lib/ui"
@@ -96,12 +97,10 @@ function onOpenFile(path: string) {
   void router.push(sessionTo(id))
 }
 
-// The newest message stays in view.
+// The card opens on the newest message. It stays in view unless you scroll up to read; your own reply goes to it.
 const scroller = ref<HTMLElement | null>(null)
-watch([log, sending], async () => {
-  await nextTick()
-  if (scroller.value) scroller.value.scrollTop = scroller.value.scrollHeight
-})
+const { onScroll, follow } = useStickToBottom(scroller)
+watch([log, sending], ([, text], [old, before]) => void follow(!old || (text !== null && before === null)))
 
 const root = ref<HTMLElement | null>(null)
 const composer = ref<InstanceType<typeof ChatComposer> | null>(null)
@@ -125,11 +124,11 @@ defineExpose({
         </Button>
       </template>
     </SessionHeader>
-    <div ref="scroller" class="relative flex min-h-0 flex-1 flex-col overflow-y-auto">
+    <div ref="scroller" class="relative flex min-h-0 flex-1 flex-col overflow-y-auto" @scroll.passive="onScroll">
       <div class="mt-auto flex flex-col gap-3 px-5 py-4">
         <p v-if="loadError && !log" class="text-sm text-destructive" role="alert">Could not load this session: {{ loadError }}</p>
         <p v-else-if="!log" class="text-sm text-muted-foreground">Loading…</p>
-        <ChatThread v-else fold-earlier :chat-id="session.id" :project="log.chat.project ?? ''" :sessions="logs" :events="log.chat.events" show="all"
+        <ChatThread v-else :chat-id="session.id" :project="log.chat.project ?? ''" :sessions="logs" :events="log.chat.events" show="all"
           :running-ids="runningIds" :stuck-minutes="stuck" :asking="asking" :send="send" @changed="reload" @error="(m) => (error = m)" @open-file="onOpenFile" />
         <div v-if="sending !== null" class="flex items-end justify-end gap-2">
           <IconTip :icon="LoaderCircle" label="Sending" icon-class="size-4 animate-spin" class="text-muted-foreground" />

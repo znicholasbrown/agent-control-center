@@ -104,7 +104,7 @@ const openPalette = () => { paletteOpen.value = true }
       <AppSidebar data-app-nav />
       <QueueScreen v-if="queueScreen" />
       <!-- The Queue fills the window: its card has one size for the window. -->
-      <SidebarInset class="min-w-0" :class="ui.view === 'queue' && 'h-svh overflow-hidden'">
+      <SidebarInset class="min-w-0" :class="ui.view === 'queue' && 'h-svh'">
         <!-- The session pages fill the window with their own header. -->
         <SessionPage v-if="ui.view === 'session'" :key="pageSessionId ?? ''" />
         <NewSessionPage v-else-if="ui.view === 'session-new'" />

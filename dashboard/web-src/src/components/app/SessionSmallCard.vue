@@ -3,7 +3,8 @@
 // time, the short summary, the worktree shapes, and the last message time.
 // A click anywhere opens the session. The button lies under the content, so
 // the glyph, the shapes, and the marks keep their tooltips above it.
-// With showProject, a first line names the session's project.
+// With showProject, a first line names the session's project. The `time` slot
+// replaces the last message time.
 import { computed } from "vue"
 import { CircleAlert, PanelTop } from "@lucide/vue"
 import IconTip from "./IconTip.vue"
@@ -63,9 +64,11 @@ const last = computed(() => (now.value ? ago(props.session.last_at) : ""))
     <p v-if="summary" class="mt-1.5 line-clamp-3 text-[13px] leading-[18px] text-muted-foreground [overflow-wrap:anywhere]">{{ summary }}</p>
     <div class="mt-auto flex h-4 items-center gap-2">
       <WorktreeShapes class="relative" :ids="session.worktrees ?? []" :max="8" />
+      <slot name="time">
       <IconTip v-if="stuck !== null" :icon="CircleAlert" :label="`No update for ${stuck} min`" :name="`${last}, No update for ${stuck} min`"
         class="relative ml-auto shrink-0 text-xs font-medium text-destructive tabular-nums">{{ last }}</IconTip>
       <span v-else class="ml-auto shrink-0 text-xs text-muted-foreground tabular-nums">{{ last }}</span>
+      </slot>
     </div>
   </article>
 </template>

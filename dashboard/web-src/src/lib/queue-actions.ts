@@ -9,8 +9,8 @@ import { readDraft, writeDraft } from "./drafts"
 import { fileName } from "./files"
 import { readAnswers, type Asked } from "./questions"
 import { HOLD_MS, UNDO_MS, UNDO_TOAST_MS, newestSummary, pileOf, waits } from "./queue"
-import { fetchSession, sendToSession, type Attachments } from "./session-api"
-import { fetchState, harnessSessions, now, sessions } from "./store"
+import { fetchSession, newSession, sendToSession, type Attachments } from "./session-api"
+import { ApiError, fetchState, harnessSessions, now, sessions } from "./store"
 import { router, ui, viewTo } from "./ui"
 import type { HarnessSession } from "./types"
 
@@ -32,6 +32,8 @@ export const waitingPile = computed(() => queuePile.value.filter(waits))
 export const currentId = ref<string | null>(null)
 /** A card that an undo put back on top; it shows although it is not in the pile yet. */
 export const front = ref<string | null>(null)
+/** You use the navigation (the icon rail or the page header): QueueScreen.vue sets it, and the card's key tabs give way. */
+export const inNav = ref(false)
 /** Held replies by session id: the text that is sending. */
 export const held = ref<ReadonlyMap<string, string>>(new Map())
 /** Counts the times a session's reply text was put back, so its box reads the draft again. */
@@ -89,6 +91,25 @@ function toTop(id: string, show: ((id: string) => boolean) | undefined, go: bool
   front.value = id
   currentId.value = id
   if (go && ui.view !== "queue") void router.push(viewTo("queue"))
+}
+
+/**
+ * Starts a session from the card stack and shows it as the current card. When
+ * the session was created but its first message failed, the card shows with the
+ * message back in its reply box.
+ */
+export async function startInQueue(project: string, goals: string[], follows: string | null, b: ReplyPayload, showCard?: (id: string) => boolean) {
+  let id: string
+  try {
+    id = await newSession({ project, goals, ...(follows ? { follows } : {}), agent: b.agent, model: b.model, message: b.message, images: b.images, files: b.files })
+  } catch (e) {
+    if (!(e instanceof ApiError && e.id)) throw e
+    id = e.id
+    toast.error(e.message)
+    putBack(id, b)
+  }
+  await fetchState()
+  toTop(id, showCard, true)
 }
 
 /** The newest hold of each session: its number, and how to take its toast away. */

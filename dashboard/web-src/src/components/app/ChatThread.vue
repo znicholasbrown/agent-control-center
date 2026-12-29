@@ -28,8 +28,8 @@ import WorkingRing from "./WorkingRing.vue"
 import { agoDate, plural } from "@/lib/format"
 import { elapsed, useSecondClock } from "@/lib/clock"
 import { renderMarkdown } from "@/lib/markdown"
-import { agentLabel, chatEntries, goalChat, modelLabel, signInKeys, type GoalTurn, type ModelChoice, projectPathOf, splitAttachments, splitWork, turnParts, type SentFile, type SessionLog, type WorkItem } from "@/lib/chat"
-import { answersByTurn, withoutQuotes, type Answer } from "@/lib/questions"
+import { agentLabel, chatEntries, goalChat, modelLabel, signInKeys, type GoalTurn, type ModelChoice, projectPathOf, splitAttachments, turnParts, type SentFile, type SessionLog, type WorkItem } from "@/lib/chat"
+import { answersByTurn, type Answer } from "@/lib/questions"
 import { fetchModels, imageUrl, resolveSessionPath, uploadUrl, type Attachments } from "@/lib/session-api"
 import FileIcon from "./files/FileIcon.vue"
 import { centerPath, fileName } from "@/lib/files"
@@ -45,8 +45,6 @@ const props = defineProps<{
   show: string
   /** Dispatch ids whose session row says a turn runs: the row can come before the refetched log. */
   runningIds: string[]
-  /** Fold each turn before the newest one to one line (the Queue card). */
-  foldEarlier?: boolean
   /** By dispatch id, the minutes with no new log item of a stuck session (lib/queue.ts stuckMinutes): its working line turns red. */
   stuckMinutes?: Record<string, number>
   /** The harness whose open questions the message box shows: they do not show here too. */
@@ -68,13 +66,7 @@ type Entry = { key: string } & (
   | { kind: "failed"; error: string | null; harness: string }
   // signIn: the newest turn of its harness, so it offers sign-in and Send again.
   | { kind: "auth"; error: string | null; turn: GoalTurn; signIn: boolean }
-  | { kind: "stopped" }
-  | { kind: "turn"; turn: string; line: string })
-// Turns that were folded to one line and are open now.
-const openTurns = ref(new Set<string>())
-/** A folded turn's line: the first line of its reply, else of your message. */
-const foldLine = (reply: string | null, user: string) =>
-  (reply ?? withoutQuotes(splitAttachments(user).text)).split("\n").map((l) => l.replace(/[*_`#>]/g, "").trim()).find(Boolean) ?? ""
+  | { kind: "stopped" })
 const entries = computed<Entry[]>(() => {
   const out: Entry[] = []
   const offers = signInKeys(goalChat(props.sessions))
@@ -83,7 +75,6 @@ const entries = computed<Entry[]>(() => {
   const answers = answersByTurn(turns.map((t) => ({ ...t, text: splitAttachments(t.user).text })))
   // The questions in the message box are in the harness's newest turn.
   const inBox = props.asking ? turns.filter((t) => t.harness === props.asking).at(-1) : null
-  const newest = [...all].reverse().find((e) => e.kind === "turn" && (props.show === "all" || e.turn.harness === props.show))
   for (const e of all) {
     if (e.kind === "event") {
       // Events are only appended, so the index is a stable key.
@@ -92,10 +83,6 @@ const entries = computed<Entry[]>(() => {
     }
     const t = e.turn
     if (props.show !== "all" && t.harness !== props.show) continue
-    if (props.foldEarlier && e !== newest) {
-      out.push({ key: `${t.key}:fold`, kind: "turn", turn: t.key, line: foldLine(splitWork(t.work).reply ?? t.questions[0]?.question ?? null, t.user) })
-      if (!openTurns.value.has(t.key)) continue
-    }
     if (t.user) {
       // Attachments show as thumbnails and file chips, not as the file lines the agent got.
       const u = splitAttachments(t.user)
@@ -129,7 +116,7 @@ const goalSlug = (goal: string) => goal.split("/").slice(1).join("/") || goal
 
 const open = ref(new Set<string>())
 const notesOpen = ref(new Set<string>())
-watch(() => props.chatId, () => { open.value = new Set(); notesOpen.value = new Set(); openTurns.value = new Set() })
+watch(() => props.chatId, () => { open.value = new Set(); notesOpen.value = new Set() })
 const flipped = (set: Set<string>, k: string) => { const n = new Set(set); if (n.has(k)) n.delete(k); else n.add(k); return n }
 // The image the viewer shows, or null.
 const viewed = ref<{ src: string; name: string } | null>(null)
@@ -138,9 +125,8 @@ const viewerOpen = computed({ get: () => !!viewed.value, set: (v: boolean) => { 
 // A turn's entries have keys that start with the turn's key; the other entries are events.
 const turnOf = (key: string) => key.slice(0, key.lastIndexOf(":"))
 const root = ref<HTMLElement | null>(null)
-/** Scrolls to a turn (its key, lib/chat.ts GoalTurn), and opens it when it is folded. False: it does not show. */
+/** Scrolls to a turn (its key, lib/chat.ts GoalTurn). False: it does not show. */
 async function scrollToTurn(id: string): Promise<boolean> {
-  if (props.foldEarlier) openTurns.value = new Set([...openTurns.value, id])
   await nextTick()
   const el = root.value?.querySelector(`[data-turn="${CSS.escape(id)}"]`)
   el?.scrollIntoView({ block: "start" })
@@ -211,14 +197,6 @@ const running = computed(() => props.sessions
         <li :data-turn="turnOf(m.key)" v-if="m.kind === 'event'" class="flex items-center justify-center gap-1.5 py-1 text-xs text-muted-foreground">
           <component :is="m.event.type === 'attach' ? Link2 : Unlink" class="size-3.5 shrink-0" aria-hidden="true" />
           <span class="min-w-0 truncate">{{ who(m.event.by) }} {{ m.event.type === "attach" ? "attached" : "detached" }} <span class="font-mono">{{ goalSlug(m.event.goal) }}</span></span>
-        </li>
-        <li :data-turn="turnOf(m.key)" v-else-if="m.kind === 'turn'">
-          <button type="button" :aria-expanded="openTurns.has(m.turn)"
-            class="flex w-full min-w-0 items-center gap-1.5 rounded-sm text-left text-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-            @click="openTurns = flipped(openTurns, m.turn)">
-            <component :is="openTurns.has(m.turn) ? ChevronDown : ChevronRight" class="size-3.5 shrink-0" aria-hidden="true" />
-            <span class="truncate">{{ m.line }}</span>
-          </button>
         </li>
         <li :data-turn="turnOf(m.key)" v-else-if="m.kind === 'work'">
           <button type="button" :aria-expanded="open.has(m.key)"

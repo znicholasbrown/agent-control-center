@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { cardStuckMinutes, doublePress, goalPile, goalSessions, keepCurrent, newestSummary, pileOf, snoozeTime, stuckMinutes } from "../dashboard/web-src/src/lib/queue.ts";
+import { cardStuckMinutes, doublePress, goalPile, goalSessions, keepCurrent, newestSummary, nextInPile, pileOf, snoozedOf, snoozeTime, stepIndex, stuckMinutes } from "../dashboard/web-src/src/lib/queue.ts";
 import type { HarnessSession, Session } from "../dashboard/web-src/src/lib/types.ts";
 
 const s = (o: Partial<Session>): Session => ({ id: "x", project: "p", title: "t", created_at: "2026-12-20T00:00:00Z",
@@ -114,4 +114,26 @@ test("goalPile keeps the sessions not set aside in pile order", () => {
   const pile = goalPile(list.filter((x) => x.id !== "b"), (x) => x.id === "q", NOW);
   assert.equal(pile[keepCurrent(pile, "a")].id, "a");
   assert.equal(keepCurrent(pile, "b"), 0);
+});
+
+test("stepIndex: the pile has no ends", () => {
+  assert.equal(stepIndex(0, 1, 3), 1);
+  assert.equal(stepIndex(2, 1, 3), 0);
+  assert.equal(stepIndex(0, -1, 3), 2);
+  assert.equal(stepIndex(0, 1, 1), 0);
+});
+
+test("nextInPile goes on from the first card, and never repeats the current one", () => {
+  assert.deepEqual(nextInPile(["a", "b", "c", "d", "e"], 3, 3), ["e", "a", "b"]);
+  assert.deepEqual(nextInPile(["a", "b"], 1, 3), ["a"]);
+  assert.deepEqual(nextInPile(["a"], 0, 3), []);
+  assert.deepEqual(nextInPile([], -1, 3), []);
+});
+
+test("snoozedOf: the snoozed sessions, the first to come back first", () => {
+  const now = Date.parse("2026-12-29T12:00:00Z");
+  const s = (id: string, snoozed_until: string | null, archived = false) => ({ id, snoozed_until, archived }) as Session;
+  const list = [s("late", "2027-01-04T10:00:00Z"), s("open", null), s("soon", "2026-12-29T13:00:00Z"),
+    s("over", "2026-12-29T11:00:00Z"), s("gone", "2027-01-04T10:00:00Z", true)];
+  assert.deepEqual(snoozedOf(list, now).map((x) => x.id), ["soon", "late"]);
 });

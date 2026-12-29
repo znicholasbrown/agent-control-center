@@ -8,8 +8,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  attachedGoals, type ChatEvent, type ChatMeta, createChat, deleteChat, migrateDispatches, pruneChats, readChat,
-  recordProject, storeChat, updateChat,
+  attachedGoals, type ChatEvent, type ChatMeta, createChat, deleteChat, displayTitle, ID_RE, loadChat, migrateDispatches, pruneChats,
+  readChat, recordProject, storeChat, updateChat,
 } from "./chat.ts";
 import { migrateStateDirs } from "./state-dirs.ts";
 import { setGoalStatus } from "./actions.ts";
@@ -23,7 +23,7 @@ import { startsTurn, type ChatItem, type ErrorKind, type Question, type Tokens }
 import { ASKED, chatPrompt, codexHooksTrusted, HARNESSES, goalPrompt, takesDuring } from "./harness.ts";
 import { Center } from "./scan.ts";
 import { SNOOZE_MAX_DAYS, snoozeTime } from "./queue-state.ts";
-import { sessionNote } from "./session-note.ts";
+import { followNote, sessionNote } from "./session-note.ts";
 import { isLiveTerminal, readRecord } from "./terminal.ts";
 import { goalWorktrees, iso, now, parseFrontmatter, ValueError } from "./util.ts";
 
@@ -480,6 +480,16 @@ function buildNote(root: string, id: string, chat: ChatMeta | null): string | nu
   );
 }
 
+/** The note about the session that this one follows up on, for an agent's first turn; else null. */
+function buildFollowNote(root: string, id: string, chat: ChatMeta | null): string | null {
+  if (!chat?.follows || viewDispatch(root, id)?.meta.isolated || readItems(root, id).some(startsTurn)) return null;
+  const followed = loadChat(root, chat.follows);
+  if (!followed) return null;
+  // A terminal session has only the harness's transcript; one that the page took over has both.
+  return followNote(displayTitle(followed.chat), followed.views, (v) =>
+    [v.meta.transcript_path, path.join(root, ".state", "dispatch", v.id, "turns.jsonl")].filter((p): p is string => !!p && fs.existsSync(p)));
+}
+
 /** The first prompt: the goal prompt for a migrated session whose chat still has only its goal, else the chat prompt. */
 function firstPrompt(root: string, meta: DispatchMeta, chat: ChatMeta | null): string | null {
   const goals = chat ? attachedGoals(chat).map((t) => t.goal) : [];
@@ -578,7 +588,7 @@ async function turnMain(root: string, id: string): Promise<number> {
         const chat = meta.chat_id ? readChat(root, meta.chat_id) : null;
         let note: string | null = null;
         try {
-          note = buildNote(root, id, chat);
+          note = joinParts(buildFollowNote(root, id, chat), buildNote(root, id, chat)) || null;
         } catch (e: any) {
           // A note is help for the agent, not a condition for the turn.
           process.stderr.write(`acc: cannot build the notes about other sessions: ${e?.message ?? e}\n`);
@@ -852,7 +862,7 @@ async function askMain(args: string[], root: string): Promise<number> {
 // A chat belongs to one project and has at most one dispatch per harness. Its
 // dispatches run in the project folder. Goals attach to it and detach from it.
 
-const CHAT_USAGE = "usage: acc session new <project> [--goal <goal>] [--title <title>]"
+const CHAT_USAGE = "usage: acc session new <project> [--goal <goal>] [--title <title>] [--follows <session>]"
   + " | send <session> --agent claude|codex [--model <model>] [--wait] [--queue] -- <message>"
   + " | adopt <session> | attach [<session>] <goal> | detach [<session>] <goal> | rename <session> <title> | rename <session> --auto"
   + " | archive <session>... | unarchive <session>..."
@@ -1023,7 +1033,7 @@ async function chatMain(args: string[], root: string): Promise<number> {
     if (tail || !a.startsWith("-")) positional.push(a);
     else if (a === "--") tail = true;
     else if (a === "--wait" || a === "--json" || a === "--all" || a === "--auto" || a === "--queue") flags.add(a.slice(2));
-    else if (["--goal", "--title", "--agent", "--model", "--until"].includes(a) && rest[i + 1] !== undefined) {
+    else if (["--goal", "--title", "--agent", "--model", "--until", "--follows"].includes(a) && rest[i + 1] !== undefined) {
       (opts[a.slice(2)] ??= []).push(rest[++i]);
     } else return errorLine(CHAT_USAGE);
   }
@@ -1034,7 +1044,7 @@ async function chatMain(args: string[], root: string): Promise<number> {
   const one = (k: string) => opts[k]?.[0];
 
   if (sub === "new") {
-    if (extra(["goal", "title"]) || positional.length !== 1) return errorLine(CHAT_USAGE);
+    if (extra(["goal", "title", "follows"]) || positional.length !== 1) return errorLine(CHAT_USAGE);
     const project = positional[0];
     if (!SLUG_RE.test(project) || !fs.existsSync(path.join(root, "projects", project, "PROJECT.md"))) {
       return errorLine(`acc: no project ${project}`);
@@ -1045,9 +1055,12 @@ async function chatMain(args: string[], root: string): Promise<number> {
       if (t.startsWith("acc:")) return errorLine(t);
       if (!goals.includes(t)) goals.push(t);
     }
+    const follows = one("follows");
+    if (follows !== undefined && !(ID_RE.test(follows) && loadChat(root, follows))) return errorLine(`acc: no session ${follows}`);
     // A title given here is the user's: no automatic titles for this chat.
     const given = one("title")?.trim();
     const chat = createChat(root, project, given || NEW_CHAT_TITLE, given ? "user" : "auto");
+    if (follows !== undefined) updateChat(root, chat.chat_id, (m) => { m.follows = follows; });
     if (goals.length) {
       const by = actor();
       updateChat(root, chat.chat_id, (m) => {

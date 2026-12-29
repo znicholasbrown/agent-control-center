@@ -32,6 +32,7 @@ import TabBar from "@/components/app/TabBar.vue"
 import { AGENTS, agentLabel, sessionLogTitle, logLoader, splitAttachments, withRecordItems } from "@/lib/chat"
 import { gotDuring, queueInstead, stopTurn, unqueue } from "@/lib/dispatch"
 import { focusRename, renamingTab } from "@/lib/session-tabs"
+import { useStickToBottom } from "@/lib/stick-to-bottom"
 import { fetchSession, sendToSession, takeOverSession, type Attachments } from "@/lib/session-api"
 import { copy } from "@/lib/actions"
 import { ACTION_ICON } from "@/lib/icons"
@@ -235,7 +236,7 @@ const onError = (m: string) => { error.value = m }
 const thread = ref<InstanceType<typeof ChatThread> | null>(null)
 async function onScrollTurn(turn: string) {
   sheetOpen.value = false
-  atBottom = false
+  release()
   if (await thread.value?.scrollToTurn(turn)) return
   show.value = "all"
   await nextTick()
@@ -271,19 +272,8 @@ function onOpenFile(path: string) {
 
 // Keep the newest message in view when the conversation grows and you are at the bottom.
 const scroller = ref<HTMLElement | null>(null)
-let atBottom = true
-const onScroll = () => {
-  const el = scroller.value
-  if (el) atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80
-}
-watch(log, async (l, old) => {
-  const first = !old || old.chat.chat_id !== l?.chat.chat_id
-  if (!first && !atBottom) return
-  await nextTick()
-  const el = scroller.value
-  if (el) el.scrollTop = el.scrollHeight
-  atBottom = true
-}, { flush: "post" })
+const { onScroll, follow, release } = useStickToBottom(scroller)
+watch(log, (l, old) => void follow(!old || old.chat.chat_id !== l?.chat.chat_id), { flush: "post" })
 </script>
 
 <template>
