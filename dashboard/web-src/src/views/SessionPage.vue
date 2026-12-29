@@ -8,14 +8,13 @@
 // The session is fetched from /api/session and fetched again when the snapshot
 // shows new activity in it (its row in the session list, or one of its session
 // rows). A first message that failed on the New session screen arrives in the
-// history state (sendError) and shows under the box. Messages queued for a
-// running turn show above the box. While the session's session runs in a
+// history state (sendError) and shows under the box. While the session's session runs in a
 // terminal, a banner with the resume command and Take over here stands in for
 // the box; otherwise the header can copy the resume command. Below 1024px the panel
 // is a sheet over the page instead of a column, and starts closed.
 import { computed, nextTick, ref, watch } from "vue"
 import { useMediaQuery } from "@vueuse/core"
-import { Ellipsis, ListEnd, Loader2, PanelRight, Paperclip, SendHorizontal, Terminal, X } from "@lucide/vue"
+import { Ellipsis, Loader2, PanelRight, Paperclip, Terminal } from "@lucide/vue"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet"
@@ -29,8 +28,8 @@ import ChatThread from "@/components/app/ChatThread.vue"
 import IconTip from "@/components/app/IconTip.vue"
 import SessionHeader from "@/components/app/SessionHeader.vue"
 import TabBar from "@/components/app/TabBar.vue"
-import { AGENTS, agentLabel, sessionLogTitle, logLoader, splitAttachments, withRecordItems } from "@/lib/chat"
-import { gotDuring, queueInstead, stopTurn, unqueue } from "@/lib/dispatch"
+import { AGENTS, agentLabel, sessionLogTitle, logLoader, withRecordItems } from "@/lib/chat"
+import { gotDuring, stopTurn } from "@/lib/dispatch"
 import { focusRename, renamingTab } from "@/lib/session-tabs"
 import { useStickToBottom } from "@/lib/stick-to-bottom"
 import { fetchSession, sendToSession, takeOverSession, type Attachments } from "@/lib/session-api"
@@ -190,7 +189,9 @@ watch(id, () => {
 async function send(b: { agent: string; model?: string; message: string } & Attachments) {
   const cid = id.value
   await sendToSession(cid, b.agent, b.message, b.model, { images: b.images, files: b.files })
-  if (cid === id.value) await reload()
+  if (cid !== id.value) return
+  await reload()
+  void follow(true) // to your own message
 }
 // Stop (the message box's button, with an empty box): stops the harness's
 // running turn. Stop drops the queued messages; their text goes back to the box.
@@ -243,27 +244,9 @@ async function onScrollTurn(turn: string) {
   await thread.value?.scrollToTurn(turn)
 }
 
-// Messages that the agent does not have yet, oldest first. Claude gets one at
-// its next step (now), unless you queue it instead; the others wait for the turn
-// to end. Remove takes one out. Stop drops them all and hands their text back to
-// the message box (restore).
 const composer = ref<InstanceType<typeof ChatComposer> | null>(null)
 /** The harness whose questions the message box shows. */
 const asking = ref<string | null>(null)
-const queued = computed(() => logs.value
-  .flatMap((x) => (x.queue ?? []).map((q) => ({ ...q, harness: x.meta.agent, dispatchId: x.meta.dispatch_id,
-    text: splitAttachments(q.message).text })))
-  .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0)))
-const removeQueued = (q: { qid: string; dispatchId: string }) => changeQueued(unqueue, q)
-const queueForNext = (q: { qid: string; dispatchId: string }) => changeQueued(queueInstead, q)
-async function changeQueued(change: typeof unqueue, q: { qid: string; dispatchId: string }) {
-  try {
-    await change(q.dispatchId, q.qid)
-  } catch (e) {
-    error.value = (e as Error).message
-  }
-  await reload()
-}
 // A file chip: open the file in the panel, and the panel if it is hidden.
 function onOpenFile(path: string) {
   openFile(id.value, path)
@@ -277,7 +260,7 @@ watch(log, (l, old) => void follow(!old || old.chat.chat_id !== l?.chat.chat_id)
 </script>
 
 <template>
-  <div class="chat-page flex h-svh min-h-0 flex-col">
+  <div class="chat-page flex min-h-0 flex-1 flex-col">
     <TabBar />
     <SessionHeader :session="headerSession" :summary="headerSummary" heading="h1">
       <template #mark>
@@ -337,27 +320,6 @@ watch(log, (l, old) => void follow(!old || old.chat.chat_id !== l?.chat.chat_id)
           </div>
         </div>
         <div class="mx-auto w-full max-w-[780px] shrink-0 px-5 pb-5">
-          <ul v-if="queued.length" class="mb-2 flex flex-col gap-1.5" aria-label="Waiting messages">
-            <li v-for="q in queued" :key="q.qid" class="flex items-start gap-2 rounded-lg border border-dashed bg-muted/40 py-1.5 pr-1.5 pl-3 text-sm">
-              <component :is="q.now ? SendHorizontal : ListEnd" class="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-              <div class="min-w-0 flex-1">
-                <p class="text-xs font-medium text-muted-foreground">{{ q.now ? `${agentLabel(q.harness)} gets this at its next step` : `Queued for ${agentLabel(q.harness)}` }}</p>
-                <p class="line-clamp-2 whitespace-pre-wrap [overflow-wrap:anywhere]">{{ q.text }}</p>
-              </div>
-              <Tooltip v-if="q.now">
-                <TooltipTrigger as-child>
-                  <Button variant="outline" size="xs" @click="queueForNext(q)">Queue instead</Button>
-                </TooltipTrigger>
-                <TooltipContent>{{ agentLabel(q.harness) }} gets the message after this turn ends</TooltipContent>
-              </Tooltip>
-              <Tooltip>
-                <TooltipTrigger as-child>
-                  <Button variant="ghost" size="icon-xs" aria-label="Remove message" @click="removeQueued(q)"><X /></Button>
-                </TooltipTrigger>
-                <TooltipContent>Remove message</TooltipContent>
-              </Tooltip>
-            </li>
-          </ul>
           <template v-if="terminal || (outside && terminalCommand)">
             <section :aria-label="terminal ? 'Running in a terminal' : 'Continue in a terminal'" class="flex items-center gap-2.5 rounded-[14px] border bg-muted/40 py-3 pr-3 pl-3.5 text-[13px]">
               <IconTip :icon="Terminal" :label="terminal ? 'Running in a terminal' : 'Continue in a terminal'" icon-class="size-4" class="shrink-0" />

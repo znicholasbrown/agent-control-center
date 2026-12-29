@@ -17,8 +17,6 @@ export const SNOOZE_RULES: { rule: SnoozeRule; label: string }[] = [
 export const HOLD_MS = 5000
 /** How long after the send Cmd+Z can still undo it. */
 export const UNDO_MS = 60000
-/** How long the message with the Undo button shows. Cmd+Z works after it is gone. */
-export const UNDO_TOAST_MS = 10000
 
 const HOUR = 3600e3
 const DAY = 24 * HOUR

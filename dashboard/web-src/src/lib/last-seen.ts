@@ -3,7 +3,7 @@
 // session tabs (lib/session-tabs.ts) keep their open ids and active id in the same key.
 import { useDocumentVisibility, useLocalStorage } from "@vueuse/core"
 import { watch, type Ref } from "vue"
-import { sessionGlyph, type Glyph } from "./session-state"
+import { isUnread, sessionGlyph, type Glyph } from "./session-state"
 import type { Session } from "./types"
 
 interface TabsState {
@@ -27,6 +27,9 @@ export function markSeen(id: string, lastAt?: string) {
 
 export const glyphOf = (c: Pick<Session, "id" | "state" | "last_at" | "terminal">): Glyph =>
   sessionGlyph(c, tabsState.value.seen[c.id], tabsState.value.since)
+
+/** The session had activity after this browser last saw it. */
+export const unseen = (c: Pick<Session, "id" | "last_at">): boolean => isUnread(c.last_at, tabsState.value.seen[c.id], tabsState.value.since)
 
 /** Keep a session marked seen while its page is open and the browser tab is visible. Call from the session page. */
 export function seeWhileOpen(id: Ref<string>, lastAt: Ref<string | undefined>) {

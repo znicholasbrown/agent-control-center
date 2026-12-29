@@ -4,7 +4,6 @@
 // project files, clones each repo, and pushes the docs
 // (dashboard/server/new-project.ts). The steps show here while they run.
 import { computed, reactive, ref, watch } from "vue"
-import { toast } from "vue-sonner"
 import { Check, CircleX, Loader2 } from "@lucide/vue"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -14,6 +13,7 @@ import { Textarea } from "@/components/ui/textarea"
 import IconPicker from "./IconPicker.vue"
 import RepoPicker from "./RepoPicker.vue"
 import ProjectIcon from "./ProjectIcon.vue"
+import { showError } from "@/lib/page-error"
 import { fetchState, getJSON, streamPost } from "@/lib/store"
 import { newProjectOpen, openProject } from "@/lib/ui"
 
@@ -80,11 +80,10 @@ async function create() {
     created.value = r
     phase.value = "done"
     await fetchState()
-    if (!r.failed.length && r.pushed) toast.success(`Created ${form.name}.`)
   } catch (e) {
     // Before the first step, the form was refused: show why under the form.
     if (!started) error.value = (e as Error).message
-    else { phase.value = "done"; toast.error((e as Error).message) }
+    else { phase.value = "done"; showError((e as Error).message) }
   }
 }
 

@@ -248,8 +248,9 @@ archived session asks for no attention and has no tab. To archive:
 - Click the archive button on a session, wherever it shows.
 - Press `E` on a session row, on a selection, or on an open session.
 
-`Undo` in the message brings the sessions back. So does a new message,
-or a new prompt in the session's terminal.
+Unarchive brings the sessions back. So does a new message, or a new
+prompt in the session's terminal. In the Queue, `Cmd+Z` undoes the last
+archive.
 
 A session gets an automatic title. After its first turn on the status
 page, and again after every fifth turn, the status page server runs the
@@ -341,8 +342,9 @@ the reply (its progress notes and tool calls, in order) folds into one
 line, such as `43 steps and 24 updates`; click it to read the work.
 While a turn runs, the newest tool call shows under that line.
 
-You can send a message while an agent runs a turn. It shows above the
-message box until the agent has it, and you can remove it there.
+You can send a message while an agent runs a turn. It shows at
+the end of the conversation at once, with a dashed edge and `Waiting`,
+until the agent has it. You can remove it there.
 
 - The agent gets the message during the turn. It reads the message at its
   next step, after the tool call that runs now, so a long tool call
@@ -396,8 +398,10 @@ notifications show its name and icon in place of the browser's. macOS
 has a separate notification setting for the app, so allow it there. The
 app needs the status page server to run.
 
-The app's icon shows how many sessions wait for you in the Queue, the
-same number as beside `Queue` in the page. A browser tab shows a dot on
+The app's icon shows how many unread sessions wait for you in the Queue,
+the same number as on `Queue` in the page. The left and right arrow keys
+in the Queue mark the session read, and so does its page in Focus. A
+session is unread again after its next turn. A browser tab shows a dot on
 its icon instead of the number. Snoozed and archived sessions do not
 count. In a hidden window, the number can be up to a minute old. The
 app must be open, and the browser must support badges, as Chrome and

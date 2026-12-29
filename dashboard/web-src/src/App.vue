@@ -14,7 +14,6 @@ import {
 import { Kbd } from "@/components/ui/kbd"
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
-import { Toaster } from "@/components/ui/sonner"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import AppSidebar from "@/components/app/AppSidebar.vue"
 import QueryInput from "@/components/app/QueryInput.vue"
@@ -26,6 +25,7 @@ import ShortcutsDialog from "@/components/app/ShortcutsDialog.vue"
 import NewProjectDialog from "@/components/app/NewProjectDialog.vue"
 import NewGoalDialog from "@/components/app/NewGoalDialog.vue"
 import SelectionBar from "@/components/app/SelectionBar.vue"
+import PageError from "@/components/app/PageError.vue"
 import PageTitle from "@/components/app/PageTitle.vue"
 import QueueScreen from "@/components/app/QueueScreen.vue"
 import CenterFavicon from "@/components/app/CenterFavicon.vue"
@@ -105,8 +105,10 @@ const openPalette = () => { paletteOpen.value = true }
     <SidebarProvider>
       <AppSidebar data-app-nav />
       <QueueScreen v-if="queueScreen" />
-      <!-- The Queue fills the window: its card has one size for the window. -->
-      <SidebarInset class="min-w-0" :class="ui.view === 'queue' && 'h-svh'">
+      <!-- The Queue and a session fill the window; the other pages scroll. -->
+      <SidebarInset class="min-w-0" :class="(ui.view === 'queue' || ui.view === 'session') && 'h-svh'">
+        <!-- An error shows where the page keeps it in view: in the sticky header, or on the Queue above the card, which the dim layer leaves clear. -->
+        <PageError v-if="ui.view === 'session' || ui.view === 'session-new'" class="m-2" />
         <!-- The session pages fill the window with their own header. -->
         <SessionPage v-if="ui.view === 'session'" :key="pageSessionId ?? ''" />
         <NewSessionPage v-else-if="ui.view === 'session-new'" />
@@ -149,9 +151,12 @@ const openPalette = () => { paletteOpen.value = true }
               </DropdownMenu>
             </div>
           </div>
+          <PageError v-if="ui.view !== 'queue'" class="mx-5 mb-3 md:mx-8" />
         </header>
 
         <div id="content" class="@container flex-1" :class="ui.view === 'queue' ? ['flex min-h-0 flex-col', queueScreen ? 'relative z-30' : 'bg-muted/30'] : 'px-5 pb-20 md:px-8'">
+          <!-- The space under it is for the card's top tab. -->
+          <PageError v-if="ui.view === 'queue'" class="mx-5 mt-2 mb-9" />
           <Alert v-if="connection === 'down'" variant="destructive" class="mt-4">
             <AlertTitle>Server not responding</AlertTitle>
             <AlertDescription>
@@ -192,7 +197,6 @@ const openPalette = () => { paletteOpen.value = true }
     <NewProjectDialog />
     <NewGoalDialog />
     <CenterFavicon />
-    <Toaster position="bottom-center" rich-colors close-button />
   </TooltipProvider>
   </ConfigProvider>
 </template>

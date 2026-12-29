@@ -251,7 +251,7 @@ check "GET chat: one session, two goals" "$(curl -s "http://127.0.0.1:$PORT/api/
 check "GET chat: bad id is 400"    "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/session?id=../x")" 400
 check "GET chat: unknown id is 404" "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/session?id=dddddddd-0000-0000-0000-0000000000ff")" 404
 check "state lists the chat"       "$(curl -s "http://127.0.0.1:$PORT/api/state" | jq -c --arg c "$CID" '[.sessions[] | select(.id == $c) | [.id[-1:], .project, .state, .goals, .agents]]')" '[["1","p","waiting",["p/t","p/u"],["claude"]]]'
-waiting() { curl -s "http://127.0.0.1:$PORT/api/waiting" | jq .waiting; }
+waiting() { curl -s "http://127.0.0.1:$PORT/api/waiting" | jq '.waiting | length'; }
 n="$(waiting)"
 check "waiting: counts as the state does" "$n" "$(curl -s "http://127.0.0.1:$PORT/api/state" | jq '[.sessions[] | select((.archived | not) and .snoozed_until == null and (.state == "waiting" or .state == "needs-you"))] | length')"
 CM="$C/.state/sessions/$CID/meta.json"

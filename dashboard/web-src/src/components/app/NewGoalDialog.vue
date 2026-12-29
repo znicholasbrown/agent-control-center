@@ -6,13 +6,13 @@
 // the project is fixed and the new goal is attached when it exists.
 import { computed, reactive, ref, watch } from "vue"
 import { useRouter } from "vue-router"
-import { toast } from "vue-sonner"
 import { Check, CircleX, Loader2 } from "@lucide/vue"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
+import { showError } from "@/lib/page-error"
 import { fetchState, projects, streamPost } from "@/lib/store"
 import { newGoal, goalTo, ui } from "@/lib/ui"
 
@@ -51,7 +51,6 @@ async function create() {
   // Keep the opener's choices: the dialog may close, and open again from
   // somewhere else, while this run's push still goes on.
   const onCreated = newGoal.onCreated
-  const name = form.name
   error.value = null
   steps.value = [
     { id: "write", label: "Write the goal file", state: "waiting" },
@@ -70,14 +69,11 @@ async function create() {
       // From a session: attach the goal and close; the session shows it.
       newGoal.open = false
       onCreated(r.id)
-      toast.success(`Created ${name}.`)
-    } else if (r.pushed) {
-      toast.success(`Created ${name}.`)
     }
   } catch (e) {
     // Before the first step, the form was refused: show why under the form.
     if (!started) error.value = (e as Error).message
-    else { phase.value = "done"; toast.error((e as Error).message) }
+    else { phase.value = "done"; showError((e as Error).message) }
   }
 }
 

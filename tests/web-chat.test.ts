@@ -2,7 +2,7 @@
 // Run: tests/web-chat.test.sh (node --test tests/web-chat.test.ts)
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { STALE_ERROR, agentLabel, sessionLogTitle, pendingGoalStep, chatEntries, chatTurns, findSession, gotDuring, lastSent, logLoader, logTurns, modelSuggestions, newestDispatch, recordItems, sessionTokens, showTurns, targetSession, turnParts, goalChat, signInKeys } from "../dashboard/web-src/src/lib/chat.ts";
+import { STALE_ERROR, agentLabel, sessionLogTitle, pendingGoalStep, chatEntries, chatTurns, findSession, gotDuring, lastSent, logLoader, logTurns, modelSuggestions, newestDispatch, recordItems, sessionTokens, showTurns, targetSession, turnParts, goalChat, signInKeys, waitingMessages } from "../dashboard/web-src/src/lib/chat.ts";
 import { SESSION_GLYPH, isUnread, sessionGlyph } from "../dashboard/web-src/src/lib/session-state.ts";
 import { asksOnRow, sessionsByGoal, goalGlyph, newest } from "../dashboard/web-src/src/lib/goal-list.ts";
 import { matchItem, parse } from "../dashboard/web-src/src/lib/query.ts";
@@ -767,4 +767,15 @@ test("a question is open until the next message, and belongs to its turn", () =>
   const [t] = chatTurns([user("a"), ask, end], false);
   assert.deepEqual(t.questions, [color]);
   assert.equal((t.end as { ok: boolean }).ok, true);
+});
+
+test("waiting messages come oldest first, without one that the agent just got", () => {
+  const log = (id: string, agent: string, items: object[], queue: object[]) =>
+    ({ meta: { dispatch_id: id, agent, model: null, created_at: "" }, items, running: true, stale: false, queue }) as unknown as Parameters<typeof waitingMessages>[0][number];
+  const q = (qid: string, at: string) => ({ qid, message: qid, model: null, at, now: true });
+  const got = waitingMessages([
+    log("d1", "claude", [{ type: "user", text: "a", at: "2026-12-29T10:00:05Z", during: true, qid: "a" }], [q("a", "2026-12-29T10:00:00Z"), q("c", "2026-12-29T10:00:03Z")]),
+    log("d2", "codex", [], [q("b", "2026-12-29T10:00:01Z")]),
+  ]);
+  assert.deepEqual(got.map((m) => [m.qid, m.harness, m.dispatchId]), [["b", "codex", "d2"], ["c", "claude", "d1"]]);
 });

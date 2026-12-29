@@ -1,14 +1,14 @@
 // The Queue page's state that must outlive the page: which card is current,
 // and the replies that are held or can still be undone. A held reply goes out
 // although you leave /queue before its timer ends.
-import { computed, markRaw, ref } from "vue"
-import { toast } from "vue-sonner"
-import { SendHorizontal } from "@lucide/vue"
+import { computed, ref } from "vue"
 import { gotDuring, stopTurn, unqueue } from "./dispatch"
 import { readDraft, writeDraft } from "./drafts"
 import { fileName } from "./files"
+import { unseen } from "./last-seen"
+import { showError } from "./page-error"
 import { readAnswers, type Asked } from "./questions"
-import { HOLD_MS, UNDO_MS, UNDO_TOAST_MS, newestSummary, pileOf, waits } from "./queue"
+import { HOLD_MS, UNDO_MS, newestSummary, pileOf, waits } from "./queue"
 import { fetchSession, newSession, sendToSession, type Attachments } from "./session-api"
 import { ApiError, fetchState, harnessSessions, now, sessions } from "./store"
 import { router, ui, viewTo } from "./ui"
@@ -25,8 +25,8 @@ export const asking = computed(() => {
 })
 /** The Queue page's sessions, in Queue order. */
 export const queuePile = computed(() => pileOf(sessions.value, (s) => asking.value.has(s.id), now.value))
-/** Those that wait for you: the rail's count. */
-export const waitingPile = computed(() => queuePile.value.filter(waits))
+/** Those that wait for you and that you did not read: the count on the rail and the badge (badge.ts). */
+export const unreadPile = computed(() => queuePile.value.filter((s) => waits(s) && unseen(s)))
 
 /** The card the page shows. */
 export const currentId = ref<string | null>(null)
@@ -105,62 +105,38 @@ export async function startInQueue(project: string, goals: string[], follows: st
   } catch (e) {
     if (!(e instanceof ApiError && e.id)) throw e
     id = e.id
-    toast.error(e.message)
+    showError(e.message)
     putBack(id, b)
   }
   await fetchState()
   toTop(id, showCard, true)
 }
 
-/** The newest hold of each session: its number, and how to take its toast away. */
-const newest = new Map<string, { hold: number; close: () => void }>()
+/** The number of the newest hold of each session. */
+const newest = new Map<string, number>()
 let holds = 0
 
 /**
- * Holds a reply for HOLD_MS, then sends it. Undo during the hold cancels the
+ * Holds a reply for HOLD_MS, then sends it. Undo (Cmd+Z) during the hold cancels the
  * send; until UNDO_MS after the send, undo stops the turn, or takes the reply out
  * back when the agent does not have it yet. Both put the text back and show the
  * card on top: in `showCard`, else on the Queue page (toTop). A reply that the
  * agent got during a turn stays: a stop would end the work from before it too.
- * The toast goes away sooner, after UNDO_TOAST_MS or when you close it; that
- * neither cancels the send nor ends the undo (Cmd+Z).
  */
-export function holdReply(id: string, title: string, b: ReplyPayload, showCard?: (id: string) => boolean) {
+export function holdReply(id: string, b: ReplyPayload, showCard?: (id: string) => boolean) {
   // A new reply ends the undo of the one before it: that turn is over.
-  newest.get(id)?.close()
   const hold = ++holds
-  const toastId = `queue-send-${hold}`
-  const replaced = () => newest.get(id)?.hold !== hold
-  const end = Date.now() + UNDO_TOAST_MS
+  const replaced = () => newest.get(id) !== hold
   let sending: Promise<boolean> | null = null
   let sentAt = 0
   let undone = false
 
-  const show = () => toast(title, {
-    id: toastId,
-    description: `${Math.max(0, Math.ceil((end - Date.now()) / 1000))} s`,
-    icon: markRaw(SendHorizontal),
-    duration: Number.POSITIVE_INFINITY,
-    position: "bottom-left",
-    // Without this, the next tick would bring a closed toast back.
-    onDismiss: () => window.clearInterval(tick),
-    action: { label: "Undo", onClick: () => void undo() },
-  })
-  const tick = window.setInterval(show, 1000)
-  const closer = window.setTimeout(() => close(), UNDO_TOAST_MS)
-  const close = () => {
-    window.clearInterval(tick)
-    window.clearTimeout(closer)
-    toast.dismiss(toastId)
-  }
-
-  newest.set(id, { hold, close })
+  newest.set(id, hold)
 
   async function undo() {
     if (undone || replaced() || (sentAt && Date.now() - sentAt > UNDO_MS)) return
     undone = true
     window.clearTimeout(timer)
-    close()
     unsent.delete(id)
     if (sending) {
       if (!(await sending) || replaced()) return
@@ -175,7 +151,7 @@ export function holdReply(id: string, title: string, b: ReplyPayload, showCard?:
         else for (const s of log.sessions) if (s.running) await stopTurn(s.meta.dispatch_id)
       } catch (e) {
         // The reply is still with the agent or in its queue: a copy in the box could go out twice.
-        toast.error((e as Error).message)
+        showError((e as Error).message)
         return void fetchState()
       }
       await fetchState()
@@ -195,8 +171,7 @@ export function holdReply(id: string, title: string, b: ReplyPayload, showCard?:
         return true
       },
       (e: Error) => {
-        close()
-        toast.error(e.message)
+        showError(e.message)
         setHeld(id, null)
         // Also after an undo during the send: that undo stops here, so the text comes back only from this.
         putBack(id, b)
@@ -208,6 +183,5 @@ export function holdReply(id: string, title: string, b: ReplyPayload, showCard?:
 
   unsent.add(id)
   setHeld(id, b.message)
-  show()
   remember(() => void undo())
 }

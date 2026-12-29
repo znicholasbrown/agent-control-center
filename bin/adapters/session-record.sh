@@ -119,7 +119,8 @@ jq --argjson prev "$prev" \
   | .transcript_path = ($in.transcript_path // .transcript_path)
   | .resume_command = ($in.resume_command // .resume_command)
   | .started_at //= $now
-  | .last_activity = $now
+  # An idle reminder is no activity: a session that you read stays read.
+  | (if $event == "note" then .last_activity //= $now else .last_activity = $now end)
   | (if $event == "start" or .mode == null
      # A resume without ACC_GOAL keeps the goal the session already had.
      then .mode = $mode | .goal = (if $goal == "" then .goal else $goal end)

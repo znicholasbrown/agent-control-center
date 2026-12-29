@@ -6,7 +6,7 @@ import type { Component } from "vue"
 import { Kbd } from "@/components/ui/kbd"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 
-export interface KeyAction { label: string; icon: Component; keys: string[]; run: () => void; disabled?: boolean }
+export interface KeyAction { label: string; icon: Component; keys: string[]; run: () => void }
 defineProps<{ side: "top" | "bottom" | "left" | "right"; actions: KeyAction[]; hidden?: boolean }>()
 
 // No border and no round corner on the side that touches the card.
@@ -22,9 +22,9 @@ const EDGE = {
   <div class="flex w-fit gap-1 border bg-background p-1 shadow-sm transition-opacity duration-200" :class="[EDGE[side], hidden && 'pointer-events-none opacity-0']">
     <Tooltip v-for="a in actions" :key="a.label">
       <TooltipTrigger as-child>
-        <button type="button" :aria-label="a.label" :disabled="a.disabled"
+        <button type="button" :aria-label="a.label"
           :class="(side === 'left' || side === 'right') && 'flex-col gap-1'"
-          class="flex items-center gap-1.5 rounded-md px-1.5 py-1 outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
+          class="flex items-center gap-1.5 rounded-md px-1.5 py-1 outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
           @click="a.run()">
           <component :is="a.icon" class="size-4" aria-hidden="true" />
           <Kbd v-for="(k, i) in a.keys" :key="i">{{ k }}</Kbd>

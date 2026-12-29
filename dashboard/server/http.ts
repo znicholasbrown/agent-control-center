@@ -257,14 +257,15 @@ export class State {
   }
 
   /**
-   * How many sessions wait for the user, for the badge of a hidden page (web-src/src/lib/badge.ts).
-   * The same sessions as the page's waitingPile. Not a view: a hidden page asks for it all day, and
+   * The sessions that wait for the user, for the badge of a hidden page (web-src/src/lib/badge.ts),
+   * which knows the ones that are read. Not a view: a hidden page asks for it all day, and
    * must not keep the background passes running. Null before the first scan.
    */
-  async waiting(): Promise<number | null> {
+  async waiting(): Promise<{ id: string; last_at: string }[] | null> {
     if (!this.git) return null;
     const chats = this.center.chats(await this.center.sessions(this.git.worktrees, []));
-    return chats.filter((c) => !c.archived && !c.snoozed_until && (c.state === "waiting" || c.state === "needs-you")).length;
+    return chats.filter((c) => !c.archived && !c.snoozed_until && (c.state === "waiting" || c.state === "needs-you"))
+      .map((c) => ({ id: c.id, last_at: c.last_at }));
   }
 
   /** Compare the sessions with the last check, and send what finished or needs the user to every notices stream. */

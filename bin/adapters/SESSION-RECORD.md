@@ -21,7 +21,7 @@ The shared writer fills each field that the adapter does not set.
 | `cwd` | string | Working directory of the session. | adapter |
 | `transcript_path` | string or null | Path of the agent's transcript file. | adapter |
 | `started_at` | ISO time or null | When the session started. | shared writer |
-| `last_activity` | ISO time or null | Time of the last event. | shared writer |
+| `last_activity` | ISO time or null | Time of the last event, other than `note`. | shared writer |
 | `notification` | string or null | What the agent asks of the user, while `needs-you`. | adapter |
 | `turns` | number | Count of prompts the user sent. | shared writer |
 | `turn_started` | ISO time or null | When the current turn started. | shared writer |

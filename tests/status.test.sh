@@ -174,8 +174,10 @@ hook UserPromptSubmit '{"prompt":"build it"}'
 HK_START="$(rec '[.version, .agent, .state, .turns, .first_prompt, .resume_command, .goal, .mode] | map(tostring) | join("|")')"
 hook Notification '{"message":"Claude needs your permission to use Bash"}'
 HK_ASK="$(rec '[.state, .notification] | join("|")')"
+jq '.last_activity = "2026-01-01T00:00:00Z"' "$C/.state/harness-sessions/hook-2.json" >"$TMP/hook-2" && cp "$TMP/hook-2" "$C/.state/harness-sessions/hook-2.json"
 hook Notification '{"notification_type":"idle_prompt","message":"Claude is waiting for your input"}'
 HK_IDLE="$(rec '[.state, .notification] | join("|")')"
+HK_IDLE_AT="$(rec .last_activity)"
 hook Stop
 HK_STOP="$(rec '[.state, .notification] | map(tostring) | join("|")')"
 hook SessionEnd '{"reason":"prompt_input_exit"}'
@@ -308,6 +310,7 @@ hcheck() {  # name got expected
 hcheck "hook writes a v1 record"         "$HK_START" "1|claude|working|1|build it|cd $HCWD && claude --resume hook-2|demo/pushed-goal|dispatched"
 hcheck "hook: permission ask needs you"  "$HK_ASK" "needs-you|Claude needs your permission to use Bash"
 hcheck "hook: idle reminder keeps state" "$HK_IDLE" "needs-you|Claude needs your permission to use Bash"
+hcheck "hook: an idle reminder is no activity" "$HK_IDLE_AT" "2026-01-01T00:00:00Z"
 hcheck "hook: stop waits"                "$HK_STOP" "waiting|null"
 hcheck "hook: end is not revived"        "$HK_END" "true|exited|waiting"
 hcheck "hook: old record is upgraded"     "$HK_OLD" "1|working|4|2|old start|false"

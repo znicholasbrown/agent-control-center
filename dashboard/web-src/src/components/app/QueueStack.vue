@@ -3,7 +3,8 @@
 // stack, and the overlay over a goal page. The card's size depends only on the
 // window: the bands around it are fixed. The top and left key tabs lie over the
 // page header and the icon rail, and fade out while you use those. Keys:
-// Left and Right move, with no ends (after the last card comes the first),
+// Left and Right mark the card read and move, with no ends (after the last card
+// comes the first; a single card only moves a little and comes back),
 // Shift+Left snoozes, Down archives (twice: with no dialog), Up starts a
 // follow-up session, Shift+Up a new one, Cmd or Ctrl+Z undoes, and Esc closes a
 // stack that can close. While the card asks a question, 1 to 9 pick a choice and
@@ -27,7 +28,7 @@ import StateGlyph from "@/components/app/StateGlyph.vue"
 import { readDraft, writeDraft } from "@/lib/drafts"
 import { ago } from "@/lib/format"
 import { overlayOpen } from "@/lib/keyboard"
-import { glyphOf } from "@/lib/last-seen"
+import { glyphOf, markSeen } from "@/lib/last-seen"
 import { doublePress, keepCurrent, nextInPile, snoozeTime, stepIndex, type SnoozeRule } from "@/lib/queue"
 import { currentId as queueCurrent, front as queueFront, held, holdReply, inNav, remember, startInQueue, undoLast, type ReplyPayload } from "@/lib/queue-actions"
 import { snoozeSessions } from "@/lib/session-api"
@@ -78,8 +79,23 @@ const projectOf = (s: Session) => projects.value.find((p) => p.slug === s.projec
 // ---- moves -----------------------------------------------------------------
 /** How the card leaves: paged past ("next"), put back under ("prev"), or addressed (up, down, left). */
 const direction = ref<"next" | "prev" | "up" | "down" | "left">("next")
+const layout = ref<HTMLElement | null>(null)
+/** With no other card: the card and its tabs move a little that way, and spring back. */
+function nudge(by: -1 | 1) {
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return
+  const x = (px: number) => `translateX(${by * px}px)`
+  layout.value?.animate([
+    { transform: x(0), easing: "cubic-bezier(0.2, 0.8, 0.3, 1)" },
+    { transform: x(12), offset: 0.3, easing: "cubic-bezier(0.4, 0, 0.3, 1)" },
+    { transform: x(-3), offset: 0.7, easing: "ease-out" },
+    { transform: x(0) },
+  ], 420)
+}
 function step(by: -1 | 1) {
-  if (pile.value.length < 2) return
+  const s = current.value
+  if (!s) return
+  markSeen(s.id, s.last_at)
+  if (pile.value.length < 2) return nudge(by)
   const next = pile.value[stepIndex(index.value, by, pile.value.length)]
   direction.value = by === 1 ? "next" : "prev"
   front.value = null
@@ -182,7 +198,7 @@ function snooze(rule: SnoozeRule) {
 /** How long a sent card shows as sending before it leaves. */
 const SENDING_BEAT_MS = 450
 function onSent(s: Session, reply: ReplyPayload) {
-  holdReply(s.id, s.title, reply, props.showReturned)
+  holdReply(s.id, reply, props.showReturned)
   // The delay also lets the reply box clear its draft before the card goes.
   // The last card stays on show as sending; it is addressed all the same.
   window.setTimeout(() => {
@@ -314,11 +330,11 @@ const topActions = computed<KeyAction[]>(() => [
   { label: "New session", icon: MessageSquarePlus, keys: ["⇧", "↑"], run: openNew },
 ])
 const leftActions = computed<KeyAction[]>(() => [
-  { label: "Previous", icon: ArrowLeft, keys: ["←"], run: () => step(-1), disabled: pile.value.length < 2 },
+  { label: "Previous", icon: ArrowLeft, keys: ["←"], run: () => step(-1) },
   { label: "Snooze", icon: Clock, keys: ["⇧", "←"], run: () => { snoozeOpen.value = true } },
 ])
 const rightActions = computed<KeyAction[]>(() => [
-  { label: "Next", icon: ArrowRight, keys: ["→"], run: () => step(1), disabled: pile.value.length < 2 },
+  { label: "Next", icon: ArrowRight, keys: ["→"], run: () => step(1) },
 ])
 const bottomActions = computed<KeyAction[]>(() => [
   { label: "Archive session", icon: Archive, keys: ["↓"], run: () => void askArchive() },
@@ -338,7 +354,7 @@ const bottomActions = computed<KeyAction[]>(() => [
       <TooltipContent side="left">Close</TooltipContent>
     </Tooltip>
     <slot v-if="!current" name="empty" :new-session="openNew" />
-    <div v-else class="grid min-h-0 flex-1 grid-cols-[10px_minmax(0,1fr)_46px] grid-rows-[10px_minmax(0,1fr)_82px]">
+    <div v-else ref="layout" class="grid min-h-0 flex-1 grid-cols-[10px_minmax(0,1fr)_46px] grid-rows-[10px_minmax(0,1fr)_82px]">
       <div class="z-10 col-start-2 row-start-1 flex h-2.5 items-end justify-center">
         <QueueKeyTab side="top" :actions="topActions" :hidden="tabsHidden" class="relative top-px" />
       </div>

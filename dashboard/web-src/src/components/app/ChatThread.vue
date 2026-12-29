@@ -4,7 +4,9 @@
 // agent's work folded (its texts and tool calls before the reply, in order;
 // while the turn runs, the latest tool call shows under the fold), the reply
 // with its harness logo and model, and an error line for a failed turn), with a line for each goal that you or an agent attached or
-// detached, all in time order. Under it, a working line for each session
+// detached, all in time order. Then your messages that the agent does not have
+// yet, with a dashed edge: you can remove one, or make it wait for the turn to
+// end. Under them, a working line for each session
 // that runs a turn (Stop is the message box's button). A message's attached
 // files show as chips: a project file opens in the panel, an upload downloads. Under a turn that edited files, a chip for each
 // file in the project; a click asks the page to open it (open-file). `show`
@@ -16,8 +18,9 @@
 // Links in agent text: a web link opens in a new tab; a file link (lib/markdown.ts
 // fileLinks) asks the server which project file it names, then opens it (open-file).
 import { computed, nextTick, ref, watch } from "vue"
-import { ChevronDown, ChevronRight, Circle, CircleAlert, CircleX, FileText, KeyRound, Link2, SendHorizontal, Square, Terminal, Unlink } from "@lucide/vue"
+import { ChevronDown, ChevronRight, Circle, CircleAlert, CircleX, Clock, FileText, KeyRound, Link2, ListEnd, SendHorizontal, Square, Terminal, Unlink, X } from "@lucide/vue"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { Button } from "@/components/ui/button"
 import AgentSignIn from "./AgentSignIn.vue"
 import AnswerList from "./AnswerList.vue"
 import BusyButton from "./BusyButton.vue"
@@ -28,7 +31,8 @@ import WorkingRing from "./WorkingRing.vue"
 import { agoDate, plural } from "@/lib/format"
 import { elapsed, useSecondClock } from "@/lib/clock"
 import { renderMarkdown } from "@/lib/markdown"
-import { agentLabel, chatEntries, goalChat, modelLabel, signInKeys, type GoalTurn, type ModelChoice, projectPathOf, splitAttachments, turnParts, type SentFile, type SessionLog, type WorkItem } from "@/lib/chat"
+import { agentLabel, chatEntries, goalChat, modelLabel, signInKeys, type GoalTurn, type ModelChoice, projectPathOf, splitAttachments, turnParts, type SentFile, type SessionLog, waitingMessages, type WaitingMessage, type WorkItem } from "@/lib/chat"
+import { queueInstead, unqueue } from "@/lib/dispatch"
 import { answersByTurn, type Answer } from "@/lib/questions"
 import { fetchModels, imageUrl, resolveSessionPath, uploadUrl, type Attachments } from "@/lib/session-api"
 import FileIcon from "./files/FileIcon.vue"
@@ -58,7 +62,7 @@ const clock = useSecondClock()
 // key: stable while the session grows (a turn's key and its part of the turn),
 // so an open fold stays on its entry when a running turn above it gains items.
 type Entry = { key: string } & (
-  | { kind: "msg"; who: "user" | "agent"; at: string; text: string; harness: string; model: string | null; note?: string | null; images?: { n: number; name: string }[]; files?: SentFile[]; terminal?: boolean; answer?: { questions: Question[]; answers: Answer[] } }
+  | { kind: "msg"; who: "user" | "agent"; at: string; text: string; harness: string; model: string | null; note?: string | null; images?: { n: number; name: string }[]; files?: SentFile[]; terminal?: boolean; answer?: { questions: Question[]; answers: Answer[] }; waiting?: WaitingMessage }
   | { kind: "question"; questions: Question[]; harness: string; underReply: boolean }
   | { kind: "event"; event: ChatEvent }
   | { kind: "work"; items: WorkItem[]; running: boolean }
@@ -107,6 +111,11 @@ const entries = computed<Entry[]>(() => {
     if (t.end === "stopped") out.push({ key: `${t.key}:end`, kind: "stopped" })
     else if (t.end?.error_kind === "auth") out.push({ key: `${t.key}:end`, kind: "auth", error: t.end.error, turn: t, signIn: offers.has(t.key) })
     else if (t.end && !t.end.ok) out.push({ key: `${t.key}:end`, kind: "failed", error: t.end.error, harness: t.harness })
+  }
+  for (const q of waitingMessages(props.sessions)) {
+    if (props.show !== "all" && q.harness !== props.show) continue
+    const u = splitAttachments(q.message)
+    out.push({ key: `waiting:${q.qid}`, kind: "msg", who: "user", at: q.at, text: u.text, harness: q.harness, model: q.model, images: u.images, files: u.files, waiting: q })
   }
   return out
 })
@@ -168,6 +177,16 @@ async function sendAgain(t: GoalTurn) {
   } finally {
     resending.value = false
   }
+}
+
+/** Removes a waiting message, or makes it wait for the turn to end. */
+async function changeWaiting(change: typeof unqueue, q: WaitingMessage) {
+  try {
+    await change(q.dispatchId, q.qid)
+  } catch (e) {
+    emit("error", (e as Error).message)
+  }
+  emit("changed")
 }
 
 // The fold's label: what the agent did before its reply.
@@ -263,17 +282,33 @@ const running = computed(() => props.sessions
         </li>
         <li :data-turn="turnOf(m.key)" v-else class="group/msg flex gap-2.5" :class="m.who === 'user' && 'justify-end'">
           <HarnessMark v-if="m.who === 'agent'" :agent="m.harness" class="mt-0.5 self-start" />
-          <div class="min-w-0" :class="m.who === 'user' ? 'max-w-[85%] rounded-2xl rounded-br-md bg-muted px-3.5 py-2.5' : 'flex-1'">
+          <div class="min-w-0" :class="m.who === 'user' ? ['max-w-[85%] rounded-2xl rounded-br-md px-3.5 py-2.5', m.waiting ? 'border border-dashed border-muted-foreground/50' : 'bg-muted'] : 'flex-1'">
             <p class="mb-1 flex items-center gap-1.5 text-[13px] text-muted-foreground">
               <template v-if="m.who === 'user'">
-                <IconTip v-if="m.terminal" :icon="Terminal" label="Sent in the terminal" icon-class="size-3" />
+                <IconTip v-if="m.waiting" :icon="m.waiting.now ? Clock : ListEnd" icon-class="size-3" class="opacity-70"
+                  :label="m.waiting.now ? `${agentLabel(m.harness)} gets this at its next step` : `Queued for ${agentLabel(m.harness)}`" />
+                <IconTip v-else-if="m.terminal" :icon="Terminal" label="Sent in the terminal" icon-class="size-3" />
                 <IconTip v-else :icon="SendHorizontal" :label="`Sent to ${agentLabel(m.harness)}`" icon-class="size-3" class="opacity-70" />
                 <HarnessMark :agent="m.harness" icon-class="size-3" class="opacity-80" />
               </template>
-              <span class="truncate">{{ modelName(m.harness, m.model) ?? agentLabel(m.harness) }}</span>
+              <span class="truncate">{{ m.waiting ? (m.waiting.now ? "Waiting" : "Queued") : modelName(m.harness, m.model) ?? agentLabel(m.harness) }}</span>
               <!-- It keeps its space while hidden, so nothing moves when it shows. -->
               <span v-if="m.at" class="flex shrink-0 items-center gap-1.5 opacity-0 transition-opacity duration-150 group-focus-within/msg:opacity-100 group-hover/msg:opacity-100">
                 <span aria-hidden="true">·</span><time :datetime="m.at" :title="fullDate(m.at)">{{ agoDate(m.at, now) }}</time>
+              </span>
+              <span v-if="m.waiting" class="-my-1 -mr-2 ml-auto flex shrink-0 items-center">
+                <Tooltip v-if="m.waiting.now">
+                  <TooltipTrigger as-child>
+                    <Button variant="ghost" size="icon-xs" aria-label="Queue instead" @click="changeWaiting(queueInstead, m.waiting)"><ListEnd /></Button>
+                  </TooltipTrigger>
+                  <TooltipContent>Queue instead: {{ agentLabel(m.harness) }} gets the message after this turn ends</TooltipContent>
+                </Tooltip>
+                <Tooltip>
+                  <TooltipTrigger as-child>
+                    <Button variant="ghost" size="icon-xs" aria-label="Remove message" @click="changeWaiting(unqueue, m.waiting)"><X /></Button>
+                  </TooltipTrigger>
+                  <TooltipContent>Remove message</TooltipContent>
+                </Tooltip>
               </span>
             </p>
             <div v-if="m.who === 'agent'" class="prose-goal text-sm [overflow-wrap:anywhere]" v-html="html(m.text)" />

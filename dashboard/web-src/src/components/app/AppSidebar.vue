@@ -13,7 +13,7 @@ import { VIEW_ICON } from "@/lib/icons"
 import ProjectIcon from "./ProjectIcon.vue"
 import IconPicker from "./IconPicker.vue"
 import { setCenterAppearance } from "@/lib/actions"
-import { waitingPile } from "@/lib/queue-actions"
+import { unreadPile } from "@/lib/queue-actions"
 import { sessions, projects, repos, snapshot, goals, worktrees } from "@/lib/store"
 import { isOpen } from "@/lib/sessions"
 import { goalsTo, inProject, newSessionTo, ui, viewTo, type View } from "@/lib/ui"
@@ -22,7 +22,7 @@ const counts = computed(() => {
   const ts = goals.value.filter((t) => inProject(t.project))
   return {
     // The Queue has no filter, so its count takes none.
-    queue: waitingPile.value.length,
+    queue: unreadPile.value.length,
     goals: ts.filter((t) => t.bucket === "inflight").length,
     worktrees: worktrees.value.filter((w) => !w.is_main && inProject(w.project)).length,
     releases: repos.value.filter((r) => r.projects.some((p) => inProject(p))).length,
@@ -34,7 +34,7 @@ interface Page { view: View; label: string; icon: Component; tip: string }
 const pages = computed<Page[]>(() => {
   const n = counts.value
   return [
-    { view: "queue", label: "Queue", tip: `Queue, ${n.queue} waiting` },
+    { view: "queue", label: "Queue", tip: `Queue, ${n.queue} unread` },
     { view: "focus", label: "Focus", tip: `Focus, ${n.focus} open` },
     { view: "goals", label: "Goals", tip: `Goals, ${n.goals} active` },
     { view: "projects", label: "Projects", tip: `Projects, ${n.projects} open` },
@@ -86,7 +86,7 @@ const centerName = computed(() => snapshot.value?.center.name ?? "Control center
             </TooltipTrigger>
             <TooltipContent side="right">{{ p.tip }}</TooltipContent>
           </Tooltip>
-          <!-- Sessions waiting in the Queue: the one count the rail shows. -->
+          <!-- Unread sessions that wait in the Queue: the one count the rail shows. -->
           <span v-if="p.view === 'queue' && counts.queue" aria-hidden="true"
             class="pointer-events-none absolute -top-1 -right-1 grid h-4 min-w-4 place-items-center rounded-full bg-session-permission px-1 text-[10px] leading-none font-semibold text-white tabular">{{ counts.queue }}</span>
         </SidebarMenuItem>

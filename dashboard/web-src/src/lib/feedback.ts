@@ -1,4 +1,4 @@
-// Feedback for writes, in addition to the toast: which items have a write in
+// Feedback for writes: which items have a write in
 // progress (their buttons show a spinner and their rows dim), and which items
 // just changed (their rows show a short highlight).
 // Keys name an item: "goal:<id>", "worktree:<id>", "session:<id>",

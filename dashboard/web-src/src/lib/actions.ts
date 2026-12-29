@@ -1,10 +1,11 @@
 // Every write the page can make. The server re-checks state before each one;
-// these flows add the confirmations and the Undo the design review asked for.
+// these flows add the confirmations.
 // Feedback for each write: its item shows pending while it runs (lib/feedback),
-// a toast reports the result, and the item flashes once the page has the new state.
-import { toast } from "vue-sonner"
+// the item flashes once the page has the new state, and a failure shows on the page
+// (lib/page-error).
 import { flash, pending } from "./feedback"
-import { ApiError, fetchState, patchSnapshot, post, projectName, projects, streamCheck, goalById } from "./store"
+import { showError } from "./page-error"
+import { ApiError, fetchState, patchSnapshot, post, projectName, streamCheck, goalById } from "./store"
 import { confirm, ui, type StepControl } from "./ui"
 import { plain, plural } from "./format"
 import type { CheckResult, Worktree } from "./types"
@@ -46,32 +47,17 @@ export async function removeWorktrees(wts: Worktree[]): Promise<boolean> {
   })
   if (!r.ok && !ok) return false
   if (ui.selected?.kind === "worktree" && r.checked.includes(ui.selected.id)) ui.selected = null
-  if (ok) toast.success(`Removed ${plural(ok, "worktree")}.`)
   return ok > 0
 }
 
 export async function setGoalStatus(id: string, status: string) {
   const t = goalById.value.get(id)
   if (!t) return
-  const before = t.status_raw
   const key = `goal:${id}`
   try {
     await pending(key, async () => { await post("/api/goal/status", { id, status }); await done() })
     flash(key)
-    toast.success(`Marked ${t.goal} ${status}.`, {
-      duration: 8000,
-      action: {
-        label: "Undo",
-        onClick: async () => {
-          try {
-            await pending(key, async () => { await post("/api/goal/status", { id, status: before, restore: true }); await done() })
-            flash(key)
-            toast.success(`Restored ${t.goal} to ${before}.`)
-          } catch (e) { toast.error((e as Error).message) }
-        },
-      },
-    })
-  } catch (e) { toast.error((e as Error).message); done() }
+  } catch (e) { showError((e as Error).message); done() }
 }
 
 /** Resolves true when the user confirmed and at least one goal changed. */
@@ -92,41 +78,24 @@ export async function bulkGoalStatus(ids: string[], status: string): Promise<boo
       await done()
     }),
   })
-  if (r.ok && ok) toast.success(`Marked ${plural(ok, "goal")} ${status}.`)
   return r.ok && ok > 0
 }
 
-const PROJECT_LABEL: Record<string, string> = { active: "active", paused: "paused", done: "finished" }
-
 export async function setProjectStatus(slug: string, status: string) {
-  const before = projects.value.find((p) => p.slug === slug)?.status
   const key = `project:${slug}`
   try {
     await pending(key, async () => { await post("/api/project/status", { slug, status }); await done() })
     flash(key)
-    toast.success(`Marked ${projectName(slug)} ${PROJECT_LABEL[status] ?? status}.`, {
-      duration: 8000,
-      action: before ? {
-        label: "Undo",
-        onClick: async () => {
-          try {
-            await pending(key, async () => { await post("/api/project/status", { slug, status: before }); await done() })
-            flash(key)
-            toast.success(`Restored ${projectName(slug)} to ${PROJECT_LABEL[before] ?? before}.`)
-          } catch (e) { toast.error((e as Error).message) }
-        },
-      } : undefined,
-    })
-  } catch (e) { toast.error((e as Error).message); done() }
+  } catch (e) { showError((e as Error).message); done() }
 }
 
-// Icon and color save at once; the picker shows the change, so no toast on success.
+// Icon and color save at once; the picker shows the change.
 // Shown at once (patchSnapshot), saved in the background; a failed save
 // shows an error and the next fetch puts the old look back.
 export async function setProjectAppearance(slug: string, icon: string, color: string) {
   patchSnapshot((s) => ({ ...s, projects: s.projects.map((p) => (p.slug === slug ? { ...p, icon, color } : p)) }))
   try { await post("/api/project/appearance", { slug, icon, color }) }
-  catch (e) { toast.error((e as Error).message) }
+  catch (e) { showError((e as Error).message) }
   done()
 }
 
@@ -165,7 +134,7 @@ const ignoredNote = (ig: string[]) => (ig.length
 export async function finishProject(slug: string) {
   const name = projectName(slug)
   let chk: CheckResult | null = null
-  let message = ""
+  let finished = false
   const r = await confirm({
     title: `Finish ${name} and delete its code?`,
     ok: "Finish and delete code",
@@ -188,19 +157,19 @@ export async function finishProject(slug: string) {
     run: (_ids, ctl) => pending(`project:${slug}`, async () => {
       ctl.add({ id: "delete", label: "Delete the code and mark the project finished", state: "running" })
       try {
-        message = (await post<{ message: string }>("/api/project/archive", { slug, ignored: chk!.ignored })).message
+        await post("/api/project/archive", { slug, ignored: chk!.ignored })
+        finished = true
         ctl.set("delete", "done")
       } catch (e) { ctl.set("delete", "failed", [(e as Error).message]) }
       await done()
     }),
   })
-  if (r.ok && message) { flash(`project:${slug}`); toast.success(message) }
+  if (r.ok && finished) flash(`project:${slug}`)
 }
 
 export async function removeClone(slug: string, repo: string) {
   let chk: CheckResult | null = null
-  let message = ""
-  const r = await confirm({
+  await confirm({
     title: `Remove the ${repo} clone from ${projectName(slug)}?`,
     ok: "Remove clone",
     danger: true,
@@ -215,24 +184,23 @@ export async function removeClone(slug: string, repo: string) {
     run: (_ids, ctl) => pending(`clone:${slug}/${repo}`, async () => {
       ctl.add({ id: "delete", label: `Delete projects/${slug}/code/${repo}`, state: "running" })
       try {
-        message = (await post<{ message: string }>("/api/clone/remove", { project: slug, repo, ignored: chk!.ignored })).message
+        await post("/api/clone/remove", { project: slug, repo, ignored: chk!.ignored })
         ctl.set("delete", "done")
       } catch (e) { ctl.set("delete", "failed", [(e as Error).message]) }
       await done()
     }),
   })
-  if (r.ok && message) toast.success(message)
 }
 
 /** The control center's icon and color; the sidebar and the tab icon use them. */
 export async function setCenterAppearance(icon: string, color: string) {
   patchSnapshot((s) => ({ ...s, center: { ...s.center, icon, color } }))
   try { await post("/api/center/appearance", { icon, color }) }
-  catch (e) { toast.error((e as Error).message) }
+  catch (e) { showError((e as Error).message) }
   done()
 }
 
 export async function copy(text: string) {
-  try { await navigator.clipboard.writeText(text); toast.success("Copied") }
-  catch { toast.error("Copy failed") }
+  try { await navigator.clipboard.writeText(text) }
+  catch { showError("Copy failed") }
 }

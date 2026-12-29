@@ -225,6 +225,20 @@ export function lastSent(sessions: SessionLog[]): { agent: string; model: string
   return { agent: last.agent, model: last.model }
 }
 
+/** A message that its agent does not have yet. now: the agent gets it during this turn. */
+export interface WaitingMessage extends QueuedMessage { harness: string; dispatchId: string }
+
+/**
+ * The messages that no agent has yet, oldest first. One that is in the log too
+ * is left out: the agent just got it, and the server takes it out of the queue next.
+ */
+export function waitingMessages(sessions: SessionLog[]): WaitingMessage[] {
+  return sessions.flatMap((s) => {
+    const got = new Set(s.items.flatMap((i) => (i.type === "user" && i.qid ? [i.qid] : [])))
+    return (s.queue ?? []).filter((q) => !got.has(q.qid)).map((q) => ({ ...q, harness: s.meta.agent, dispatchId: s.meta.dispatch_id }))
+  }).sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+}
+
 /**
  * The agent got the message during a turn, at `since` (ms) or later. The server can
  * add attachment paths after the text, so this compares the start.

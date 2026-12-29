@@ -69,7 +69,14 @@ const runningAgents = computed(() => logs.value
 // A session that ran outside every project continues only in a terminal, as on the session page.
 const outside = computed(() => !!log.value && !log.value.chat.project)
 
-const sending = computed(() => held.value.get(id) ?? null)
+// A sent reply shows here until the log has it. The log is loaded again then,
+// and after an undo, because a waiting message is no activity of the session.
+const heldText = computed(() => held.value.get(id) ?? null)
+const sending = ref(heldText.value)
+watch([heldText, () => draftRevs.value[id]], async ([text]) => {
+  if (text === null) await reload()
+  sending.value = heldText.value
+})
 const sendingText = computed(() => (sending.value === null ? "" : splitAttachments(sending.value).text))
 /** The held reply as answers, when it answers the session's questions. */
 const sendingAnswer = computed(() => {

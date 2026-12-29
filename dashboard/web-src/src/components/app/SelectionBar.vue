@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // The bar for the selected rows, goals and sessions: how many, and the
 // actions that apply to all of them. It sticks under the page header while you
-// scroll. Archive runs at once (its toast has Undo); the other actions ask for
+// scroll. Archive runs at once; the other actions ask for
 // confirmation. A finished action clears the selection. Esc clears it too.
 import { computed, onBeforeUnmount, onMounted } from "vue"
 import { Button } from "@/components/ui/button"

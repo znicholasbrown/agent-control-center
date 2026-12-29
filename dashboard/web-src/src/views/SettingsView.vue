@@ -3,7 +3,6 @@
 // page server. The server stores the settings in .state/settings.json
 // (dashboard/server/summarizer.ts). Two columns, packed like masonry.
 import { computed, onMounted, ref, watch } from "vue"
-import { toast } from "vue-sonner"
 import { BellRing, Check, Copy, FlaskConical, Server } from "@lucide/vue"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -14,6 +13,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import AgentSignIn from "@/components/app/AgentSignIn.vue"
 import HarnessMark from "@/components/app/HarnessMark.vue"
 import RefBadge from "@/components/app/RefBadge.vue"
+import { showError } from "@/lib/page-error"
 import { copy } from "@/lib/actions"
 import { getJSON, post } from "@/lib/store"
 import { agentLabel } from "@/lib/chat"
@@ -92,8 +92,7 @@ async function loadLogins() {
   }
 }
 onMounted(loadLogins)
-async function onSignedIn(agent: string) {
-  toast.success(`Signed in to ${agentLabel(agent)}`)
+async function onSignedIn() {
   loginsAt.value = new Date().toISOString()
   await loadLogins()
 }
@@ -106,20 +105,19 @@ watch(cli, (v) => {
   result.value = null
 })
 
-async function change(body: { command?: string; enabled?: boolean }, done: string) {
+async function change(body: { command?: string; enabled?: boolean }) {
   saving.value = true
   try {
     const r = await post<{ ok: boolean; settings: Settings }>("/api/settings/summarizer", body)
     show(r.settings)
-    toast.success(done)
   } catch (e) {
-    toast.error(`Could not save: ${(e as Error).message}`)
+    showError(`Could not save: ${(e as Error).message}`)
   } finally {
     saving.value = false
   }
 }
 
-const toggle = (on: boolean) => change({ enabled: on }, on ? "Session summaries are on" : "Session summaries are off")
+const toggle = (on: boolean) => change({ enabled: on })
 
 async function test() {
   testing.value = true
@@ -210,7 +208,7 @@ const short = (cmd: string) => (settings.value ? cmd.split(settings.value.server
           <p v-if="picked && !picked.found" class="text-xs text-muted-foreground">Not installed on this machine.</p>
         </div>
 
-        <form class="flex flex-col gap-1.5" @submit.prevent="change({ command: draft.trim() }, 'Saved the command')">
+        <form class="flex flex-col gap-1.5" @submit.prevent="change({ command: draft.trim() })">
           <label for="summary-command" class="text-xs font-medium text-muted-foreground">Command</label>
           <Input id="summary-command" v-model="draft" class="font-mono text-xs" spellcheck="false" autocomplete="off"
             placeholder="Reads the prompt on standard input" />
@@ -256,7 +254,7 @@ const short = (cmd: string) => (settings.value ? cmd.split(settings.value.server
         <li v-for="l in logins" :key="l.agent" class="flex flex-col gap-3 px-5 py-4">
           <p class="flex items-center gap-2"><HarnessMark :agent="l.agent" /><span class="font-medium">{{ agentLabel(l.agent) }}</span>
             <span class="ml-auto text-muted-foreground">{{ loginText(l) }}</span></p>
-          <AgentSignIn v-if="l.installed" :agent="l.agent" :since="loginsAt" :signed-in="l.signed_in" @signed-in="onSignedIn(l.agent)" />
+          <AgentSignIn v-if="l.installed" :agent="l.agent" :since="loginsAt" :signed-in="l.signed_in" @signed-in="onSignedIn" />
         </li>
       </ul>
     </section>
