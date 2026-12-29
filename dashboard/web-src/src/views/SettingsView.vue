@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// Settings for this machine: session summaries, sign-in to each agent CLI, and how to run the status
+// Settings for this machine: desktop notifications (kept in this browser), session summaries, sign-in to each agent CLI, and how to run the status
 // page server. The server stores the settings in .state/settings.json
 // (dashboard/server/summarizer.ts). Two columns, packed like masonry.
 import { computed, onMounted, ref, watch } from "vue"
@@ -19,6 +19,7 @@ import { agentLabel } from "@/lib/chat"
 import { ago } from "@/lib/format"
 import { loginStatuses, type LoginStatus } from "@/lib/login"
 import { SETTINGS_ICON } from "@/lib/icons"
+import { canNotify, notificationsBlocked, notificationsOn, setNotifications } from "@/lib/notifications"
 
 interface Known { name: string; bin: string; command: string; auto: boolean; found: boolean }
 interface Settings {
@@ -126,6 +127,22 @@ const short = (cmd: string) => (settings.value ? cmd.split(settings.value.server
 <template>
   <p v-if="loadError" class="mt-6 text-sm text-destructive">Could not load the settings: {{ loadError }}</p>
   <div v-if="settings && sum" class="mx-auto mt-6 max-w-6xl columns-1 gap-6 @4xl:columns-2">
+    <section class="mb-6 break-inside-avoid rounded-xl border bg-card text-sm" aria-labelledby="notifications-h">
+      <header class="flex items-start gap-3 p-5">
+        <component :is="SETTINGS_ICON.notifications" class="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <div class="min-w-0 flex-1">
+          <h2 id="notifications-h" class="font-semibold">Desktop notifications</h2>
+          <p class="mt-1 text-muted-foreground">Tell you when an agent finishes or needs you, while this page is open in a tab.</p>
+        </div>
+        <label class="flex shrink-0 items-center gap-2 text-xs font-medium">
+          {{ notificationsOn ? "On" : "Off" }}
+          <Switch :model-value="notificationsOn" :disabled="!canNotify || notificationsBlocked" aria-labelledby="notifications-h" @update:model-value="setNotifications" />
+        </label>
+      </header>
+      <p v-if="!canNotify" class="border-t px-5 py-4 text-muted-foreground">This browser has no notifications.</p>
+      <p v-else-if="notificationsBlocked" class="border-t px-5 py-4 text-muted-foreground">The browser blocks notifications from this page. Allow them in its site settings, then load the page again.</p>
+    </section>
+
     <section class="mb-6 break-inside-avoid rounded-xl border bg-card text-sm" aria-labelledby="summaries-h">
       <header class="flex items-start gap-3 p-5">
         <component :is="SETTINGS_ICON.summaries" class="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />

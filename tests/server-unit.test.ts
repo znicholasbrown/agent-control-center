@@ -24,6 +24,7 @@ import { ASKED, chatPrompt, HARNESSES } from "../dashboard/server/harness.ts";
 import { archivedNow, snoozedUntil, snoozeTime, turnAfter } from "../dashboard/server/queue-state.ts";
 import { credentialVar, loginError, loginPrompt } from "../dashboard/server/login.ts";
 import { Center, unansweredCount } from "../dashboard/server/scan.ts";
+import { noticeOf, NoticeWatch } from "../dashboard/server/notices.ts";
 import { readSessionRecord } from "../dashboard/server/session-record.ts";
 import { migrateStateDirs } from "../dashboard/server/state-dirs.ts";
 import { sessionNote } from "../dashboard/server/session-note.ts";
@@ -547,6 +548,39 @@ function parseAll(harness: string, name: string) {
   }
   return { items, sessionId, tokens };
 }
+
+test("a notice comes when a turn ends or a session starts to need the user", () => {
+  const w = new NoticeWatch();
+  const row = (id: string, state: string, dispatch: { id: string } | null = null) => ({ id, state, dispatch });
+  const ids = (rows: ReturnType<typeof row>[]) => w.changed(rows).map((r) => r.id);
+  assert.deepEqual(ids([row("a", "waiting"), row("b", "needs-you"), row("d1", "working", { id: "d1" })]), [], "the first scan only sets the start");
+  assert.deepEqual(ids([row("a", "working"), row("b", "working"), row("new", "waiting"), row("thread", "working", { id: "d1" })]), []);
+  assert.deepEqual(ids([row("a", "waiting"), row("b", "needs-you"), row("new", "waiting"), row("thread", "waiting", { id: "d1" })]), ["a", "b", "thread"]);
+  assert.deepEqual(ids([row("a", "waiting"), row("b", "needs-you"), row("new", "idle"), row("thread", "ended", { id: "d1" })]), []);
+  w.reset();
+  assert.deepEqual(ids([row("a", "needs-you")]), []);
+});
+
+test("a notice says how the turn ended, and a stopped turn gives none", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "acc-notice-"));
+  const chat = createChat(root, "p", "Login work");
+  const id = "aaaaaaaa-0000-0000-0000-0000000000e1";
+  createDispatch(root, { dispatch_id: id, agent: "claude", model: null, cwd: "/x", chat_id: chat.chat_id, session_id: id, created_at: "2026-12-14T10:00:00Z" });
+  const at = "2026-12-14T10:00:01Z";
+  const row = (d: object = {}) => ({ id, chat_id: chat.chat_id, agent: "claude", mode: "dispatched", state: "waiting", dispatch: { id, failed: false, asks: false, ...d } });
+  const end = (ok: boolean, error?: string): ChatItem => ({ type: "turn_end", at, ok, exit_code: ok ? 0 : 1, tokens: null, ...(error ? { error } : {}) });
+  const base = { session: chat.chat_id, agent: "claude", title: "Login work" };
+  appendItems(root, id, [{ type: "user", text: "a", at }, { type: "agent", text: "All done.", at }, end(true)]);
+  assert.deepEqual(noticeOf(root, row()), { ...base, kind: "finished", text: "All done." });
+  appendItems(root, id, [{ type: "user", text: "b", at }, end(false, "boom")]);
+  assert.deepEqual(noticeOf(root, row({ failed: true })), { ...base, kind: "failed", text: "boom" });
+  appendItems(root, id, [{ type: "user", text: "c", at }, { type: "question", at, questions: [{ question: "Which?", header: "", multi: false, choices: [] }] }, end(true)]);
+  assert.deepEqual(noticeOf(root, row({ asks: true })), { ...base, kind: "question", text: "Which?" });
+  appendItems(root, id, [{ type: "user", text: "d", at }, { type: "stopped", at }]);
+  assert.equal(noticeOf(root, row()), null);
+  const terminal = { ...row(), mode: "interactive", state: "needs-you", dispatch: null, notification: "Claude needs your permission to use Bash" };
+  assert.deepEqual(noticeOf(root, terminal), { ...base, kind: "blocked", text: "Claude needs your permission to use Bash" });
+});
 
 test("turn commands match the documented argv", () => {
   const c = HARNESSES.claude;

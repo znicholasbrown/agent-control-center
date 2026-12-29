@@ -113,6 +113,12 @@ check "opening a stream fetches" "$(find "$C/git-cache" -name '*.git' -maxdepth 
 before="$(git -C "$M" rev-parse origin/main)"
 commit
 sleep 7
+curl -s -N -m 6 "http://127.0.0.1:$PORT/api/notices" >"$TMP/notices" &
+notices=$!
+sleep 6
+check "a notices stream starts no fetch" "$(git -C "$M" rev-parse origin/main)" "$before"
+wait "$notices" 2>/dev/null
+check "a notices stream opens"     "$(head -1 "$TMP/notices")" ": open"
 check "hidden tab stops fetches" "$(git -C "$M" rev-parse origin/main)" "$before"
 curl -s -N -m 12 "http://127.0.0.1:$PORT/api/events" >/dev/null &
 visible=$!

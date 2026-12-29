@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { liveControl } from "../dashboard/web-src/src/lib/live.ts";
+import { noticeText, QUEUE, showsNotice, type Notice } from "../dashboard/web-src/src/lib/notices.ts";
 
 function fake() {
   const timers = new Map<number, () => void>();
@@ -54,4 +55,21 @@ test("a retry while visible reconnects once", () => {
   assert.equal(s.timers.size, 1);
   s.fire();
   assert.equal(s.streams, 1);
+});
+
+const notice = (kind: Notice["kind"], text: string): Notice => ({ session: "s1", agent: "claude", kind, title: "Login work", text });
+
+test("a notification names the session, the agent, and what happened", () => {
+  assert.deepEqual(noticeText(notice("finished", "\n## **Done**: tests pass\nMore")), { title: "Login work", body: "Claude finished: Done: tests pass" });
+  assert.equal(noticeText(notice("question", "Which color?")).body, "Claude asks a question: Which color?");
+  assert.equal(noticeText({ ...notice("failed", ""), agent: "codex" }).body, "Codex could not finish");
+  assert.equal(noticeText(notice("finished", "x".repeat(300))).body.length, 160);
+});
+
+test("no notification for what the focused window shows", () => {
+  const n = notice("finished", "");
+  assert.equal(showsNotice(n, "s1"), false);
+  assert.equal(showsNotice(n, QUEUE), false);
+  assert.equal(showsNotice(n, "s2"), true);
+  assert.equal(showsNotice(n, null), true);
 });
