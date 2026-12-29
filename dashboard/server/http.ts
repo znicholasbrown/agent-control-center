@@ -34,6 +34,7 @@ import { SNOOZE_MAX_DAYS, snoozeTime } from "./queue-state.ts";
 import { attachedGoals, ID_RE as CHAT_ID, loadChat, storeChat } from "./chat.ts";
 import { IMAGE_MAX, imageDir, imageFile, saveImage, saveUpload, uploadFile, withAttachments, type FileRef } from "./chat-images.ts";
 import { changedFiles, decodeText, fileDiff, imageType, projectDocs, resolveChatPath, resolveProjectPath, searchFiles, sessionRoots } from "./chat-files.ts";
+import { noticeOf, NoticeWatch } from "./notices.ts";
 import { findInChats } from "./chat-find.ts";
 import { readTranscript, withTerminalTurns } from "./chat-transcript.ts";
 import { chatTerminal, readRecord, takeOver } from "./terminal.ts";
@@ -65,6 +66,9 @@ const IMAGE_BODY_MAX = Math.ceil(IMAGE_MAX / 3) * 4 + 4096;
 const LOGIN_CODE = /^\S{1,2000}$/;
 const PING_MS = 20_000;
 const CHANGE_CHECK_MS = 2_000;
+const NOTICE_CHECK_MS = 4_000;
+// A page reload closes and opens the notices stream: what changed in between still counts.
+const NOTICE_GAP_SECONDS = 30;
 
 export class State {
   center: Center;
@@ -83,6 +87,12 @@ export class State {
   idleAfter = 900;           // stop background passes when no page has looked for this long
   gitPasses = 0;
   streams = new Set<ServerResponse>();
+  // Open /api/notices streams. They are not viewers: a hidden tab holds one, and
+  // starts no fetches and no git passes.
+  noticeStreams = new Set<ServerResponse>();
+  private notices = new NoticeWatch();
+  private noticesAt = 0;     // the last notice check
+  private noticing = false;
   version = 0;               // bumps when the snapshot changes; sent on /api/events
   summarizer: summarizer.Summarizer;
   titler: ChatTitler;
@@ -245,6 +255,25 @@ export class State {
     }
   }
 
+  /** Compare the sessions with the last check, and send what finished or needs the user to every notices stream. */
+  async checkNotices(): Promise<void> {
+    if (this.noticing || !this.noticeStreams.size || !this.git) return;
+    this.noticing = true;
+    try {
+      if (now() - this.noticesAt > NOTICE_GAP_SECONDS) this.notices.reset();
+      const rows = await this.center.sessions(this.git.worktrees, []);
+      this.noticesAt = now();
+      for (const row of this.notices.changed(rows)) {
+        const n = noticeOf(this.center.root, row);
+        if (n) for (const res of this.noticeStreams) res.write(`event: notice\ndata: ${JSON.stringify(n)}\n\n`);
+      }
+    } catch (e) {
+      console.error(`dashboard: notice check failed: ${errText(e)}`);
+    } finally {
+      this.noticing = false;
+    }
+  }
+
   record(kind: string, target: string, ok: boolean, message: string): void {
     this.log.unshift({ at: iso(now()), kind, target, ok, message });
     this.log.length = Math.min(this.log.length, 50);
@@ -364,14 +393,26 @@ export function makeServer(state: State, token: string,
     send(res, 200, html.replaceAll("__CC_TOKEN__", token), HTML);
   };
 
+  const startStream = (res: ServerResponse) => res.writeHead(200, {
+    "Content-Type": "text/event-stream; charset=utf-8",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": CSP,
+    Connection: "keep-alive",
+  });
+
+  const notices = (req: IncomingMessage, res: ServerResponse) => {
+    startStream(res);
+    res.write(": open\n\n");
+    state.noticeStreams.add(res);
+    const close = () => void state.noticeStreams.delete(res);
+    req.on("close", close);
+    res.on("error", close);
+    void state.checkNotices();
+  };
+
   const events = (req: IncomingMessage, res: ServerResponse) => {
-    res.writeHead(200, {
-      "Content-Type": "text/event-stream; charset=utf-8",
-      "Cache-Control": "no-store",
-      "X-Content-Type-Options": "nosniff",
-      "Content-Security-Policy": CSP,
-      Connection: "keep-alive",
-    });
+    startStream(res);
     state.viewed();
     state.streams.add(res);
     // A tab became visible (or opened): fetch now if the last pass is old.
@@ -416,6 +457,7 @@ export function makeServer(state: State, token: string,
       return send(res, 200, snap);
     }
     if (p === "/api/events") return events(req, res);
+    if (p === "/api/notices") return notices(req, res);
     if (p === "/api/icons") return send(res, 200, readIndex(state.center.root));
     const icon = /^\/icons\/([^/]+)\/([^/]+)$/.exec(p);
     if (icon) {
@@ -1143,9 +1185,10 @@ export function makeServer(state: State, token: string,
   });
 
   setInterval(() => {
-    for (const res of state.streams) res.write(": ping\n\n");
+    for (const res of [...state.streams, ...state.noticeStreams]) res.write(": ping\n\n");
   }, PING_MS).unref();
   setInterval(() => void state.checkChanged(), CHANGE_CHECK_MS).unref();
+  setInterval(() => void state.checkNotices(), NOTICE_CHECK_MS).unref();
   return server;
 }
 

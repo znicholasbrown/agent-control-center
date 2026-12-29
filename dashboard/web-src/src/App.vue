@@ -47,9 +47,11 @@ import { queuePile } from "@/lib/queue-actions"
 import { useSessionTabs } from "@/lib/session-tabs"
 import { mode } from "@/lib/theme"
 import { keepAwakeWhileWorking } from "@/lib/wake-lock"
+import { startNotifications } from "@/lib/notifications"
 
 onMounted(startLive)
 keepAwakeWhileWorking()
+startNotifications()
 // The header's height, for things that stick below it (the selection bar).
 const header = ref<HTMLElement | null>(null)
 const headerSize = new ResizeObserver(([e]) => document.documentElement.style.setProperty("--header-h", `${e.borderBoxSize[0].blockSize}px`))

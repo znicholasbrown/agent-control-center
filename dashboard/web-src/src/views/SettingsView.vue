@@ -1,11 +1,12 @@
 <script setup lang="ts">
-// Settings for this machine: session summaries, sign-in to each agent CLI, and how to run the status
+// Settings for this machine: desktop notifications (kept in this browser), session summaries, sign-in to each agent CLI, and how to run the status
 // page server. The server stores the settings in .state/settings.json
 // (dashboard/server/summarizer.ts). Two columns, packed like masonry.
 import { computed, onMounted, ref, watch } from "vue"
 import { toast } from "vue-sonner"
-import { Check, Copy, FlaskConical, Server } from "@lucide/vue"
+import { BellRing, Check, Copy, FlaskConical, Server } from "@lucide/vue"
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
@@ -19,6 +20,7 @@ import { agentLabel } from "@/lib/chat"
 import { ago } from "@/lib/format"
 import { loginStatuses, type LoginStatus } from "@/lib/login"
 import { SETTINGS_ICON } from "@/lib/icons"
+import { canNotify, noticeOptions, notificationsBlocked, notificationsOn, sendTest, setNotifications } from "@/lib/notifications"
 
 interface Known { name: string; bin: string; command: string; auto: boolean; found: boolean }
 interface Settings {
@@ -32,6 +34,18 @@ interface Settings {
   server: { root: string; port: number; pid: number; started_at: string; url: string; commands: { label: string; command: string }[] }
 }
 interface TestResult { ok: boolean; ms: number; doing: string | null; needs_you: string | null; output: string; error: string | null; command: string }
+
+const NOTICE_KINDS = [
+  { kind: "finished", label: "Finishes a turn" },
+  { kind: "question", label: "Asks a question" },
+  { kind: "failed", label: "Fails" },
+  { kind: "blocked", label: "Waits for a permission" },
+] as const
+const NOTICE_OPTIONS = [
+  { key: "terminal", label: "Include sessions in a terminal" },
+  { key: "text", label: "Show the reply, question, or error" },
+  { key: "sound", label: "Play a sound" },
+] as const
 
 const CLI_KEY = "acc.summaries.cli"
 const OTHER = "other"
@@ -126,6 +140,37 @@ const short = (cmd: string) => (settings.value ? cmd.split(settings.value.server
 <template>
   <p v-if="loadError" class="mt-6 text-sm text-destructive">Could not load the settings: {{ loadError }}</p>
   <div v-if="settings && sum" class="mx-auto mt-6 max-w-6xl columns-1 gap-6 @4xl:columns-2">
+    <section class="mb-6 break-inside-avoid rounded-xl border bg-card text-sm" aria-labelledby="notifications-h">
+      <header class="flex items-start gap-3 p-5">
+        <component :is="SETTINGS_ICON.notifications" class="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <div class="min-w-0 flex-1">
+          <h2 id="notifications-h" class="font-semibold">Desktop notifications</h2>
+          <p class="mt-1 text-muted-foreground">Tell you when an agent finishes or needs you, while this page is open in a tab.</p>
+        </div>
+        <label class="flex shrink-0 items-center gap-2 text-xs font-medium">
+          {{ notificationsOn ? "On" : "Off" }}
+          <Switch :model-value="notificationsOn" :disabled="!canNotify || notificationsBlocked" aria-labelledby="notifications-h" @update:model-value="setNotifications" />
+        </label>
+      </header>
+      <p v-if="!canNotify" class="border-t px-5 py-4 text-muted-foreground">This browser has no notifications.</p>
+      <p v-else-if="notificationsBlocked" class="border-t px-5 py-4 text-muted-foreground">The browser blocks notifications from this page. Allow them in its site settings, then load the page again.</p>
+      <div v-else-if="notificationsOn" class="flex flex-col gap-4 border-t p-5">
+        <fieldset class="flex flex-col gap-2">
+          <legend class="mb-2 text-xs font-medium text-muted-foreground">Notify when an agent</legend>
+          <label v-for="k in NOTICE_KINDS" :key="k.kind" class="flex w-fit items-center gap-2">
+            <Checkbox v-model="noticeOptions.kinds[k.kind]" />{{ k.label }}
+          </label>
+        </fieldset>
+        <fieldset class="flex flex-col gap-2">
+          <legend class="mb-2 text-xs font-medium text-muted-foreground">Options</legend>
+          <label v-for="o in NOTICE_OPTIONS" :key="o.key" class="flex w-fit items-center gap-2">
+            <Checkbox v-model="noticeOptions[o.key]" />{{ o.label }}
+          </label>
+        </fieldset>
+        <Button variant="outline" size="sm" class="w-fit" @click="sendTest"><BellRing />Send a test notification</Button>
+      </div>
+    </section>
+
     <section class="mb-6 break-inside-avoid rounded-xl border bg-card text-sm" aria-labelledby="summaries-h">
       <header class="flex items-start gap-3 p-5">
         <component :is="SETTINGS_ICON.summaries" class="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
