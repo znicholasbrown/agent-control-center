@@ -17,9 +17,9 @@ import { statusMain } from "./cli.ts";
 import {
   appendItems, chatDispatches, closeStale, createDispatch, type DispatchMeta, dispatchDir, dispatchIds, lockState, pruneDispatches,
   readItems, readLock, readMeta, releaseLock, setIsolated, takeLock, updateMeta, viewDispatch, writeLock,
-  clearQueue, enqueueIfRunning, finishTurn,
+  clearQueue, enqueueIfRunning, finishTurn, removeReceived, takeNow,
 } from "./dispatch.ts";
-import type { ChatItem, ErrorKind, Question, Tokens } from "./dispatch-types.ts";
+import { startsTurn, type ChatItem, type ErrorKind, type Question, type Tokens } from "./dispatch-types.ts";
 import { ASKED, chatPrompt, codexHooksTrusted, HARNESSES, goalPrompt } from "./harness.ts";
 import { Center } from "./scan.ts";
 import { SNOOZE_MAX_DAYS, snoozeTime } from "./queue-state.ts";
@@ -217,6 +217,8 @@ const DISPATCH_KEEP_DAYS = 30;
 // The runner waits this long for the parent to name it in the lock.
 const OWNER_WAIT_MS = 5000;
 const WAIT_POLL_MS = 100;
+// How often the runner looks for messages to give the agent during its turn (Send now).
+const NOW_POLL_MS = 300;
 // A stop sends SIGTERM to the harness's process group, and SIGKILL this
 // long after if the turn has not ended.
 const STOP_KILL_MS = 10_000;
@@ -451,14 +453,14 @@ function buildNote(root: string, id: string, chat: ChatMeta | null): string | nu
   const self = viewDispatch(root, id);
   if (!self || self.meta.isolated || !chat) return null;
   const others = chatDispatches(root, chat.chat_id).filter((v) => v.id !== id);
-  const mine = readItems(root, id).filter((i) => i.type === "user");
+  const mine = readItems(root, id).filter(startsTurn);
   const last = mine[mine.length - 1];
   // Events are only appended, so the count on the last user item marks what
   // that turn already covered. An item without a count (a session from before
   // chats) falls back to the time: at or after it, as item times have
   // one-second precision.
   let changes: ChatEvent[] = [];
-  if (last?.type === "user" && typeof last.chat_events === "number") changes = chat.events.slice(last.chat_events);
+  if (last && typeof last.chat_events === "number") changes = chat.events.slice(last.chat_events);
   else if (last) changes = chat.events.filter((e) => e.at >= last.at);
   const attachments = changes.map((e) => (e.type === "attach" ? { ...e, goalFile: goalPath(root, e.goal) } : e));
   return sessionNote(
@@ -621,6 +623,11 @@ async function turnMain(root: string, id: string): Promise<number> {
             learn(harness.turnModel(meta.session_id, since));
           };
           const errLines: string[] = [];
+          // Messages the harness got during the turn, that the agent does not have yet.
+          // late: the agent answered once since, without it.
+          const pending = new Map<string, { text: string; late: boolean }>();
+          let inputOpen = !!harness.input;
+          let nowTimer: NodeJS.Timeout | undefined;
           let done = false;
           let drainTimer: NodeJS.Timeout | undefined;
           const child = spawn(argv[0], argv.slice(1), {
@@ -649,6 +656,7 @@ async function turnMain(root: string, id: string): Promise<number> {
             harnessChild = null;
             clearTimeout(killTimer);
             clearTimeout(drainTimer);
+            clearInterval(nowTimer);
             if (failure !== undefined) return reject(failure);
             try {
               appendItems(root, id, [stopping ? { type: "stopped", at: stamp() } : item]);
@@ -661,22 +669,59 @@ async function turnMain(root: string, id: string): Promise<number> {
             const u = harness.parseLine(line);
             appendItems(root, id, u.items.map((i) => ({ ...i, at: stamp() }) as ChatItem));
             if (u.reply) child.stdin?.write(u.reply + "\n");
-            if (u.done) child.stdin?.end();
+            const got = u.received ? pending.get(u.received) : undefined;
+            // A turn without a login answers nothing: its messages stay in the queue.
+            if (got && errorKind !== "auth") {
+              pending.delete(u.received as string);
+              appendItems(root, id, [{ type: "user", text: got.text, at: stamp(), model, during: true }]);
+              removeReceived(root, id, u.received as string);
+            }
+            if (u.done) {
+              // A message that came too late for this answer gets its own: the harness gives one
+              // more result. Wait for that one time only, so that the turn always ends.
+              const more = errorKind !== "auth" && u.errorKind !== "auth" && [...pending.values()].some((p) => !p.late);
+              for (const p of pending.values()) p.late = true;
+              if (!more) {
+                inputOpen = false;
+                child.stdin?.end();
+              }
+            }
             if (u.sessionId && meta.session_id === null) {
               meta.session_id = u.sessionId;
               // Write a fresh copy: an old folder's isolation may have changed since this turn began.
               updateMeta(root, id, (fresh) => ({ ...fresh, session_id: u.sessionId as string }));
             }
-            if (u.tokens) tokens = u.tokens;
+            // A turn with more than one result used the tokens of each.
+            const before: Tokens | null = tokens;
+            if (u.tokens) {
+              tokens = !before ? u.tokens : {
+                input: before.input + u.tokens.input, output: before.output + u.tokens.output, cache_read: before.cache_read + u.tokens.cache_read,
+              };
+            }
             learn(u.model);
             lookUp(false);
-            if (u.error) error = u.error;
+            // The last result says how the turn ended.
+            if (u.error || u.done) error = u.error;
             if (u.errorKind) errorKind = u.errorKind;
           }));
           const endErr = eachLine(child.stderr!, guard((line: string) => {
             errLines.push(line);
             if (errLines.length > STDERR_KEEP) errLines.shift();
           }));
+          if (harness.during) {
+            nowTimer = setInterval(() => {
+              if (!inputOpen || stopping) return;
+              try {
+                for (const q of takeNow(root, id)) {
+                  pending.set(q.qid, { text: q.message, late: false });
+                  child.stdin?.write(harness.during!(q.message, q.qid) + "\n");
+                }
+              } catch (e: any) {
+                // The guard is busy: the next look tries again.
+                process.stderr.write(`acc: cannot read the messages for this turn: ${e?.message ?? e}\n`);
+              }
+            }, NOW_POLL_MS);
+          }
           child.on("error", (e) => {
             // Only a failed spawn has no 'close' event to wait for.
             if (child.pid === undefined) {
@@ -775,7 +820,7 @@ async function askMain(args: string[], root: string): Promise<number> {
 // dispatches run in the project folder. Goals attach to it and detach from it.
 
 const CHAT_USAGE = "usage: acc session new <project> [--goal <goal>] [--title <title>]"
-  + " | send <session> --agent claude|codex [--model <model>] [--wait] -- <message>"
+  + " | send <session> --agent claude|codex [--model <model>] [--wait] [--now] -- <message>"
   + " | adopt <session> | attach [<session>] <goal> | detach [<session>] <goal> | rename <session> <title> | rename <session> --auto"
   + " | archive <session>... | unarchive <session>..."
   + " | snooze --until <iso> <session>... | unsnooze <session>... | rm <session> | ls [<project>] [--all] [--json]"
@@ -840,10 +885,11 @@ function titleFrom(message: string): string {
 
 /**
  * Send a message to the chat's session of this harness: find that dispatch or
- * create it, then start the turn. The caller checks the agent and Codex trust.
+ * create it, then start the turn. While a turn runs, the message is queued;
+ * with sendNow the agent gets it during that turn. The caller checks the agent and Codex trust.
  */
 async function sendChat(
-  root: string, chatId: string, agent: string, message: string, model: string | null, wait: boolean,
+  root: string, chatId: string, agent: string, message: string, model: string | null, wait: boolean, sendNow = false,
 ): Promise<number> {
   let id = "";
   let created = false;
@@ -886,11 +932,11 @@ async function sendChat(
   // One writer at a time: while the session runs in a terminal, the chat does not send.
   const record = meta.session_id ? readRecord(root, meta.session_id) : null;
   if (record && isLiveTerminal(record)) return errorLine(IN_TERMINAL);
-  // A turn runs: the message waits in the queue and runs as the next turn.
+  // A turn runs: the message waits in the queue and runs as the next turn, or goes into this one (sendNow).
   if (lockState(root, id) === "running") {
     let queued;
     try {
-      queued = enqueueIfRunning(root, id, message, model ?? meta.model, crypto.randomUUID(), stamp());
+      queued = enqueueIfRunning(root, id, message, model ?? meta.model, crypto.randomUUID(), stamp(), sendNow);
     } catch (e: any) {
       return errorLine(`acc: ${e.message}`);
     }
@@ -943,7 +989,7 @@ async function chatMain(args: string[], root: string): Promise<number> {
     const a = rest[i];
     if (tail || !a.startsWith("-")) positional.push(a);
     else if (a === "--") tail = true;
-    else if (a === "--wait" || a === "--json" || a === "--all" || a === "--auto") flags.add(a.slice(2));
+    else if (a === "--wait" || a === "--json" || a === "--all" || a === "--auto" || a === "--now") flags.add(a.slice(2));
     else if (["--goal", "--title", "--agent", "--model", "--until"].includes(a) && rest[i + 1] !== undefined) {
       (opts[a.slice(2)] ??= []).push(rest[++i]);
     } else return errorLine(CHAT_USAGE);
@@ -982,16 +1028,17 @@ async function chatMain(args: string[], root: string): Promise<number> {
 
   if (sub === "send") {
     const agent = one("agent");
-    if (extra(["agent", "model", "wait"]) || !agent || positional.length !== 2 || !positional[1]) {
+    if (extra(["agent", "model", "wait", "now"]) || !agent || positional.length !== 2 || !positional[1]) {
       return errorLine(CHAT_USAGE);
     }
     const chat = findChat(root, positional[0]);
     if (typeof chat === "string") return errorLine(chat);
     if (!HARNESSES[agent]) return errorLine(unknownAgent(agent));
     if (codexRefused(agent)) return errorLine(CODEX_UNTRUSTED);
+    if (flags.has("now") && !HARNESSES[agent].during) return errorLine(`acc: ${agent} takes no message during a turn; send it without --now`);
     const message = argText(positional[1]);
     if (!message) return errorLine(CHAT_USAGE);
-    return sendChat(root, chat.chat_id, agent, message, one("model") ?? null, flags.has("wait"));
+    return sendChat(root, chat.chat_id, agent, message, one("model") ?? null, flags.has("wait"), flags.has("now"));
   }
 
   if (sub === "adopt") {

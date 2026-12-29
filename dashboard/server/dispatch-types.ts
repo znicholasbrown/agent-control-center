@@ -2,6 +2,9 @@
 // updates that a harness stream parser returns for one output line.
 export interface Tokens { input: number; output: number; cache_read: number }
 
+/** A message that starts a turn, not one that the agent got during a turn. */
+export const startsTurn = (i: ChatItem): i is Extract<ChatItem, { type: "user" }> => i.type === "user" && !i.during;
+
 export type ToolAction = "read" | "edit";
 
 export type ErrorKind = "auth";
@@ -16,7 +19,8 @@ export type ChatItem =
   // note: the notes about other sessions that went to the agent before the text.
   // chat_events: how many of the chat's events this turn's prompt or note covered.
   // from: "terminal" on a message read from the harness transcript (chat-transcript.ts), never stored.
-  | { type: "user"; text: string; at: string; model?: string | null; note?: string; chat_events?: number; from?: "terminal" }
+  // during: the agent got the message in the middle of the turn (Send now), so it starts no turn.
+  | { type: "user"; text: string; at: string; model?: string | null; note?: string; chat_events?: number; from?: "terminal"; during?: true }
   | { type: "agent"; text: string; at: string }
   // paths and action: the files a Read or edit tool touched (other tools have neither).
   | { type: "tool"; name: string; summary: string; at: string; paths?: string[]; action?: ToolAction }
@@ -35,5 +39,6 @@ export type ParsedItem =
 /**
  * model: the model the harness reports it runs (Claude says so at the start; Codex does not).
  * reply: a line to write to the harness's stdin. done: the turn is over, so its stdin can close.
+ * received: the id of a message sent during the turn (Harness.during) that the agent has now.
  */
-export interface StreamUpdate { items: ParsedItem[]; sessionId?: string; tokens?: Tokens; error?: string; errorKind?: ErrorKind; model?: string; reply?: string; done?: boolean }
+export interface StreamUpdate { items: ParsedItem[]; sessionId?: string; tokens?: Tokens; error?: string; errorKind?: ErrorKind; model?: string; reply?: string; done?: boolean; received?: string }

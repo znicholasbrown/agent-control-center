@@ -4,7 +4,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import type { ChatItem, Tokens } from "./dispatch-types.ts";
+import { startsTurn, type ChatItem, type Tokens } from "./dispatch-types.ts";
 import { isDir, iso, mtime, now, parseTime, ValueError } from "./util.ts";
 
 export interface DispatchMeta {
@@ -299,6 +299,7 @@ export function closeStale(root: string, id: string): boolean {
     appendItems(root, id, [{
       type: "turn_end", at: iso(now()) as string, ok: false, exit_code: null, tokens: null, error: STALE_TURN_ERROR,
     }]);
+    unmarkQueue(root, id);
     fs.rmSync(file(root, id, "turn.lock"), { force: true });
     return true;
   });
@@ -332,7 +333,7 @@ export function viewDispatch(root: string, id: string): DispatchView | null {
     tokens,
     turns: finished.length,
     last_end_at: finished.length ? finished[finished.length - 1].at : null,
-    turn_at: items.findLast((i) => i.type === "user")?.at ?? null,
+    turn_at: items.findLast(startsTurn)?.at ?? null,
     asks: state !== "running" && items.findLast((i) => i.type === "user" || i.type === "question")?.type === "question",
   };
 }
@@ -379,9 +380,20 @@ export function pruneDispatches(root: string, days: number): void {
 // When the turn ends, the runner takes every queued message and runs them as
 // the next turn (finishTurn). Both sides decide under the dispatch's guard,
 // so a message is never queued just after the runner found the queue empty.
+//
+// Send now marks a queued message (now). The runner gives a marked message to
+// the harness during the turn (takeNow, sent), and removes it when the agent
+// has it (removeReceived). One that the agent never got stays in the queue, so
+// it runs as the next turn and is not lost.
 
 /** A message that waits for the running turn to end. */
-export interface QueuedMessage { qid: string; message: string; model: string | null; at: string }
+export interface QueuedMessage {
+  qid: string; message: string; model: string | null; at: string;
+  /** Send now: the agent gets it during the running turn. */
+  now?: true;
+  /** The runner gave it to the harness; the agent does not have it yet. */
+  sent?: true;
+}
 
 function readQueueFile(root: string, id: string): QueuedMessage[] {
   if (!ID_RE.test(id)) return [];
@@ -397,7 +409,8 @@ function readQueueFile(root: string, id: string): QueuedMessage[] {
     try {
       const q = JSON.parse(line);
       if (typeof q?.qid === "string" && typeof q?.message === "string") {
-        out.push({ qid: q.qid, message: q.message, model: typeof q.model === "string" ? q.model : null, at: String(q.at ?? "") });
+        out.push({ qid: q.qid, message: q.message, model: typeof q.model === "string" ? q.model : null, at: String(q.at ?? ""),
+          ...(q.now === true ? { now: true } : {}), ...(q.sent === true ? { sent: true } : {}) });
       }
     } catch {
       // a torn line: skip it
@@ -423,21 +436,59 @@ export function readQueue(root: string, id: string): QueuedMessage[] {
  * Queues the message when a turn runs and returns it; returns null, and
  * queues nothing, when no turn runs (the caller starts a turn instead).
  */
-export function enqueueIfRunning(root: string, id: string, message: string, model: string | null, qid: string, at: string): QueuedMessage | null {
+export function enqueueIfRunning(root: string, id: string, message: string, model: string | null, qid: string, at: string, sendNow = false): QueuedMessage | null {
   return withGuard(dispatchDir(root, id), `dispatch ${id}`, () => {
     if (lockState(root, id) !== "running") return null;
-    const q: QueuedMessage = { qid, message, model, at };
+    const q: QueuedMessage = { qid, message, model, at, ...(sendNow ? { now: true } : {}) };
     writeQueueFile(root, id, [...readQueueFile(root, id), q]);
     return q;
   });
 }
 
-/** Removes one queued message. False when it is not in the queue (it ran, or was removed). */
+/** Marks one queued message for the running turn. False when no turn runs, or it is not in the queue. */
+export function markNow(root: string, id: string, qid: string): boolean {
+  return withGuard(dispatchDir(root, id), `dispatch ${id}`, () => {
+    const queue = readQueueFile(root, id);
+    const q = queue.find((x) => x.qid === qid);
+    if (!q || lockState(root, id) !== "running") return false;
+    q.now = true;
+    writeQueueFile(root, id, queue);
+    return true;
+  });
+}
+
+/** The marked messages that the harness does not have yet, oldest first. Marks them as sent. */
+export function takeNow(root: string, id: string): QueuedMessage[] {
+  const isNew = (q: QueuedMessage) => q.now && !q.sent;
+  if (!readQueueFile(root, id).some(isNew)) return []; // the usual case, without the guard
+  return withGuard(dispatchDir(root, id), `dispatch ${id}`, () => {
+    const queue = readQueueFile(root, id);
+    const out = queue.filter(isNew);
+    for (const q of out) q.sent = true;
+    writeQueueFile(root, id, queue);
+    return out;
+  });
+}
+
+/** Removes a sent message that the agent has now. */
+export function removeReceived(root: string, id: string, qid: string): void {
+  withGuard(dispatchDir(root, id), `dispatch ${id}`, () => {
+    writeQueueFile(root, id, readQueueFile(root, id).filter((q) => q.qid !== qid));
+  });
+}
+
+/** A queue that no turn works on: its messages wait for the next turn, so no message is marked. */
+function unmarkQueue(root: string, id: string): void {
+  const queue = readQueueFile(root, id);
+  if (queue.some((q) => q.now)) writeQueueFile(root, id, queue.map(({ now: _n, sent: _s, ...q }) => q));
+}
+
+/** Removes one queued message. False when it is not in the queue (it ran, or was removed), or the harness has it. */
 export function dequeue(root: string, id: string, qid: string): boolean {
   return withGuard(dispatchDir(root, id), `dispatch ${id}`, () => {
     const queue = readQueueFile(root, id);
     const rest = queue.filter((q) => q.qid !== qid);
-    if (rest.length === queue.length) return false;
+    if (rest.length === queue.length || queue.some((q) => q.qid === qid && q.sent)) return false;
     writeQueueFile(root, id, rest);
     return true;
   });
@@ -494,6 +545,7 @@ export function finishTurn(root: string, id: string, pid: number, keepQueue = fa
       writeQueueFile(root, id, []);
       return { message: joinQueued(queue.map((q) => q.message)), model: queue[queue.length - 1].model };
     }
+    unmarkQueue(root, id);
     releaseLock(root, id, pid);
     return null;
   });

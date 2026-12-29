@@ -23,6 +23,11 @@ export async function unqueue(id: string, qid: string): Promise<void> {
   await post("/api/dispatch/unqueue", { id, qid })
 }
 
+/** Gives a queued message to the agent during the running turn. Refused (409) once that turn ended. */
+export async function sendNow(id: string, qid: string): Promise<void> {
+  await post("/api/dispatch/now", { id, qid })
+}
+
 /** Stops the turn and drops the session's queued messages. */
 export async function stopTurn(id: string): Promise<void> {
   await post("/api/dispatch/stop", { id })

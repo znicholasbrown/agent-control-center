@@ -5,7 +5,7 @@
 // transcript, because the chat resumes the same session; the reader drops
 // every transcript entry that falls inside one of the chat's own turns.
 import fs from "node:fs";
-import type { ChatItem } from "./dispatch-types.ts";
+import { startsTurn, type ChatItem } from "./dispatch-types.ts";
 import { CLAUDE_ACTIONS, claudeSummary, oneLine } from "./harness.ts";
 
 type Obj = Record<string, unknown>;
@@ -136,7 +136,7 @@ const END_SLACK_MS = 2000;
 function turns(items: ChatItem[]): ChatItem[][] {
   const out: ChatItem[][] = [];
   for (const i of items) {
-    if (i.type === "user" || out.length === 0) out.push([i]);
+    if (startsTurn(i) || out.length === 0) out.push([i]);
     else out[out.length - 1].push(i);
   }
   return out;

@@ -15,7 +15,7 @@
 // is a sheet over the page instead of a column, and starts closed.
 import { computed, nextTick, ref, watch } from "vue"
 import { useMediaQuery } from "@vueuse/core"
-import { Ellipsis, ListEnd, Loader2, PanelRight, Paperclip, Terminal, X } from "@lucide/vue"
+import { Ellipsis, ListEnd, Loader2, PanelRight, Paperclip, SendHorizontal, Terminal, X } from "@lucide/vue"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet"
@@ -30,7 +30,7 @@ import IconTip from "@/components/app/IconTip.vue"
 import SessionHeader from "@/components/app/SessionHeader.vue"
 import TabBar from "@/components/app/TabBar.vue"
 import { AGENTS, agentLabel, sessionLogTitle, logLoader, splitAttachments, withRecordItems } from "@/lib/chat"
-import { stopTurn, unqueue } from "@/lib/dispatch"
+import { sendNow, stopTurn, unqueue } from "@/lib/dispatch"
 import { focusRename, renamingTab } from "@/lib/session-tabs"
 import { fetchSession, sendToSession, takeOverSession, type Attachments } from "@/lib/session-api"
 import { copy } from "@/lib/actions"
@@ -240,17 +240,22 @@ async function onScrollTurn(turn: string) {
 }
 
 // Messages that wait for a running turn, oldest first. Remove takes one out
-// before its turn starts; Stop drops them all and the thread hands their text
+// before its turn starts. Send now gives it to the agent during the running
+// turn, for a harness that takes one (during); it shows here until the agent
+// has it. Stop drops them all and the thread hands their text
 // back to the message box (restore).
 const composer = ref<InstanceType<typeof ChatComposer> | null>(null)
 /** The harness whose questions the message box shows. */
 const asking = ref<string | null>(null)
 const queued = computed(() => logs.value
-  .flatMap((x) => (x.queue ?? []).map((q) => ({ ...q, harness: x.meta.agent, dispatchId: x.meta.dispatch_id, text: splitAttachments(q.message).text })))
+  .flatMap((x) => (x.queue ?? []).map((q) => ({ ...q, harness: x.meta.agent, dispatchId: x.meta.dispatch_id,
+    canNow: !!x.during && !q.now && (x.running || runningIds.value.includes(x.meta.dispatch_id)), text: splitAttachments(q.message).text })))
   .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0)))
-async function removeQueued(q: { qid: string; dispatchId: string }) {
+const removeQueued = (q: { qid: string; dispatchId: string }) => changeQueued(unqueue, q)
+const sendQueuedNow = (q: { qid: string; dispatchId: string }) => changeQueued(sendNow, q)
+async function changeQueued(change: typeof unqueue, q: { qid: string; dispatchId: string }) {
   try {
-    await unqueue(q.dispatchId, q.qid)
+    await change(q.dispatchId, q.qid)
   } catch (e) {
     error.value = (e as Error).message
   }
@@ -342,12 +347,18 @@ watch(log, async (l, old) => {
         <div class="mx-auto w-full max-w-[780px] shrink-0 px-5 pb-5">
           <ul v-if="queued.length" class="mb-2 flex flex-col gap-1.5" aria-label="Queued messages">
             <li v-for="q in queued" :key="q.qid" class="flex items-start gap-2 rounded-lg border border-dashed bg-muted/40 py-1.5 pr-1.5 pl-3 text-sm">
-              <ListEnd class="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <component :is="q.now ? SendHorizontal : ListEnd" class="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
               <div class="min-w-0 flex-1">
-                <p class="text-xs font-medium text-muted-foreground">Queued for {{ agentLabel(q.harness) }}</p>
+                <p class="text-xs font-medium text-muted-foreground">{{ q.now ? `${agentLabel(q.harness)} gets this at its next step` : `Queued for ${agentLabel(q.harness)}` }}</p>
                 <p class="line-clamp-2 whitespace-pre-wrap [overflow-wrap:anywhere]">{{ q.text }}</p>
               </div>
-              <Tooltip>
+              <Tooltip v-if="q.canNow">
+                <TooltipTrigger as-child>
+                  <Button variant="outline" size="xs" @click="sendQueuedNow(q)">Send now</Button>
+                </TooltipTrigger>
+                <TooltipContent>{{ agentLabel(q.harness) }} gets the message during this turn, at its next step</TooltipContent>
+              </Tooltip>
+              <Tooltip v-if="!q.sent">
                 <TooltipTrigger as-child>
                   <Button variant="ghost" size="icon-xs" aria-label="Remove queued message" @click="removeQueued(q)"><X /></Button>
                 </TooltipTrigger>

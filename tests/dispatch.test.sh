@@ -169,7 +169,7 @@ check "items are user, tool, agent, turn_end" '[ "$(types "$id")" = "user,tool,a
 check "user item text is the message" '[ "$(jq -r "select(.type==\"user\").text" "$DD/$id/turns.jsonl")" = hello ]'
 check "items carry a time" '[ "$(jq -r "select(.at == null) | .type" "$DD/$id/turns.jsonl")" = "" ]'
 check "turn_end ok with tokens" 'jq -e "select(.type==\"turn_end\") | .ok == true and .exit_code == 0 and .tokens.output == 95" "$DD/$id/turns.jsonl" >/dev/null'
-want="$(jq -nc --arg id "$id" --arg p "$PROMPT"$'\n\nhello' '["-p","--session-id",$id,"--permission-mode","auto","--output-format","stream-json","--verbose","--input-format","stream-json","--permission-prompt-tool","stdio","--disallowedTools=EnterPlanMode,ExitPlanMode,SendToProject,SendToProjectContext",$p]')"
+want="$(jq -nc --arg id "$id" --arg p "$PROMPT"$'\n\nhello' '["-p","--session-id",$id,"--permission-mode","auto","--output-format","stream-json","--verbose","--input-format","stream-json","--replay-user-messages","--permission-prompt-tool","stdio","--disallowedTools=EnterPlanMode,ExitPlanMode,SendToProject,SendToProjectContext",$p]')"
 check "stub argv is the first-turn line" '[ "$(jq -c .argv "$STUB_LOG")" = "$want" ]'
 check "harness runs in the project folder" '[ "$(jq -r .cwd "$STUB_LOG")" = "$DEMO" ]'
 check "env has ACC_MODE=dispatched and ACC_GOAL" '[ "$(jq -r "[.mode,.goal]|join(\",\")" "$STUB_LOG")" = "dispatched,demo/t1" ]'
@@ -184,7 +184,7 @@ first="$id"
 reset
 disp --id "$first" --wait "go on"
 check "--id prints the same id" '[ $rc = 0 ] && [ "$id" = "$first" ]'
-want="$(jq -nc --arg id "$first" '["-p","--resume",$id,"--permission-mode","auto","--output-format","stream-json","--verbose","--input-format","stream-json","--permission-prompt-tool","stdio","--disallowedTools=EnterPlanMode,ExitPlanMode,SendToProject,SendToProjectContext","go on"]')"
+want="$(jq -nc --arg id "$first" '["-p","--resume",$id,"--permission-mode","auto","--output-format","stream-json","--verbose","--input-format","stream-json","--replay-user-messages","--permission-prompt-tool","stdio","--disallowedTools=EnterPlanMode,ExitPlanMode,SendToProject,SendToProjectContext","go on"]')"
 check "later Claude turn uses --resume" '[ "$(jq -c .argv "$STUB_LOG")" = "$want" ]'
 check "later turn appends user go on" '[ "$(jq -r "select(.type==\"user\").text" "$DD/$id/turns.jsonl" | tail -1)" = "go on" ]'
 reset
@@ -295,7 +295,7 @@ check "the stopped turn pushed" '[ "$(tail -1 "$TMP/sync.log")" = push ]'
 check "--stop exits 1 when no turn runs" '[ $rc = 1 ]'
 reset
 disp --id "$stop" --wait more
-want="$(jq -nc --arg id "$stop" '["-p","--resume",$id,"--permission-mode","auto","--output-format","stream-json","--verbose","--input-format","stream-json","--permission-prompt-tool","stdio","--disallowedTools=EnterPlanMode,ExitPlanMode,SendToProject,SendToProjectContext","more"]')"
+want="$(jq -nc --arg id "$stop" '["-p","--resume",$id,"--permission-mode","auto","--output-format","stream-json","--verbose","--input-format","stream-json","--replay-user-messages","--permission-prompt-tool","stdio","--disallowedTools=EnterPlanMode,ExitPlanMode,SendToProject,SendToProjectContext","more"]')"
 check "after a stopped first Claude turn, --id resumes the session" '[ $rc = 0 ] && [ "$(jq -c .argv "$STUB_LOG")" = "$want" ]'
 
 # --- stop a harness that ignores SIGTERM ----------------------------------------------------

@@ -28,7 +28,7 @@ import WorkingRing from "./WorkingRing.vue"
 import { agoDate, plural } from "@/lib/format"
 import { elapsed, useSecondClock } from "@/lib/clock"
 import { renderMarkdown } from "@/lib/markdown"
-import { agentLabel, chatEntries, goalChat, modelLabel, signInKeys, type GoalTurn, type ModelChoice, projectPathOf, splitAttachments, splitWork, type SentFile, type SessionLog, type WorkItem } from "@/lib/chat"
+import { agentLabel, chatEntries, goalChat, modelLabel, signInKeys, type GoalTurn, type ModelChoice, projectPathOf, splitAttachments, splitWork, turnParts, type SentFile, type SessionLog, type WorkItem } from "@/lib/chat"
 import { answersByTurn, withoutQuotes, type Answer } from "@/lib/questions"
 import { fetchModels, imageUrl, resolveSessionPath, uploadUrl, type Attachments } from "@/lib/session-api"
 import FileIcon from "./files/FileIcon.vue"
@@ -102,9 +102,18 @@ const entries = computed<Entry[]>(() => {
       out.push({ key: `${t.key}:user`, kind: "msg", who: "user", at: t.at, text: u.text, harness: t.harness, model: t.model, note: t.note, images: u.images, files: u.files, terminal: t.terminal, answer: answers.get(t.key) })
     }
     // The reply (the last text) stays open; the texts and tools before it fold.
-    const { work, reply } = splitWork(t.work)
-    if (work.length) out.push({ key: `${t.key}:steps`, kind: "work", items: work, running: t.end === null })
-    if (reply !== null) out.push({ key: `${t.key}:agent`, kind: "msg", who: "agent", at: t.until, text: reply, harness: t.harness, model: t.model })
+    // A message you sent during the turn shows where the agent got it.
+    const parts = turnParts(t.work)
+    const { reply } = parts[parts.length - 1]
+    for (const [n, part] of parts.entries()) {
+      const k = n ? `-${n}` : ""
+      if (part.work.length) out.push({ key: `${t.key}:steps${k}`, kind: "work", items: part.work, running: t.end === null && !part.next })
+      if (part.reply !== null) out.push({ key: `${t.key}:agent${k}`, kind: "msg", who: "agent", at: part.next?.at ?? t.until, text: part.reply, harness: t.harness, model: t.model })
+      if (part.next) {
+        const u = splitAttachments(part.next.text)
+        out.push({ key: `${t.key}:during${k}`, kind: "msg", who: "user", at: part.next.at, text: u.text, harness: t.harness, model: t.model, images: u.images, files: u.files })
+      }
+    }
     if (t.questions.length && t !== inBox) out.push({ key: `${t.key}:question`, kind: "question", questions: t.questions, harness: t.harness, underReply: reply !== null })
     const paths = [...new Set(t.edits.flatMap((p) => centerPath(p, t.cwd, props.project) ?? []))]
     if (paths.length) out.push({ key: `${t.key}:files`, kind: "files", paths })
@@ -190,7 +199,7 @@ const running = computed(() => props.sessions
   .map((x) => ({
     id: x.meta.dispatch_id,
     harness: x.meta.agent,
-    since: [...x.items].reverse().find((i) => i.type === "user")?.at ?? null,
+    since: [...x.items].reverse().find((i) => i.type === "user" && !i.during)?.at ?? null,
     stuck: props.stuckMinutes?.[x.meta.dispatch_id] ?? null,
   })))
 </script>
@@ -223,7 +232,7 @@ const running = computed(() => props.sessions
           <ol v-if="open.has(m.key)" class="mt-1.5 flex flex-col gap-1.5 border-l pl-3 text-xs text-muted-foreground">
             <li v-for="(w, k) in m.items" :key="k" class="[overflow-wrap:anywhere]">
               <div v-if="w.kind === 'text'" class="prose-goal py-0.5 text-[15px] text-muted-foreground" v-html="html(w.text)" />
-              <p v-else class="font-mono"><span class="text-foreground">{{ w.name }}</span> {{ w.summary }}</p>
+              <p v-else-if="w.kind === 'tool'" class="font-mono"><span class="text-foreground">{{ w.name }}</span> {{ w.summary }}</p>
             </li>
           </ol>
         </li>

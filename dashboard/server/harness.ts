@@ -18,6 +18,10 @@ export interface Harness {
   // The first line for stdin, which stays open until parseLine says `done`, so
   // that the runner can answer the harness (StreamUpdate.reply).
   input?(message: string): string;
+  // The stdin line that gives the agent a message during its turn. parseLine reports
+  // `received` with the same id once the agent has it. Missing: the harness takes no
+  // message during a turn.
+  during?(message: string, id: string): string;
   // Environment variables for a headless turn. The same variable in the runner's own environment wins.
   env?: Record<string, string>;
   // Reads one output line of a headless turn. Never throws.
@@ -170,6 +174,10 @@ function parseClaude(line: string): StreamUpdate {
         out.items.push(item);
       }
     }
+  } else if (ev.type === "user" && ev.isReplay === true) {
+    // Claude repeats each message from stdin when it puts it in the conversation (--replay-user-messages).
+    const id = str(ev.uuid);
+    if (id) out.received = id;
   } else if (ev.type === "result") {
     out.done = true;
     if (isObj(ev.usage)) {
@@ -293,7 +301,7 @@ export function codexTurnModel(home: string, sessionId: string, since: number): 
 // That mode offers more tools that need a person or a host: they stay off.
 const CLAUDE_TURN = [
   "--permission-mode", "auto", "--output-format", "stream-json", "--verbose",
-  "--input-format", "stream-json", "--permission-prompt-tool", "stdio",
+  "--input-format", "stream-json", "--replay-user-messages", "--permission-prompt-tool", "stdio",
   "--disallowedTools=EnterPlanMode,ExitPlanMode,SendToProject,SendToProjectContext",
 ];
 
@@ -305,6 +313,9 @@ export const HARNESSES: Record<string, Harness> = {
     firstTurn: (_prompt, model, dispatchId) => ["claude", "-p", "--session-id", dispatchId, ...CLAUDE_TURN, ...(model ? ["--model", model] : [])],
     nextTurn: (sessionId, _message, model) => ["claude", "-p", "--resume", sessionId, ...CLAUDE_TURN, ...(model ? ["--model", model] : [])],
     input: (message) => JSON.stringify({ type: "user", message: { role: "user", content: message } }),
+    // Claude takes the message in at its next step. With no step left, it answers the message after
+    // the reply, as one more result in the same run (seen in 2.1.358).
+    during: (message, id) => JSON.stringify({ type: "user", uuid: id, message: { role: "user", content: message } }),
     // `claude -p` leaves its Artifact tools out by default. The first variable adds them; the docs do
     // not list it (seen in 2.1.358). The user's settings and organization can still turn them off. The
     // second one keeps a turn from opening a browser tab: the agent gives the link in its reply.

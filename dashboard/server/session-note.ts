@@ -2,7 +2,7 @@
 // a dispatched message, so that each agent knows what the others did.
 import type { DispatchView } from "./dispatch.ts";
 import type { ChatEvent } from "./chat.ts";
-import type { ChatItem } from "./dispatch-types.ts";
+import { startsTurn, type ChatItem } from "./dispatch-types.ts";
 
 const HEAD = "Other agents in this session:";
 const TAIL = "Read a log when you need the detail. Before you edit files that a running session may also edit,"
@@ -29,14 +29,14 @@ export function sessionNote(
   attachments: (ChatEvent & { goalFile?: string })[],
 ): string | null {
   if (self.meta.isolated) return null;
-  const mine = items(self.id).filter((i) => i.type === "user");
+  const mine = items(self.id).filter(startsTurn);
   const since = mine.length ? mine[mine.length - 1].at : null;
   const lines: string[] = [];
   const sorted = [...others]
     .sort((a, b) => (a.last_at < b.last_at ? 1 : a.last_at > b.last_at ? -1 : 0));
   for (const o of sorted) {
     const theirs = items(o.id);
-    const n = theirs.filter((i) => i.type === "user" && (since === null || i.at >= since)).length;
+    const n = theirs.filter((i) => startsTurn(i) && (since === null || i.at >= since)).length;
     const k = since === null ? 0
       : theirs.filter((i) => (i.type === "turn_end" || i.type === "stopped") && i.at >= since).length;
     if (n === 0 && k === 0 && !o.running) continue;

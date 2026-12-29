@@ -54,6 +54,21 @@ if [ -n "\${STUB_SLEEP-}" ]; then
   sleep "\$STUB_SLEEP" </dev/null >/dev/null 2>&1 &
   wait \$!
 fi
+# STUB_NOW: take messages from stdin during the turn, as Claude does. "step": each message
+# before the result. "late": one after the first result. "lost": two results, no receipt.
+if [ -n "\${STUB_NOW-}" ]; then
+  say() { echo '{"type":"assistant","message":{"content":[{"type":"text","text":"'"\$1"'"}]}}'; }
+  result() { echo '{"type":"result","is_error":false,"usage":{"input_tokens":1,"output_tokens":2}}'; }
+  receipt() { jq -c '. + {isReplay: true}' <<<"\$1"; }
+  IFS= read -r l
+  case "\$STUB_NOW" in
+    step) receipt "\$l"; say both; result ;;
+    late) say first; result; receipt "\$l"; say second; result ;;
+    lost) result; result ;;
+  esac
+  cat >/dev/null
+  exit 0
+fi
 cat "\$fixture"
 STUB
   chmod +x "$STUBS/$agent"
@@ -335,6 +350,34 @@ check "a turn that fails on login keeps the queued messages" \
 run session send "$two" --agent claude -- six
 "$ACC" dispatch --wait-idle "$busy" >/dev/null 2>&1
 check "the kept messages run after the next turn" '[ "$(last_user "$busy" text)" = seven ] && [ ! -e "$DD/$busy/queue.jsonl" ]'
+
+# --- a message during the turn (Send now) ---------------------------------------------------
+# The items of the newest turn: the type of each, with the text of the messages during it.
+turn_items() { jq -sc '. as $a | ([range(length) | select($a[.].type == "user" and ($a[.].during | not))] | last) as $n
+  | [.[$n:][] | if .during then "during:" + .text elif .type == "agent" then .text else .type end]' "$DD/$busy/turns.jsonl"; }
+STUB_NOW=step run session send "$two" --agent claude --model opus -- eight
+run session send "$two" --agent claude --now -- nine
+check "--now queues the message for the running turn" '[ $rc = 0 ] && grep -qE "^queued [0-9a-f-]{36}$" <<<"$out"'
+"$ACC" dispatch --wait-idle "$busy" --timeout 20 >/dev/null 2>&1
+check "the agent gets the message during the turn, and no turn follows" \
+  '[ "$(turn_items)" = "[\"user\",\"during:nine\",\"both\",\"turn_end\"]" ] && [ ! -e "$DD/$busy/queue.jsonl" ]'
+check "the message has the model of the turn" '[ "$(jq -r "select(.during) | .model" "$DD/$busy/turns.jsonl")" = opus ]'
+STUB_NOW=late run session send "$two" --agent claude -- ten
+run session send "$two" --agent claude --now -- eleven
+"$ACC" dispatch --wait-idle "$busy" --timeout 20 >/dev/null 2>&1
+check "a message after the last step gets its answer in the same turn" \
+  '[ "$(turn_items)" = "[\"user\",\"first\",\"during:eleven\",\"second\",\"turn_end\"]" ] && [ ! -e "$DD/$busy/queue.jsonl" ]'
+check "the turn counts the tokens of both answers" '[ "$(tail -1 "$DD/$busy/turns.jsonl" | jq -c "[.tokens.input, .tokens.output]")" = "[2,4]" ]'
+STUB_NOW=lost run session send "$two" --agent claude -- twelve
+# The next turn has the same stub, and gets no message: Stop ends it.
+run session send "$two" --agent claude --now -- thirteen
+for _ in $(seq 1 100); do [ "$(last_user "$busy" text)" = thirteen ] && break; sleep 0.1; done
+check "a message that the agent never got runs as the next turn" '[ "$(turn_items)" = "[\"user\"]" ] && [ "$(last_user "$busy" text)" = thirteen ]'
+run dispatch --stop "$busy"
+"$ACC" dispatch --wait-idle "$busy" --timeout 20 >/dev/null 2>&1
+run session send "$two" --agent codex --now -- hi
+check "--now for codex exits 2" '[ $rc = 2 ] && one_err && grep -q "takes no message during a turn" "$TMP/err"'
+
 before="$(ndisp)"
 run session send "$two" --agent nope -- hi
 check "an unknown agent exits 2 and creates no dispatch" '[ $rc = 2 ] && one_err && grep -q "unknown agent" "$TMP/err" && [ "$(ndisp)" = "$before" ]'
