@@ -11,6 +11,7 @@
 import { computed, ref, watch } from "vue"
 import { useLocalStorage, useWindowFocus } from "@vueuse/core"
 import { inApp } from "./app-install"
+import { checkWaiting } from "./badge"
 import { noticeIcon } from "./center-tile"
 import { NOTICE_DEFAULTS, noticeText, QUEUE, showsNotice, type Notice, type NoticeOptions, type Watching } from "./notices"
 import { pageSessionId, router, sessionTo, ui } from "./ui"
@@ -66,6 +67,7 @@ function setWatching(what: Watching) {
 }
 
 async function show(n: Notice) {
+  void checkWaiting() // the badge changes with the notification, not up to a minute later
   if (!showsNotice(n, readWatching()?.what ?? null, noticeOptions.value)) return
   const shown = await notify(n, `acc.${n.session}`)
   shown.onclick = () => {

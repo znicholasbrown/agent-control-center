@@ -69,7 +69,8 @@ srv=$!
 for _ in $(seq 1 50); do curl -s "http://127.0.0.1:$PORT/api/state" | grep -q git_passes && break; sleep 0.2; done
 sleep 3   # past idle-after: passes stop
 n1="$(curl -s "http://127.0.0.1:$PORT/api/state" | jq .git_passes)"   # this poll wakes it
-sleep 6   # keep polling off; at most the wake pass runs
+# keep polling off; at most the wake pass runs. A hidden page's badge check is no view.
+for _ in 1 2 3 4 5 6; do curl -s -o /dev/null "http://127.0.0.1:$PORT/api/waiting"; sleep 1; done
 n2="$(curl -s "http://127.0.0.1:$PORT/api/state" | jq .git_passes)"
 check "idle server stops passes" "$([ $((n2 - n1)) -le 2 ] && echo yes || echo "no ($n1 -> $n2)")" yes
 for _ in 1 2 3 4 5 6; do curl -s -o /dev/null "http://127.0.0.1:$PORT/api/state"; sleep 1; done
@@ -250,6 +251,16 @@ check "GET chat: one session, two goals" "$(curl -s "http://127.0.0.1:$PORT/api/
 check "GET chat: bad id is 400"    "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/session?id=../x")" 400
 check "GET chat: unknown id is 404" "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/session?id=dddddddd-0000-0000-0000-0000000000ff")" 404
 check "state lists the chat"       "$(curl -s "http://127.0.0.1:$PORT/api/state" | jq -c --arg c "$CID" '[.sessions[] | select(.id == $c) | [.id[-1:], .project, .state, .goals, .agents]]')" '[["1","p","waiting",["p/t","p/u"],["claude"]]]'
+waiting() { curl -s "http://127.0.0.1:$PORT/api/waiting" | jq .waiting; }
+n="$(waiting)"
+check "waiting: counts as the state does" "$n" "$(curl -s "http://127.0.0.1:$PORT/api/state" | jq '[.sessions[] | select((.archived | not) and .snoozed_until == null and (.state == "waiting" or .state == "needs-you"))] | length')"
+CM="$C/.state/sessions/$CID/meta.json"
+cp "$CM" "$TMP/meta.keep"
+jq '.snoozed_at = "2099-01-01T00:00:00Z" | .snoozed_until = "2099-01-02T00:00:00Z"' "$TMP/meta.keep" >"$CM"
+check "waiting: a snoozed chat is out" "$(waiting)" "$((n - 1))"
+jq '.archived_at = "2099-01-01T00:00:00Z"' "$TMP/meta.keep" >"$CM"
+check "waiting: an archived chat is out" "$(waiting)" "$((n - 1))"
+cp "$TMP/meta.keep" "$CM"
 check "state: the session names its chat" "$(curl -s "http://127.0.0.1:$PORT/api/state" | jq -c --arg c "$CID" '[.harness_sessions[] | select(.dispatch.chat_id == $c) | .dispatch.chat_id[-1:]]')" '["1"]'
 code="$(post "$TOKEN" /api/session/send '{"id":"'"$CID"'","agent":"codex","message":"more"}')"
 check "chat send passes the options" "$code" 200

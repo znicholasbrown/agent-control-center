@@ -35,6 +35,8 @@ const delegatedProps = reactiveOmit(props, 'class', 'toastOptions')
     :toast-options="props.toastOptions ?? {
       classes: {
         toast: 'rounded-2xl',
+        // A toast's own icon is 24px by default: wider than its 16px slot, so it ran into the text.
+        icon: '[&_svg]:size-4 [&_svg]:shrink-0',
       },
     }"
     v-bind="delegatedProps"

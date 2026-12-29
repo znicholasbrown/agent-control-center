@@ -396,6 +396,13 @@ notifications show its name and icon in place of the browser's. macOS
 has a separate notification setting for the app, so allow it there. The
 app needs the status page server to run.
 
+The app's icon shows how many sessions wait for you in the Queue, the
+same number as beside `Queue` in the page. A browser tab shows a dot on
+its icon instead of the number. Snoozed and archived sessions do not
+count. In a hidden window, the number can be up to a minute old. The
+app must be open, and the browser must support badges, as Chrome and
+Edge do on macOS and Windows.
+
 The message box keeps your draft in the browser for each session, so a
 reload or a visit to another session does not lose it. A send clears it.
 

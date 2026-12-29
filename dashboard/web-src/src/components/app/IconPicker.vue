@@ -8,6 +8,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue"
 import { Check, Folder, Shapes } from "@lucide/vue"
 import { Input } from "@/components/ui/input"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import IconGlyph from "./IconGlyph.vue"
 import {
   PROJECT_COLORS, SUGGESTED_ICONS, colorVar, customSets, customUrl, findIcon, iconIndex, loadCustomIcons, loadIcons, projectColor,
@@ -18,7 +19,9 @@ import type { Project } from "@/lib/types"
 
 // project: anything with an icon and color (a project, or the control center
 // as { slug, icon, color }). save: where a choice goes; a project by default.
-const props = defineProps<{ project: Pick<Project, "slug" | "icon" | "color">; save?: (icon: string, color: string) => void }>()
+// The slot is the button itself. Its tooltip is `tip`: a Tooltip inside the
+// slot would take the trigger's click handler, and the picker would not open.
+const props = defineProps<{ project: Pick<Project, "slug" | "icon" | "color">; save?: (icon: string, color: string) => void; tip?: string }>()
 const open = ref(false)
 const query = ref("")
 const source = ref("general")
@@ -146,9 +149,14 @@ function pick(icon: string, c: string) {
 
 <template>
   <Popover v-model:open="open">
-    <PopoverTrigger as-child>
-      <slot :open="open" />
-    </PopoverTrigger>
+    <Tooltip :disabled="!tip">
+      <TooltipTrigger as-child>
+        <PopoverTrigger as-child>
+          <slot :open="open" />
+        </PopoverTrigger>
+      </TooltipTrigger>
+      <TooltipContent v-if="tip" side="right">{{ tip }}</TooltipContent>
+    </Tooltip>
     <PopoverContent class="w-[31.5rem] p-0" align="start">
       <div class="flex flex-col gap-3 p-3 pb-2">
         <Input v-model="query" placeholder="Search icons" class="h-9" aria-label="Search icons" />

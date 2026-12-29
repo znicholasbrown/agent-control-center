@@ -5,10 +5,13 @@
 // as a CSS mask, which has no SVG to copy, so it is tinted on a canvas. A
 // multi-color custom icon is an image, so its own URL is used. With no icon
 // chosen, the tab keeps /favicon.svg, which the sidebar also shows. The
-// installed app gets the same icon (lib/app-install.ts).
+// installed app gets the same icon (lib/app-install.ts). While sessions wait
+// for you, the tab's icon has a dot (lib/badge.ts).
 import { computed, nextTick, ref, watch } from "vue"
 import ProjectIcon from "./ProjectIcon.vue"
 import { updateManifest } from "@/lib/app-install"
+import { waitingCount } from "@/lib/badge"
+import { centerIcon, tabIcon } from "@/lib/center-tile"
 import { snapshot } from "@/lib/store"
 
 const CENTER = "__center"
@@ -16,12 +19,23 @@ const look = computed(() => ({ slug: CENTER, icon: snapshot.value?.center.icon ?
 const box = ref<HTMLElement | null>(null)
 
 function setIcon(href: string) {
+  centerIcon.value = href
+  void updateManifest(snapshot.value?.center.name ?? null)
+}
+
+function setLink(href: string) {
   let link = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
   if (!link) { link = document.createElement("link"); link.rel = "icon"; document.head.append(link) }
   link.type = href.startsWith("data:image/svg") || href.endsWith(".svg") ? "image/svg+xml" : ""
   link.href = href
-  void updateManifest(snapshot.value?.center.name ?? null)
 }
+watch([centerIcon, () => !!waitingCount.value], async ([icon, dot], _, onCleanup) => {
+  let old = false
+  onCleanup(() => { old = true })
+  // An icon that does not load gets no dot.
+  const href = dot ? await tabIcon().catch(() => icon) : icon
+  if (!old) setLink(href)
+}, { immediate: true })
 
 /** Large enough for a notification too (lib/center-tile.ts). */
 const TINT = 256

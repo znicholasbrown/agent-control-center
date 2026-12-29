@@ -57,17 +57,12 @@ const centerName = computed(() => snapshot.value?.center.name ?? "Control center
   <Sidebar collapsible="none" class="sticky top-0 h-svh w-[calc(var(--sidebar-width-icon)+1px)] shrink-0 border-r" aria-label="Pages">
     <!-- The control center's icon: click to change it (the tab icon follows). -->
     <SidebarHeader class="items-center px-0 pt-3 pb-2">
-      <IconPicker :project="centerLook" :save="setCenterAppearance">
-        <Tooltip>
-          <TooltipTrigger as-child>
-            <button type="button" :aria-label="`${centerName}: change its icon and color`"
-              class="grid size-8 shrink-0 place-items-center rounded-lg border bg-background outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring">
-              <ProjectIcon v-if="centerLook.icon" :project="centerLook" />
-              <img v-else src="/favicon.svg" alt="" class="size-5 rounded-[4px]" />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent side="right">{{ centerName }}: change its icon and color</TooltipContent>
-        </Tooltip>
+      <IconPicker :project="centerLook" :save="setCenterAppearance" :tip="`${centerName}: change its icon and color`">
+        <button type="button" :aria-label="`${centerName}: change its icon and color`"
+          class="grid size-8 shrink-0 place-items-center rounded-lg border bg-background outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring">
+          <ProjectIcon v-if="centerLook.icon" :project="centerLook" />
+          <img v-else src="/favicon.svg" alt="" class="size-5 rounded-[4px]" />
+        </button>
       </IconPicker>
     </SidebarHeader>
     <SidebarContent class="items-center">
