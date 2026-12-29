@@ -187,7 +187,7 @@ old key until then, and `wt-new` refuses to bind such a goal file.
 | `acc status` | Shows every goal, worktree, session, and release (same as `bin/status`). |
 | `acc run <project>/<goal> [--agent claude\|codex] [--model <model>] [--dry-run]` | Pulls the docs, starts the agent in the goal's worktree with a prompt that points at the goal file, then pushes the docs when the agent exits. `--dry-run` prints the command and starts nothing. |
 | `acc dispatch <project>/<goal> [--agent claude\|codex] [--model <model>] [--wait] [-- <message>]` | Starts a session without a terminal and prints its dispatch id. `acc dispatch --id <id> [--model <model>] [--wait] [--] <message>` continues it; `--model` applies to that turn only. `acc dispatch --stop <id>` stops the running turn. `acc dispatch --isolate <id> on\|off` turns the notes about other sessions off or on. `acc dispatch --wait-idle <id> [--timeout <seconds>]` waits until no turn runs (default 300 s); it exits 1 on timeout. |
-| `acc session new <project> [--goal <goal>] [--title <title>]` | Starts a session in the project and prints its id. `acc session send <session> --agent claude\|codex [--model <model>] [--wait] [--queue] -- <message>` sends a message to that agent in the session; while the agent runs a turn, the command prints `queued <id>`. Claude gets the message during that turn; with `--queue`, or for Codex, it runs as the next turn. `acc session attach [<session>] <goal>` and `acc session detach [<session>] <goal>` attach or detach a goal; in a session turn, the session id is optional. `acc session rename <session> <title>` renames it, which stops automatic titles for the session; `acc session rename <session> --auto` goes back to the automatic title. `acc session archive <session>...` archives sessions and deletes nothing. `acc session unarchive <session>...` brings them back, as does a new message. `acc chat` is the old name of this command and still works. |
+| `acc session new <project> [--goal <goal>] [--title <title>]` | Starts a session in the project and prints its id. `acc session send <session> --agent claude\|codex [--model <model>] [--wait] [--queue] -- <message>` sends a message to that agent in the session; while the agent runs a turn, the command prints `queued <id>`. The agent gets the message during that turn; with `--queue`, it runs as the next turn. `acc session attach [<session>] <goal>` and `acc session detach [<session>] <goal>` attach or detach a goal; in a session turn, the session id is optional. `acc session rename <session> <title>` renames it, which stops automatic titles for the session; `acc session rename <session> --auto` goes back to the automatic title. `acc session archive <session>...` archives sessions and deletes nothing. `acc session unarchive <session>...` brings them back, as does a new message. `acc chat` is the old name of this command and still works. |
 | `acc ask "<question>" [--choice "<label>[: <description>]"]... [--multi] [--header <text>]` | For agents: asks the user a question on the status page. It works only during a turn that the page runs. The agent then ends its turn, and the answer comes as the next message. Claude Code uses its own question tool instead. |
 | `acc session ls [<project>] [--all] [--json]` | Lists the open sessions, with the command that continues each one in a terminal. `--all` adds the ended and archived sessions. |
 | `acc sessions [--all] [--json]` | The same as `acc session ls`. |
@@ -344,16 +344,17 @@ While a turn runs, the newest tool call shows under that line.
 You can send a message while an agent runs a turn. It shows above the
 message box until the agent has it, and you can remove it there.
 
-- Claude gets the message during the turn. It reads the message at its
+- The agent gets the message during the turn. It reads the message at its
   next step, after the tool call that runs now, so a long tool call
   delays it. The message then shows at that place in the conversation.
-  If Claude has no step left, it answers the message right after its
-  reply, in the same turn.
+- If the agent has no step left, Claude answers the message right after
+  its reply, in the same turn. For Codex, the message runs as the next
+  turn.
 - `Queue instead` makes the message wait for the turn to end. The
   queued messages run together as the agent's next turn.
 - A message for another model than the turn's model is queued.
-- Codex messages are always queued: `codex exec` takes no message
-  during a turn.
+- Codex gets the message through its session hook, which `bin/link.sh`
+  installs. Without the hook, the message runs as the next turn.
 
 `Stop` drops the messages that the agent does not have yet and puts
 their text back in the message box.

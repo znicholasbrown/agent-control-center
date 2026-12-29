@@ -468,6 +468,26 @@ export function takeNow(root: string, id: string, model: string | null): QueuedM
   });
 }
 
+/**
+ * Gives the marked messages to the agent of the running turn, oldest first: they go into
+ * the log and out of the queue in one step. For a harness whose hook asks for them.
+ * sessionId: the harness session that asks. Another one, such as a Codex that the agent
+ * started in its shell, gets nothing.
+ */
+export function handOver(root: string, id: string, sessionId: string, at: string): string[] {
+  return withGuard(dispatchDir(root, id), `dispatch ${id}`, () => {
+    if (lockState(root, id) !== "running" || readMeta(root, id)?.session_id !== sessionId) return [];
+    const model = readItems(root, id).findLast(startsTurn)?.model ?? null;
+    const queue = readQueueFile(root, id);
+    const fits = (q: QueuedMessage) => q.now && (!q.model || q.model === model);
+    const out = queue.filter(fits);
+    appendItems(root, id, out.map((q) => ({ type: "user", text: q.message, at, model, during: true, qid: q.qid })));
+    // A message for another model waits for the next turn.
+    writeQueueFile(root, id, queue.filter((q) => !fits(q)).map(({ now: _n, ...q }) => q));
+    return out.map((q) => q.message);
+  });
+}
+
 const TAKE_BACK_MS = 4000;
 
 /**
